@@ -340,16 +340,7 @@ fn serve_av(
                 "platform.env".to_string(),
             ]
         });
-    let engine = auto_web::av_service::AvServiceEngine::new_with_grants(&source, &scratch, grants)
-        .map_err(|e| format!("ace.service/source: {e}"))?;
-    let receipt = engine.receipt();
-    let route_count = engine.routes().len();
     let addr = format!("{}:{}", config.listen_addr, config.listen_port);
-    println!(
-        "▶ Starting AV HTTP service on {addr} (engine auto-web, {route_count} route(s), profile {})",
-        config.profile.as_str()
-    );
-
     // 真实的 `HttpServiceConfig` → transport 映射（auto-web 公开单一来源：
     // 预算/超时/排水取自配置；策略面 ServiceRuntime 一并装配——982 `--stack
     // web` 的同一入口）。
@@ -365,10 +356,30 @@ fn serve_av(
             );
         }
     }
+    // `AvServiceEngine` 含线程局部 `ProgramSnapshot`（!Send），在 owner 线程内构造并驻留。
+    let (init_tx, init_rx) =
+        std::sync::mpsc::sync_channel::<Result<(std::sync::Arc<auto_web::av_service::AvServiceReceipt>, usize), String>>(1);
+    let thread_scratch = scratch.clone();
+    let thread_addr = addr.clone();
     let handle = std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .name("auto-av-http-service".into())
         .spawn(move || {
+            let engine = match auto_web::av_service::AvServiceEngine::new_with_grants(
+                &source,
+                &thread_scratch,
+                grants,
+            ) {
+                Ok(engine) => engine,
+                Err(e) => {
+                    let msg = format!("ace.service/source: {e}");
+                    let _ = init_tx.send(Err(msg.clone()));
+                    return Err(msg);
+                }
+            };
+            let receipt = engine.receipt();
+            let route_count = engine.routes().len();
+            let _ = init_tx.send(Ok((receipt, route_count)));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -387,11 +398,29 @@ fn serve_av(
             local
                 .block_on(
                     &rt,
-                    auto_web::http_server::serve_av(engine, &addr, transport, shutdown_rx),
+                    auto_web::http_server::serve_av(engine, &thread_addr, transport, shutdown_rx),
                 )
                 .map_err(|e| format!("ace.service/serve: {e}"))
         })
         .map_err(|e| format!("ace.service/thread: {e}"))?;
+
+    let (receipt, route_count) = match init_rx.recv() {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            let _ = handle.join();
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Err(e);
+        }
+        Err(_) => {
+            let _ = handle.join();
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Err("ace.service/thread: owner thread exited during initialization".to_string());
+        }
+    };
+    println!(
+        "▶ Starting AV HTTP service on {addr} (engine auto-web, {route_count} route(s), profile {})",
+        config.profile.as_str()
+    );
 
     // bind 判定同 serve_vm（port=0 → 内核分配）。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);

@@ -99,6 +99,55 @@ fn install_ui_host_capabilities() {
     auto_ui_runtime::install_ui_host_capabilities();
 }
 
+/// PLAN-982: Resolve the effective ACE UI render target ("vue" or "iced") from
+/// explicit `--render` or the project's `pac.at` (evaluated via the ACE config
+/// engine). Returns `None` for non-UI/unmigrated renders or missing `pac.at`.
+#[cfg(feature = "ace-candidate")]
+fn resolve_candidate_ui_render(dir: Option<&str>, render: Option<&str>) -> Option<&'static str> {
+    let classify = |s: &str| match s.trim().to_ascii_lowercase().as_str() {
+        "vue" => Some("vue"),
+        "iced" => Some("iced"),
+        _ => None,
+    };
+    if let Some(r) = render {
+        return classify(r);
+    }
+    let root = std::path::Path::new(dir.unwrap_or("."));
+    let pac_at = root.join("pac.at");
+    if !pac_at.is_file() {
+        return None;
+    }
+    let cfg = auto_man_runtime::config_engine::parse_file(&pac_at, &auto_val::Obj::new()).ok()?;
+    let prop = match cfg.root.get_prop("render") {
+        auto_val::Value::Nil => cfg.root.get_prop("backend"),
+        v => v,
+    };
+    if matches!(prop, auto_val::Value::Nil) {
+        return None;
+    }
+    classify(&prop.to_astr())
+}
+
+/// PLAN-982: Propagate the ACE UI lane selection env var to child `auto-ui-tool`
+/// when `ace-candidate` is active for Vue or Iced projects.
+#[cfg(feature = "ace-candidate")]
+fn propagate_candidate_ui_lane(dir: Option<&str>, render: Option<&str>) {
+    if !crate::ace_candidate::selected() {
+        return;
+    }
+    match resolve_candidate_ui_render(dir, render) {
+        Some("vue") => {
+            std::env::set_var("AUTO_UI_ACE_VUE", "1");
+            println!("  ACE vue lane: AUTO_UI_ACE_VUE=1 (generation via auto-ui-tool)");
+        }
+        Some("iced") => {
+            std::env::set_var("AUTO_UI_ENGINE", "a2r");
+            println!("  ACE iced lane: AUTO_UI_ENGINE=a2r (A2R via auto-ui-tool)");
+        }
+        _ => {}
+    }
+}
+
 /// 候选腿未实现、必须具名拒绝的 run 家族子命令（`None` = 走既有分派）。
 fn candidate_unsupported_command(command: Option<&Commands>) -> Option<&'static str> {
     #[cfg(feature = "ace-candidate")]
@@ -107,16 +156,11 @@ fn candidate_unsupported_command(command: Option<&Commands>) -> Option<&'static 
             return None;
         }
         match command {
-            // PLAN-982（U0，2026-11-18 用户指令）：**Vue 目标的 run 分派接通**——
-            // 显式 `--render vue` 走既有 `run_vue`（`UiOps::vue_run` →
-            // auto-ui-tool：980 负责生成产物与 a2x_rt，本腿负责启动与构建
-            // 诊断回传）；其它目标（vm/rust 等未迁移腿）保持具名拒绝。
-            Some(Commands::Run { render, .. }) => {
-                let vue = render
-                    .as_deref()
-                    .map(|r| r.trim().eq_ignore_ascii_case("vue"))
-                    .unwrap_or(false);
-                if vue {
+            // PLAN-982（U0 + v0.6 UI 双端裁定）：**Vue 与 Iced 目标的 run 分派接通**——
+            // 显式 `--render vue|iced` 或 `pac.at` 声明 `render: "vue"|"iced"` 走
+            // auto-ui-tool ACE 通道；缺 pac 或其它未迁移目标（vm 等）保持具名拒绝。
+            Some(Commands::Run { dir, render, .. }) => {
+                if resolve_candidate_ui_render(dir.as_deref(), render.as_deref()).is_some() {
                     None
                 } else {
                     Some("run")
@@ -302,6 +346,8 @@ fn real_main(cli: Cli) -> Result<()> {
             strict,
             lenient,
         }) => {
+            #[cfg(feature = "ace-candidate")]
+            propagate_candidate_ui_lane(dir.as_deref(), render.as_deref());
             cmd_build::run(
                 ai_mode,
                 cmd_build::Args {
@@ -432,21 +478,11 @@ fn real_main(cli: Cli) -> Result<()> {
             merged,
             args,
         }) => {
-            // PLAN-982（U0）：候选腿的 **Vue run 分派**——把 ACE 生成选择显式
-            // 传给 auto-ui-tool（`AUTO_UI_ACE_VUE=1`）。工具侧读该键走 980 的
-            // lane 生成（`generate_sfc_with_lane_product`）；lane 缺席时工具必须
-            // **具名拒绝**，不静默落 legacy（980 接线时对签本合同）。
+            // PLAN-982（U0 + v0.6 UI 双端）：候选腿把 ACE UI 车道选择显式传给
+            // auto-ui-tool（Vue ⇒ `AUTO_UI_ACE_VUE=1`；Iced ⇒ `AUTO_UI_ENGINE=a2r`）。
+            // 车道缺席时工具必须具名拒绝，不静默落 legacy。
             #[cfg(feature = "ace-candidate")]
-            if crate::ace_candidate::selected() {
-                if render
-                    .as_deref()
-                    .map(|r| r.trim().eq_ignore_ascii_case("vue"))
-                    .unwrap_or(false)
-                {
-                    std::env::set_var("AUTO_UI_ACE_VUE", "1");
-                    println!("  ACE vue lane: AUTO_UI_ACE_VUE=1 (generation via auto-ui-tool)");
-                }
-            }
+            propagate_candidate_ui_lane(dir.as_deref(), render.as_deref());
             cmd_run::run_project(
                 ai_mode,
                 cmd_run::ProjectArgs {
@@ -766,8 +802,10 @@ fn real_main(cli: Cli) -> Result<()> {
 
         // ========== Code Generation ==========
         Some(Commands::Gen {
+            dir,
             output,
             project,
+            render,
             scene,
             delivery_root,
         }) => {
@@ -775,14 +813,20 @@ fn real_main(cli: Cli) -> Result<()> {
                 init_logger();
                 println_logo();
             }
+            #[cfg(feature = "ace-candidate")]
+            propagate_candidate_ui_lane(dir.as_deref(), render.as_deref());
+            let dir_str = dir.unwrap_or_else(|| ".".to_string());
             let config = load_am_config().unwrap_or_default();
-            let mut am = auto_man_runtime::Automan::new(".", config).map_err(|e| {
+            let mut am = auto_man_runtime::Automan::new(&dir_str, config).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&AutoError::Msg(e.to_string())));
                     std::process::exit(1);
                 }
                 miette::miette!("{}", e)
             })?;
+            if let Some(ref r) = render {
+                am.set_render(r.clone());
+            }
             if let Some(ref s) = scene {
                 am.set_scene(s.clone());
             }

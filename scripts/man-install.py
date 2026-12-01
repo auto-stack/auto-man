@@ -130,9 +130,13 @@ def clean_tree(src: Path, dst: Path) -> None:
 
 def metadata_package_dirs(profile: str) -> set[Path]:
     manifest = MAN / "core/Cargo.toml" if profile == "core" else MAN / "Cargo.toml"
-    cmd = ["cargo", "metadata", "--locked", "--manifest-path", str(manifest), "--format-version", "1"]
+    cmd = ["cargo", "metadata", "--manifest-path", str(manifest), "--format-version", "1"]
+    if profile != "ace-candidate":
+        cmd.insert(2, "--locked")
     if profile == "core":
         cmd += ["--no-default-features", "--features", "core"]
+    elif profile == "ace-candidate":
+        cmd += ["--features", "ace-candidate"]
     metadata = json.loads(subprocess.check_output(cmd, cwd=str(MAN), text=True))
     root_id = next(p["id"] for p in metadata["packages"] if p["name"] == "auto")
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
@@ -147,7 +151,7 @@ def metadata_package_dirs(profile: str) -> set[Path]:
             visit(dependency["pkg"])
 
     visit(root_id)
-    if profile == "full":
+    if profile in ("full", "ace-candidate"):
         for name in ("auto", "auto-lang", "auto-man"):
             visit(next(p["id"] for p in packages.values() if p["name"] == name))
     result = set()
@@ -173,6 +177,7 @@ def rewrite_manifest(path: Path) -> None:
     text = text.replace("../../../auto-lang/crates/", "../")
     text = text.replace("../../../auto-ui/crates/", "../")
     text = text.replace("../../../auto-web/crates/", "../")
+    text = text.replace("../../../auto-lang/experimental/", "../../experimental/")
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
@@ -274,8 +279,22 @@ def stage_sources(stage: Path, profile: str) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(LANG / rel, target)
     clean_tree(LANG / "vendor/autodown-test-parser", sdk / "vendor/autodown-test-parser")
-    for rel in sorted({p["installed_path"] for p in packages if p["installed_path"].startswith("experimental/")}):
-        clean_tree(LANG / rel, sdk / rel)
+    if profile == "ace-candidate":
+        clean_tree(LANG / "experimental/ace", sdk / "experimental/ace")
+        for patch_name in ("iced_widget", "iced_wgpu"):
+            src_patch = UI / "crates/patches" / patch_name
+            dst_patch = sdk / "crates/patches" / patch_name
+            if src_patch.is_dir() and not dst_patch.exists():
+                clean_tree(src_patch, dst_patch)
+    else:
+        for rel in sorted({p["installed_path"] for p in packages if p["installed_path"].startswith("experimental/")}):
+            clean_tree(LANG / rel, sdk / rel)
+        if profile == "full":
+            for patch_name in ("iced_widget", "iced_wgpu"):
+                src_patch = UI / "crates/patches" / patch_name
+                dst_patch = sdk / "crates/patches" / patch_name
+                if src_patch.is_dir() and not dst_patch.exists():
+                    clean_tree(src_patch, dst_patch)
     clean_tree(MAN / "crates/autoui-skill", sdk / "crates/autoui-skill")
     lock = MAN / "core/Cargo.lock" if profile == "core" else MAN / "Cargo.lock"
     shutil.copy2(lock, sdk / "Cargo.lock")
@@ -300,6 +319,7 @@ def stage_sources(stage: Path, profile: str) -> dict:
     workspace = workspace.replace('default-members = ["crates/auto"]',
                                   f'default-members = ["{default_member}"]')
     workspace = workspace.replace("../auto-lang/crates/patches/", "crates/patches/")
+    workspace = workspace.replace("../auto-ui/crates/patches/", "crates/patches/")
     if profile == "core":
         workspace = workspace.replace('exclude = ["crates/auto-core"]\n', "")
         if vendored:
@@ -308,7 +328,7 @@ def stage_sources(stage: Path, profile: str) -> dict:
     workspace += '\n[workspace.package]\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n'
     (sdk / "Cargo.toml").write_text(workspace, encoding="utf-8", newline="\n")
     run(["cargo", "generate-lockfile"], sdk)
-    if profile == "full":
+    if profile in ("full", "ace-candidate"):
         clean_tree(DOWN, sdk / "auto-down")
         for rel in ("packages/blueprints", "packages/widgets"):
             clean_tree(LANG / rel, sdk / rel)
@@ -327,8 +347,10 @@ def stage_sources(stage: Path, profile: str) -> dict:
         target.mkdir(parents=True, exist_ok=True)
         shutil.copy2(license_root / "LICENSE", target / "LICENSE")
     root_inputs = ROOT_INPUTS + ROOT_INPUT_DIRS + ["vendor/autodown-test-parser", "crates/autoui-skill"]
-    if profile == "full":
+    if profile in ("full", "ace-candidate"):
         root_inputs.append("sdk/packages/themes")
+    if profile == "ace-candidate":
+        root_inputs.append("sdk/experimental/ace")
     return {"sdk_layout": "combined-crates", "packages": packages,
             "projection_edits": projection_edits, "shared_targets": shared_targets,
             "root_inputs": root_inputs}
@@ -361,7 +383,7 @@ def verify(root: Path, expected_profile: str | None = None) -> dict:
     if not isinstance(doc, dict) or doc.get("schema") != "man-install/1":
         raise RuntimeError(f"unsupported install manifest schema: {doc.get('schema') if isinstance(doc, dict) else None!r}")
     profile = doc.get("profile")
-    if profile not in ("core", "full"):
+    if profile not in ("core", "full", "ace-candidate"):
         raise RuntimeError(f"unsupported install profile: {profile!r}")
     if expected_profile and profile != expected_profile:
         raise RuntimeError(f"profile mismatch: {profile} != {expected_profile}")
@@ -403,6 +425,13 @@ def verify(root: Path, expected_profile: str | None = None) -> dict:
                 raise RuntimeError('Web source license missing')
         if set(doc['sources']) != owners:
             raise RuntimeError(f'full source identity differs from actual owners {owners}')
+        if profile == "ace-candidate":
+            cand = doc.get("ace_candidate")
+            if not isinstance(cand, dict):
+                raise RuntimeError("ace-candidate manifest missing ace_candidate identity block")
+            for bin_key, bin_name in (("auto_sha256", exe("auto")), ("auto_ui_tool_sha256", exe("auto-ui-tool"))):
+                if cand.get(bin_key) != actual[bin_name]["sha256"]:
+                    raise RuntimeError(f"ace-candidate {bin_key} mismatch against {bin_name}")
     return {"profile": profile, "files": len(actual), "sources": doc["sources"]}
 
 
@@ -460,24 +489,37 @@ def install(profile: str, install_root: Path, fail_point: str | None, skip_build
             if profile == "core":
                 run(["cargo", "build", "--locked", "--manifest-path", "core/Cargo.toml",
                      "-p", "auto", "--no-default-features", "--features", "core"], MAN)
+            elif profile == "ace-candidate":
+                run(["cargo", "build", "--locked", "-p", "auto", "--bin", "auto",
+                     "--features", "ace-candidate"], MAN)
+                run(["cargo", "build", "--locked", "-p", "auto-ui-tools", "--bin", "auto-ui-tool",
+                     "--features", "ace-vue"], UI)
             else:
                 run(["cargo", "build", "--locked", "-p", "auto"], MAN)
                 run(["cargo", "build", "--locked", "-p", "auto-ui-tools"], UI)
         sources = {"auto-man": head(MAN), "auto-lang": head(LANG)}
-        if profile == "full":
+        if profile in ("full", "ace-candidate"):
             sources.update({"auto-ui": head(UI), "auto-down": head(DOWN)})
         source_receipt = stage_sources(stage, profile)
         if any(p['source_repo'] == 'auto-web' for p in source_receipt['packages']):
             sources['auto-web'] = head(WEB)
         binary_root = MAN / "core/target/debug" if profile == "core" else MAN / "target/debug"
         shutil.copy2(binary_root / exe("auto"), stage / exe("auto"))
-        if profile == "full":
+        if profile in ("full", "ace-candidate"):
             shutil.copy2(UI / "target/debug" / exe("auto-ui-tool"), stage / exe("auto-ui-tool"))
+        files = manifest_files(stage)
         doc = {
             "schema": "man-install/1", "profile": profile, "sources": sources,
             "source_closure": source_receipt,
-            "files": manifest_files(stage),
+            "files": files,
         }
+        if profile == "ace-candidate":
+            doc["ace_candidate"] = {
+                "auto_features": ["ace-candidate"],
+                "ui_tool_features": ["ace-vue"],
+                "auto_sha256": files[exe("auto")]["sha256"],
+                "auto_ui_tool_sha256": files[exe("auto-ui-tool")]["sha256"],
+            }
         (stage / MANIFEST).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return install_payload(install_root, prepare, lambda path: verify(path, profile), fail_point,
                            verify_existing=verify)
@@ -539,13 +581,13 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     install_parser = sub.add_parser("install")
-    install_parser.add_argument("--profile", choices=("core", "full"), required=True)
+    install_parser.add_argument("--profile", choices=("core", "full", "ace-candidate"), required=True)
     install_parser.add_argument("--install-root", type=Path, required=True)
     install_parser.add_argument("--fail-point", choices=("prepare", "verify", "swap"))
     install_parser.add_argument("--skip-build", action="store_true")
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--install-root", type=Path, required=True)
-    verify_parser.add_argument("--profile", choices=("core", "full"))
+    verify_parser.add_argument("--profile", choices=("core", "full", "ace-candidate"))
     args = parser.parse_args(argv)
     try:
         if args.command == "install":

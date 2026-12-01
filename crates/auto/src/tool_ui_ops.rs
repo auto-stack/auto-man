@@ -276,6 +276,37 @@ impl UiOps for ToolUiOps {
         self.run_with_args(request.clone(), args)
     }
 
+    fn iced_generate(
+        &self,
+        root_dir: &Path,
+        output: Option<&Path>,
+        project: bool,
+        request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        let _ = root_dir;
+        let opts = auto_tool_client::GenerateUiOpts {
+            output: output.map(|p| p.to_path_buf()),
+            project: Some(project),
+            ..Default::default()
+        };
+        self.generate_opts(request.clone(), opts)
+    }
+
+    fn iced_build(&self, root_dir: &Path, request: &GenerationRequest) -> AutoResult<()> {
+        let _ = root_dir;
+        self.build(request.clone())
+    }
+
+    fn iced_run(
+        &self,
+        root_dir: &Path,
+        args: Vec<String>,
+        request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        let _ = root_dir;
+        self.run_with_args(request.clone(), args)
+    }
+
     fn jet_generate(
         &self,
         root_dir: &Path,

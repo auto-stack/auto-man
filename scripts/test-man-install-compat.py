@@ -39,6 +39,7 @@ def main():
     original = receipt.read_bytes()
     original_exec = digest(executable)
     doc = json.loads(original)
+    profile = doc.get("profile", "core")
     for key, value, expected in (("schema", "man-install/999", "unsupported install manifest schema"),
                                   ("profile", "future", "unsupported install profile")):
         altered = dict(doc)
@@ -46,18 +47,18 @@ def main():
         receipt.write_text(json.dumps(altered, ensure_ascii=False) + "\n", encoding="utf-8")
         altered_bytes = receipt.read_bytes()
         run(root, "verify", success=False, message=expected)
-        run(root, "install", "--profile", "core", "--skip-build", "--fail-point", "prepare",
+        run(root, "install", "--profile", profile, "--skip-build", "--fail-point", "prepare",
             success=False, message=expected)
         if receipt.read_bytes() != altered_bytes or digest(executable) != original_exec:
             raise AssertionError(f"{key} rejection changed the previous installation")
         print(f"{key}: verify and upgrade rejected, previous bytes preserved")
     receipt.write_bytes(original)
-    file = root / "sdk/crates/auto-core/Cargo.toml"
+    file = root / ("sdk/crates/auto-core/Cargo.toml" if profile == "core" else "sdk/crates/auto/Cargo.toml")
     original_file = file.read_bytes()
     try:
         file.write_bytes(original_file + b"\n# plan842 tamper probe\n")
         tampered = digest(file)
-        run(root, "install", "--profile", "core", "--skip-build", "--fail-point", "prepare",
+        run(root, "install", "--profile", profile, "--skip-build", "--fail-point", "prepare",
             success=False, message="install content mismatch")
         if digest(file) != tampered or digest(executable) != original_exec:
             raise AssertionError("tampered install was changed")
@@ -65,12 +66,13 @@ def main():
     finally:
         file.write_bytes(original_file)
     run(root, "verify", success=True)
-    run(root, "install", "--profile", "core", "--skip-build", "--fail-point", "prepare",
-        success=False, message="injected prepare failure")
-    if receipt.read_bytes() != original or digest(executable) != original_exec:
-        raise AssertionError("prepare failure changed valid prior installation")
-    run(root, "verify", success=True)
-    print("valid older install: accepted for upgrade, injected failure preserved and verified")
+    for fail_point in ("prepare", "verify", "swap"):
+        run(root, "install", "--profile", profile, "--skip-build", "--fail-point", fail_point,
+            success=False, message=f"injected {fail_point} failure")
+        if receipt.read_bytes() != original or digest(executable) != original_exec:
+            raise AssertionError(f"{fail_point} failure changed valid prior installation")
+        run(root, "verify", success=True)
+    print("valid older install: accepted for upgrade, injected failures preserved and verified")
     return 0
 
 

@@ -57,7 +57,8 @@ tempfile = "3.14"
 debug = "line-tables-only"
 
 [patch.crates-io]
-iced_widget = { path = "../auto-lang/crates/patches/iced_widget" }
+iced_widget = { path = "../auto-ui/crates/patches/iced_widget" }
+iced_wgpu = { path = "../auto-ui/crates/patches/iced_wgpu" }
 
 # 2026-11-26 链接内存治理（fix-linkmem）：非 workspace 成员（第三方 + 跨仓
 # path 依赖 auto-ui/auto-lang/iced/wgpu/naga）不保留调试信息；成员仍为

@@ -65,6 +65,28 @@ pub trait UiOps: Send + Sync {
         request: &GenerationRequest,
     ) -> AutoResult<()>;
 
+    // ---- iced (A2R desktop, PLAN-982 / PLAN-1074) ----
+    fn iced_generate(
+        &self,
+        _root_dir: &Path,
+        _output: Option<&Path>,
+        _project: bool,
+        _request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        NotInstalledUiOps::unavailable()
+    }
+    fn iced_build(&self, _root_dir: &Path, _request: &GenerationRequest) -> AutoResult<()> {
+        NotInstalledUiOps::unavailable()
+    }
+    fn iced_run(
+        &self,
+        _root_dir: &Path,
+        _args: Vec<String>,
+        _request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        NotInstalledUiOps::unavailable()
+    }
+
     // ---- jet / ark / vscode / tauri ----
     fn jet_generate(
         &self,

@@ -1166,6 +1166,17 @@ impl Automan {
                     self.pac.build()?;
                 }
             }
+            auto_lang_core::config::BackendType::Iced => {
+                let root_dir = self.root_dir.clone();
+                let req = self.gen_request()?;
+                if self.gen_only {
+                    println!("Generating Iced A2R project (backend: iced)");
+                    crate::ui_ops::current().iced_generate(&root_dir, None, false, &req)?;
+                } else {
+                    println!("Building Iced A2R project (backend: iced)");
+                    crate::ui_ops::current().iced_build(&root_dir, &req)?;
+                }
+            }
             auto_lang_core::config::BackendType::Vscode => {
                 println!("Building VSCode extension project (backend: vscode)");
                 self.build_vscode()?;
@@ -1549,10 +1560,32 @@ impl Automan {
                 }
                 BackendType::Vue => {
                     println!("Generating Vue components (backend: vue)");
-                    let root_dir = std::env::current_dir()
-                        .map_err(|e| format!("Failed to get current directory: {}", e))?;
+                    let root_dir = self.root_dir.clone();
 
                     crate::ui_ops::current().vue_generate_workspace(&root_dir, &self_req)?;
+                }
+                BackendType::Iced => {
+                    println!("Generating Iced A2R project (backend: iced)");
+                    let root_dir = self.root_dir.clone();
+                    let output_path = if frontends.len() > 1 {
+                        output
+                            .as_ref()
+                            .map(|o| {
+                                std::path::PathBuf::from(o)
+                                    .join("gen")
+                                    .join("front")
+                                    .join("iced")
+                            })
+                            .or_else(|| Some(root_dir.join("gen").join("front").join("iced")))
+                    } else {
+                        output.as_ref().map(|o| std::path::PathBuf::from(o))
+                    };
+                    crate::ui_ops::current().iced_generate(
+                        &root_dir,
+                        output_path.as_deref(),
+                        project,
+                        &self_req,
+                    )?;
                 }
                 BackendType::Tauri => {
                     println!("Generating Tauri app (backend: tauri)");
@@ -1811,6 +1844,11 @@ impl Automan {
                         crate::ui_ops::current().vm_run(&root_dir, args, &req)
                     }
                 }
+            }
+            auto_lang_core::config::BackendType::Iced => {
+                println!("Running Iced A2R desktop project (backend: iced)");
+                let req = self.gen_request_run()?;
+                crate::ui_ops::current().iced_run(&root_dir, args, &req)
             }
             auto_lang_core::config::BackendType::Vscode => {
                 println!("Running VSCode extension (backend: vscode)");

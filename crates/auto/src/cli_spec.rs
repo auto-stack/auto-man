@@ -663,16 +663,24 @@ pub(crate) enum Commands {
     },
 
     // ========== Code Generation ==========
-    #[command(about = "Generate code from .at files (kotlin for jet backend)")]
+    #[command(about = "Generate code from .at files (vue, iced, rust, jet, arkts, tauri)")]
     Gen {
+        #[arg(help = "Project directory (default: current directory)")]
+        dir: Option<String>,
         #[arg(
             short,
             long,
-            help = "Output directory (default: dist for vue, current dir for jet)"
+            help = "Output directory (default: gen/front/<render>)"
         )]
         output: Option<String>,
         #[arg(short, long, help = "Generate full project structure")]
         project: bool,
+        #[arg(
+            short = 'r',
+            long,
+            help = "Target UI render backend (vue, iced, rust, jet, arkts, tauri, vscode)"
+        )]
+        render: Option<String>,
         #[arg(
             long,
             help = "Parser scenario: core, ui, or shell (overrides pac.at scene)"
