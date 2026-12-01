@@ -243,12 +243,13 @@ fn p982_vue_cli_005_and_010_real_browser_run() {
             .env_remove("AUTO_UI_ACE_VUE")
             .env("AUTO_ACE_CANDIDATE", "1")
             .env("AUTO_UI_TOOL_BIN", tool_str)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn auto run");
 
+        let mut child_stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let drain_out = std::thread::spawn(move || {
@@ -308,7 +309,38 @@ fn p982_vue_cli_005_and_010_real_browser_run() {
             String::from_utf8_lossy(&pw.stdout),
             String::from_utf8_lossy(&pw.stderr)
         );
+        // Graceful shutdown via stdin `q\n` + EOF (Vite interactive quit -> auto-ui-tool -> auto CLI)
+        if let Some(mut stdin) = child_stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(b"q\n");
+            let _ = stdin.flush();
+            drop(stdin);
+        }
+        let stop_deadline = Instant::now() + Duration::from_secs(15);
+        let mut clean_exit = None;
+        while Instant::now() < stop_deadline {
+            if let Ok(Some(status)) = guard.0.try_wait() {
+                clean_exit = Some(status);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
         drop(guard);
+        // Verify no orphaned dev server remains bound on the port.
+        let port_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < port_deadline && http_ready(port) {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        assert!(
+            !http_ready(port),
+            "{ex} dev server port {port} still listening after shutdown"
+        );
+        if let Some(status) = clean_exit {
+            assert!(
+                status.success(),
+                "{ex} graceful `q` shutdown exited non-zero: {status}"
+            );
+        }
         assert!(
             pw.status.success() && pw_out.contains(&format!("P982-VUE-BROWSER-OK {kind}")),
             "{ex} Playwright browser check failed:\n{pw_out}"
@@ -323,6 +355,13 @@ fn p982_vue_cli_bad_source_preserves_old_artifacts_and_recovers() {
     let tool = locate_ace_ui_tool();
     let tool_str = tool.to_str().unwrap();
     let root = stage_examples("recovery", &["005-login"]);
+    struct DirCleanup(PathBuf);
+    impl Drop for DirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = DirCleanup(root.clone());
     let proj = root.join("examples/ui/005-login");
 
     let (ok, log) = run_cli(
@@ -337,10 +376,15 @@ fn p982_vue_cli_bad_source_preserves_old_artifacts_and_recovers() {
     let orig_vue = std::fs::read(&app_vue_path).unwrap();
     let orig_rt = std::fs::read(&rt_path).unwrap();
 
-    // Corrupt app.at -> auto gen must fail and preserve App.vue + a2x_rt.mjs byte-for-byte
+    // Corrupt app.at on a known line -> auto gen must fail with diagnostic naming
+    // the source file/error AND preserve App.vue + a2x_rt.mjs byte-for-byte.
     let app_at = proj.join("src/front/app.at");
     let orig_app = std::fs::read_to_string(&app_at).unwrap();
-    std::fs::write(&app_at, "widget Broken { model { var x = @@@ }\n").unwrap();
+    std::fs::write(
+        &app_at,
+        "widget Broken {\n    model {\n        var x = @@@\n    }\n}\n",
+    )
+    .unwrap();
 
     let (bad_ok, bad_log) = run_cli(
         &proj,
@@ -348,6 +392,15 @@ fn p982_vue_cli_bad_source_preserves_old_artifacts_and_recovers() {
         &[("AUTO_ACE_CANDIDATE", "1"), ("AUTO_UI_TOOL_BIN", tool_str)],
     );
     assert!(!bad_ok, "corrupt app.at gen must fail:\n{bad_log}");
+    assert!(
+        bad_log.contains("app.at")
+            && (bad_log.contains("line")
+                || bad_log.contains(":3")
+                || bad_log.contains("syntax")
+                || bad_log.contains("parse")
+                || bad_log.contains("error")),
+        "bad-source diagnostic must identify source file/location/error:\n{bad_log}"
+    );
     assert_eq!(std::fs::read(&app_vue_path).unwrap(), orig_vue);
     assert_eq!(std::fs::read(&rt_path).unwrap(), orig_rt);
 
@@ -359,6 +412,4 @@ fn p982_vue_cli_bad_source_preserves_old_artifacts_and_recovers() {
         &[("AUTO_ACE_CANDIDATE", "1"), ("AUTO_UI_TOOL_BIN", tool_str)],
     );
     assert!(rec_ok, "recovery vue gen failed:\n{rec_log}");
-
-    let _ = std::fs::remove_dir_all(&root);
 }

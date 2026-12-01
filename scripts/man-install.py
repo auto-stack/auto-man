@@ -426,6 +426,8 @@ def verify(root: Path, expected_profile: str | None = None) -> dict:
         if set(doc['sources']) != owners:
             raise RuntimeError(f'full source identity differs from actual owners {owners}')
         if profile == "ace-candidate":
+            if "sdk/experimental/ace/Cargo.toml" not in actual:
+                raise RuntimeError("ace-candidate required input missing: sdk/experimental/ace/Cargo.toml")
             cand = doc.get("ace_candidate")
             if not isinstance(cand, dict):
                 raise RuntimeError("ace-candidate manifest missing ace_candidate identity block")
@@ -490,9 +492,9 @@ def install(profile: str, install_root: Path, fail_point: str | None, skip_build
                 run(["cargo", "build", "--locked", "--manifest-path", "core/Cargo.toml",
                      "-p", "auto", "--no-default-features", "--features", "core"], MAN)
             elif profile == "ace-candidate":
-                run(["cargo", "build", "--locked", "-p", "auto", "--bin", "auto",
+                run(["cargo", "build", "-p", "auto", "--bin", "auto",
                      "--features", "ace-candidate"], MAN)
-                run(["cargo", "build", "--locked", "-p", "auto-ui-tools", "--bin", "auto-ui-tool",
+                run(["cargo", "build", "-p", "auto-ui-tools", "--bin", "auto-ui-tool",
                      "--features", "ace-vue"], UI)
             else:
                 run(["cargo", "build", "--locked", "-p", "auto"], MAN)
@@ -504,7 +506,17 @@ def install(profile: str, install_root: Path, fail_point: str | None, skip_build
         if any(p['source_repo'] == 'auto-web' for p in source_receipt['packages']):
             sources['auto-web'] = head(WEB)
         binary_root = MAN / "core/target/debug" if profile == "core" else MAN / "target/debug"
-        shutil.copy2(binary_root / exe("auto"), stage / exe("auto"))
+        auto_bin = binary_root / exe("auto")
+        if profile == "ace-candidate":
+            # Verify prebuilt binaries carry the required candidate/lane markers
+            # even when `--skip-build` is passed so non-candidate binaries cannot
+            # be stamped as `ace-candidate`.
+            if b"ace.exec/unsupported-command" not in auto_bin.read_bytes():
+                raise RuntimeError(f"{auto_bin} was not built with --features ace-candidate")
+            ui_bin = UI / "target/debug" / exe("auto-ui-tool")
+            if b"ace.vue-lane-unsupported" not in ui_bin.read_bytes():
+                raise RuntimeError(f"{ui_bin} was not built with --features ace-vue")
+        shutil.copy2(auto_bin, stage / exe("auto"))
         if profile in ("full", "ace-candidate"):
             shutil.copy2(UI / "target/debug" / exe("auto-ui-tool"), stage / exe("auto-ui-tool"))
         files = manifest_files(stage)

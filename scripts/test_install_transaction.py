@@ -196,6 +196,55 @@ class ThemeStagingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'install content mismatch'):
             installer.verify(planted, 'full')
 
+    def test_ace_candidate_profile_verification_and_rollback(self):
+        root = self.root / 'inst-ace-candidate'
+        (root / 'sdk/crates/auto-ui-tools').mkdir(parents=True)
+        (root / 'sdk/experimental/ace').mkdir(parents=True)
+        (root / 'auto.exe').write_bytes(b'ace.exec/unsupported-command')
+        (root / 'auto-ui-tool.exe').write_bytes(b'ace.vue-lane-unsupported')
+        (root / 'sdk/crates/auto-ui-tools/Cargo.toml').write_text('[package]\n')
+        (root / 'sdk/experimental/ace/Cargo.toml').write_text('[workspace]\n')
+        self.write_theme_pkg(root)
+        files = installer.manifest_files(root)
+        doc = {
+            'schema': 'man-install/1',
+            'profile': 'ace-candidate',
+            'sources': {n: 'head' for n in ('auto-man', 'auto-lang', 'auto-ui', 'auto-down')},
+            'ace_candidate': {
+                'auto_features': ['ace-candidate'],
+                'ui_tool_features': ['ace-vue'],
+                'auto_sha256': files['auto.exe']['sha256'],
+                'auto_ui_tool_sha256': files['auto-ui-tool.exe']['sha256'],
+            },
+            'files': files,
+        }
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
+        # Missing experimental/ace Cargo.toml -> named refusal
+        (root / 'sdk/experimental/ace/Cargo.toml').unlink()
+        doc['files'] = installer.manifest_files(root)
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        with self.assertRaisesRegex(RuntimeError, 'sdk/experimental/ace/Cargo.toml'):
+            installer.verify(root, 'ace-candidate')
+        # Restore valid candidate install and verify rollback on injected swap failure
+        (root / 'sdk/experimental/ace/Cargo.toml').write_text('[workspace]\n')
+        doc['files'] = installer.manifest_files(root)
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        before = installer.manifest_files(root)
+        def prepare_next(stage):
+            (stage / 'auto.exe').write_bytes(b'new-candidate')
+            (stage / installer.MANIFEST).write_text(json.dumps({'files': installer.manifest_files(stage)}))
+        with self.assertRaisesRegex(RuntimeError, 'injected swap failure'):
+            installer.install_payload(
+                root,
+                prepare_next,
+                lambda p: {'ok': True},
+                fail_point='swap',
+                verify_existing=lambda p: installer.verify(p, 'ace-candidate'),
+            )
+        self.assertEqual(installer.manifest_files(root), before)
+        self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
+
 
 if __name__ == '__main__':
     unittest.main()

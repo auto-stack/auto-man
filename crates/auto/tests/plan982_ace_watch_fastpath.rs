@@ -191,12 +191,27 @@ mod devsdk_runtime {
         found
     }
 
-    /// Real process-tree verification: editing an Auto file under `auto watch`
-    /// regenerates the SFC while spawning 0 `cargo` / `rustc` descendant processes.
+    struct DirCleanup(PathBuf);
+    impl Drop for DirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Real process-tree verification: editing an Auto file under candidate
+    /// `auto watch` regenerates `gen/front/vue/src/App.vue` on the ACE Vue lane
+    /// (`./a2x_rt.mjs`) while spawning 0 `cargo` / `rustc` descendant processes.
     #[test]
     fn p982_devsdk_watch_real_process_tree_zero_cargo_rustc_on_auto_edit() {
         let ui_root = locate_auto_ui_root();
+        let tool = ui_root.join("target/debug/auto-ui-tool.exe");
+        assert!(
+            tool.is_file(),
+            "expected built auto-ui-tool at {}",
+            tool.display()
+        );
         let root = scratch("watch-tree");
+        let _cleanup = DirCleanup(root.clone());
         copy_tree(
             &ui_root.join("packages/themes"),
             &root.join("packages/themes"),
@@ -208,6 +223,7 @@ mod devsdk_runtime {
             .arg("watch")
             .current_dir(&proj)
             .env("AUTO_ACE_CANDIDATE", "1")
+            .env("AUTO_UI_TOOL_BIN", &tool)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -255,19 +271,22 @@ mod devsdk_runtime {
             "auto watch did not become ready"
         );
 
-        // Edit Auto source: watch must regenerate App.vue without invoking cargo/rustc.
+        // Edit Auto source: candidate watch must regenerate gen/front/vue/src/App.vue
+        // via the ACE Vue lane (./a2x_rt.mjs) without invoking cargo/rustc.
         let app_at = proj.join("src/front/app.at");
         let original = std::fs::read_to_string(&app_at).unwrap();
         let edited = original.replace("Counter:", "WatchedCounter:");
         assert_ne!(original, edited);
         std::fs::write(&app_at, &edited).unwrap();
 
-        let out_sfc = proj.join("gen/front/vue/src/components/App.vue");
-        let wait_sfc = Instant::now() + Duration::from_secs(15);
+        let out_sfc = proj.join("gen/front/vue/src/App.vue");
+        let wait_sfc = Instant::now() + Duration::from_secs(20);
         let mut regenerated = false;
+        let mut sfc_body = String::new();
         while Instant::now() < wait_sfc {
             if let Ok(content) = std::fs::read_to_string(&out_sfc) {
                 if content.contains("WatchedCounter:") {
+                    sfc_body = content;
                     regenerated = true;
                     break;
                 }
@@ -284,25 +303,39 @@ mod devsdk_runtime {
 
         assert!(
             regenerated,
-            "auto watch did not regenerate App.vue with WatchedCounter:\n{watch_log}"
+            "candidate auto watch did not regenerate gen/front/vue/src/App.vue with WatchedCounter:\n{watch_log}"
+        );
+        assert!(
+            sfc_body.contains("from \"./a2x_rt.mjs\""),
+            "candidate auto watch must emit ACE Vue lane (./a2x_rt.mjs), not legacy generator:\n{sfc_body}"
+        );
+        assert!(
+            proj.join("gen/front/vue/src/a2x_rt.mjs").is_file(),
+            "candidate auto watch must materialize a2x_rt.mjs"
         );
         assert!(
             rust_spawns.is_empty(),
             "auto watch must spawn 0 cargo/rustc processes on Auto edit, saw: {rust_spawns:?}"
         );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Real Rust input change rebuild verification:
-    /// (a) editing Rust source in a Rust project triggers cargo rebuild with new output;
-    /// (b) editing an Iced A2R app triggers real rustc rebuild with new module_sha256.
+    /// Real product-level Rust input change rebuild verification:
+    /// (a) editing Rust source in an AutoMan Rust project (`pac.at` `render: "rust"`)
+    ///     triggers real rebuild via `auto build` + `auto run` with updated binary & output;
+    /// (b) editing an Iced A2R app triggers real `rustc` rebuild via `auto build --render iced`
+    ///     with a new `module_sha256`.
     #[test]
     fn p982_devsdk_rust_edit_triggers_real_rebuild() {
         let root = scratch("rust-rebuild");
-        // (a) Real Rust crate rebuild
+        let _cleanup = DirCleanup(root.clone());
+        // (a) Real AutoMan Rust project (`pac.at` render: "rust" + Cargo.toml + src/main.rs)
         let crate_dir = root.join("rust-probe");
         std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+        std::fs::write(
+            crate_dir.join("pac.at"),
+            "name: \"p982_probe\"\nrender: \"rust\"\n",
+        )
+        .unwrap();
         std::fs::write(
             crate_dir.join("Cargo.toml"),
             "[package]\nname = \"p982_probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -311,37 +344,44 @@ mod devsdk_runtime {
         let main_rs = crate_dir.join("src/main.rs");
         std::fs::write(&main_rs, "fn main() { println!(\"rust-v1\"); }\n").unwrap();
 
-        let build1 = Command::new("cargo")
-            .args(["build", "--quiet"])
-            .current_dir(&crate_dir)
-            .status()
-            .expect("cargo build 1");
-        assert!(build1.success());
+        let auto_run_rust = || {
+            let out = Command::new(env!("CARGO_BIN_EXE_auto"))
+                .args(["run", "--render", "rust"])
+                .current_dir(&crate_dir)
+                .env_remove("AUTO_ACE_CANDIDATE")
+                .output()
+                .expect("auto run --render rust");
+            assert!(
+                out.status.success(),
+                "auto run --render rust failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+
+        let out1 = auto_run_rust();
+        assert!(out1.contains("rust-v1"), "expected rust-v1 in:\n{out1}");
         let exe = crate_dir.join(if cfg!(windows) {
             "target/debug/p982_probe.exe"
         } else {
             "target/debug/p982_probe"
         });
-        let out1 = String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout)
-            .trim()
-            .to_string();
-        assert_eq!(out1, "rust-v1");
+        assert!(exe.is_file(), "expected built binary at {}", exe.display());
         let bytes1 = std::fs::read(&exe).unwrap();
 
         std::thread::sleep(Duration::from_millis(50));
         std::fs::write(&main_rs, "fn main() { println!(\"rust-v2-rebuilt\"); }\n").unwrap();
-        let build2 = Command::new("cargo")
-            .args(["build", "--quiet"])
-            .current_dir(&crate_dir)
-            .status()
-            .expect("cargo build 2");
-        assert!(build2.success());
-        let out2 = String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout)
-            .trim()
-            .to_string();
-        assert_eq!(out2, "rust-v2-rebuilt");
+        let out2 = auto_run_rust();
+        assert!(
+            out2.contains("rust-v2-rebuilt"),
+            "expected rust-v2-rebuilt in:\n{out2}"
+        );
         let bytes2 = std::fs::read(&exe).unwrap();
-        assert_ne!(bytes1, bytes2, "Rust edit must produce a rebuilt binary");
+        assert_ne!(
+            bytes1, bytes2,
+            "Rust edit via AutoMan CLI must produce a rebuilt binary"
+        );
 
         // (b) Real Iced A2R rebuild on source edit
         let ui_root = locate_auto_ui_root();
@@ -389,8 +429,6 @@ mod devsdk_runtime {
             sha1, sha2,
             "edited Iced A2R source must rebuild with a new module_sha256"
         );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn http_ready(port: u16) -> bool {

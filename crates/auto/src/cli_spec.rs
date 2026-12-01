@@ -667,11 +667,7 @@ pub(crate) enum Commands {
     Gen {
         #[arg(help = "Project directory (default: current directory)")]
         dir: Option<String>,
-        #[arg(
-            short,
-            long,
-            help = "Output directory (default: gen/front/<render>)"
-        )]
+        #[arg(short, long, help = "Output directory (default: gen/front/<render>)")]
         output: Option<String>,
         #[arg(short, long, help = "Generate full project structure")]
         project: bool,

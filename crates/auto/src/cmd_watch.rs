@@ -192,7 +192,9 @@ pub fn run_watch(project_dir: &Path) -> Result<(), String> {
                                 let _ = save_cache(&cache_path, &cache);
                             }
                         } else {
-                            if let Err(e) = rebuild_single_file(&path, &output_dir, &mut cache) {
+                            if let Err(e) =
+                                rebuild_front_file(project_dir, &path, &output_dir, &mut cache)
+                            {
                                 eprintln!("{} {}: {}", "✗".bright_red(), path.display(), e);
                             } else {
                                 let _ = save_cache(&cache_path, &cache);
@@ -271,6 +273,52 @@ fn collect_at_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
         }
     }
     Ok(files)
+}
+
+/// PLAN-982（DEVSDK）：候选态 `auto watch` 前端再生走 ACE Vue lane
+/// （经持久 `ToolUiOps` → `auto-ui-tool` `generate_ui("vue")` + `AUTO_UI_ACE_VUE=1`，
+/// 零 `cargo`/`rustc`，零旧 `generate_component_from_file` 回退）；非候选态沿旧路径。
+fn rebuild_front_file(
+    project_dir: &Path,
+    at_path: &Path,
+    output_dir: &Path,
+    cache: &mut WatchCache,
+) -> Result<bool, String> {
+    #[cfg(feature = "ace-candidate")]
+    if crate::ace_candidate::selected() {
+        let path_key = at_path.to_string_lossy().to_string();
+        let content = std::fs::read_to_string(at_path)
+            .map_err(|e| format!("Failed to read {}: {}", at_path.display(), e))?;
+        let content_hash = hash_string(&content);
+        if let Some(cached_hash) = cache.entries.get(&path_key) {
+            if *cached_hash == content_hash {
+                return Ok(false);
+            }
+        }
+        let start = std::time::Instant::now();
+        let rel_path = at_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "unknown.at".to_string());
+        std::env::remove_var("AUTO_UI_ENGINE");
+        std::env::set_var("AUTO_UI_ACE_VUE", "1");
+        let config = crate::load_am_config().unwrap_or_default();
+        let am = auto_man_runtime::Automan::new(project_dir.to_str().unwrap_or("."), config)
+            .map_err(|e| format!("ace.watch/init: {e}"))?;
+        am.gen(None, false)
+            .map_err(|e| format!("ace.watch/vue-gen: {e}"))?;
+        cache.entries.insert(path_key, content_hash);
+        let elapsed = start.elapsed();
+        println!(
+            "{} {} → ACE vue lane ({:.0}ms)",
+            "✓".bright_green(),
+            rel_path,
+            elapsed.as_secs_f64() * 1000.0
+        );
+        return Ok(true);
+    }
+    let _ = project_dir;
+    rebuild_single_file(at_path, output_dir, cache)
 }
 
 /// Rebuild a single .at file: parse → generate → write .vue SFC.
@@ -425,10 +473,42 @@ fn rebuild_backend_file(at_path: &Path, cache: &mut WatchCache) -> Result<(), St
 
     let start = std::time::Instant::now();
 
-    // Transpile .at → Rust using a2r
+    // Transpile .at → Rust: under `ace-candidate`, route through the ACE A2R
+    // renderer (zero legacy `trans_rust` fallback); otherwise keep legacy path.
     let path_str = at_path.to_string_lossy().to_string();
-    let rust_code = auto_lang_core::trans_rust(&path_str)
-        .map_err(|e| format!("Failed to transpile {}: {}", at_path.display(), e))?;
+    let rust_code = {
+        #[cfg(feature = "ace-candidate")]
+        {
+            if crate::ace_candidate::selected() {
+                let module = at_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("back");
+                let files = auto_man_runtime::rust_engine::render_files(&content, module, "d_main")
+                    .map_err(|(code, msg)| {
+                        format!("ace.watch/a2r {}: {code}: {msg}", at_path.display())
+                    })?;
+                files
+                    .into_iter()
+                    .find(|(name, _)| name.ends_with(".rs"))
+                    .map(|(_, body)| body)
+                    .ok_or_else(|| {
+                        format!(
+                            "ace.watch/a2r {}: renderer emitted no .rs output",
+                            at_path.display()
+                        )
+                    })?
+            } else {
+                auto_lang_core::trans_rust(&path_str)
+                    .map_err(|e| format!("Failed to transpile {}: {}", at_path.display(), e))?
+            }
+        }
+        #[cfg(not(feature = "ace-candidate"))]
+        {
+            auto_lang_core::trans_rust(&path_str)
+                .map_err(|e| format!("Failed to transpile {}: {}", at_path.display(), e))?
+        }
+    };
 
     // Write to gen/back/ matching the .at file structure
     let workspace_root = find_workspace_root(at_path);

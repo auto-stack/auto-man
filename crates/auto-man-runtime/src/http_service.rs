@@ -357,8 +357,15 @@ fn serve_av(
         }
     }
     // `AvServiceEngine` 含线程局部 `ProgramSnapshot`（!Send），在 owner 线程内构造并驻留。
-    let (init_tx, init_rx) =
-        std::sync::mpsc::sync_channel::<Result<(std::sync::Arc<auto_web::av_service::AvServiceReceipt>, usize), String>>(1);
+    let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<
+        Result<
+            (
+                std::sync::Arc<auto_web::av_service::AvServiceReceipt>,
+                usize,
+            ),
+            String,
+        >,
+    >(1);
     let thread_scratch = scratch.clone();
     let thread_addr = addr.clone();
     let handle = std::thread::Builder::new()
@@ -414,7 +421,9 @@ fn serve_av(
         Err(_) => {
             let _ = handle.join();
             let _ = std::fs::remove_dir_all(&scratch);
-            return Err("ace.service/thread: owner thread exited during initialization".to_string());
+            return Err(
+                "ace.service/thread: owner thread exited during initialization".to_string(),
+            );
         }
     };
     println!(
