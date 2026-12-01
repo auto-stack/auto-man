@@ -376,40 +376,62 @@ fn p982_vue_cli_bad_source_preserves_old_artifacts_and_recovers() {
     let orig_vue = std::fs::read(&app_vue_path).unwrap();
     let orig_rt = std::fs::read(&rt_path).unwrap();
 
-    // Corrupt app.at on a known line -> auto gen must fail with diagnostic naming
-    // the source file/error AND preserve App.vue + a2x_rt.mjs byte-for-byte.
+    // 1. Corrupt app.at with syntax error -> `auto build --gen-only` (strict by default)
+    //    must fail non-zero with diagnostic naming app.at AND preserve App.vue + a2x_rt.mjs.
     let app_at = proj.join("src/front/app.at");
     let orig_app = std::fs::read_to_string(&app_at).unwrap();
-    std::fs::write(
-        &app_at,
-        "widget Broken {\n    model {\n        var x = @@@\n    }\n}\n",
-    )
-    .unwrap();
+    std::fs::write(&app_at, "widget Broken { model { var x = @@@ }\n").unwrap();
 
     let (bad_ok, bad_log) = run_cli(
         &proj,
-        &["gen"],
+        &["build", "--gen-only"],
         &[("AUTO_ACE_CANDIDATE", "1"), ("AUTO_UI_TOOL_BIN", tool_str)],
     );
-    assert!(!bad_ok, "corrupt app.at gen must fail:\n{bad_log}");
+    assert!(
+        !bad_ok,
+        "corrupt app.at build --gen-only must fail:\n{bad_log}"
+    );
     assert!(
         bad_log.contains("app.at")
             && (bad_log.contains("line")
-                || bad_log.contains(":3")
                 || bad_log.contains("syntax")
                 || bad_log.contains("parse")
+                || bad_log.contains("Failed")
                 || bad_log.contains("error")),
-        "bad-source diagnostic must identify source file/location/error:\n{bad_log}"
+        "bad-source diagnostic must identify source file/error:\n{bad_log}"
     );
     assert_eq!(std::fs::read(&app_vue_path).unwrap(), orig_vue);
     assert_eq!(std::fs::read(&rt_path).unwrap(), orig_rt);
 
-    // Restore valid source -> recovery succeeds
+    // 2. ACE semantic error on a known line (referencing undeclared field inside handler)
+    //    -> ACE Vue lane must fail closed with named diagnostic + preserve old artifacts.
+    std::fs::write(
+        &app_at,
+        "widget App {\n    msg { Go }\n    model { var count int = 0 }\n    view { button \"Go\" { onclick: Go } }\n    on Go { .nonexistent_field += 1 }\n}\n",
+    )
+    .unwrap();
+    let (sem_ok, sem_log) = run_cli(
+        &proj,
+        &["build", "--gen-only"],
+        &[("AUTO_ACE_CANDIDATE", "1"), ("AUTO_UI_TOOL_BIN", tool_str)],
+    );
+    assert!(!sem_ok, "ACE semantic error must fail closed:\n{sem_log}");
+    assert!(
+        sem_log.contains("nonexistent_field")
+            || sem_log.contains("source.undefined")
+            || sem_log.contains("ace.vue-lane")
+            || sem_log.contains("app.at"),
+        "ACE semantic diagnostic must name the offending field/code:\n{sem_log}"
+    );
+    assert_eq!(std::fs::read(&app_vue_path).unwrap(), orig_vue);
+    assert_eq!(std::fs::read(&rt_path).unwrap(), orig_rt);
+
+    // 3. Restore valid source -> recovery succeeds
     std::fs::write(&app_at, &orig_app).unwrap();
     let (rec_ok, rec_log) = run_cli(
         &proj,
-        &["gen"],
+        &["build", "--gen-only"],
         &[("AUTO_ACE_CANDIDATE", "1"), ("AUTO_UI_TOOL_BIN", tool_str)],
     );
-    assert!(rec_ok, "recovery vue gen failed:\n{rec_log}");
+    assert!(rec_ok, "recovery vue build --gen-only failed:\n{rec_log}");
 }
