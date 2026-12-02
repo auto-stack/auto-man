@@ -12,7 +12,464 @@
 //! 记账是本模块唯一职责的一半：真正的渲染在 `crates/auto` 的 CLI 层或宿主
 //! 驱动里，本模块只决定"哪条腿"并计数。
 
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// PLAN-1188（T-02）：受控工程根下发现的显式模块包闭包。
+///
+/// 路径映射合同：
+/// - 相对工程根去 `.at` 后以 `.` 连接（`tools/registry.at` → `tools.registry`）；
+/// - 子目录入口 `<dir>/mod.at` 映射为 `<dir>`（`tools/mod.at` → `tools`）；
+/// - `<dir>.at` 与 `<dir>/mod.at` 同在具名冲突（`ace.rust/module-conflict`）；
+/// - 跳过 `.git`/`.am`/`rust`/`target`/`gen`/`node_modules`/隐藏目录与根 `pac.at`；
+/// - 符号链接/联接点（`ace.rust/symlink-rejected`）、越出工程根
+///   （`ace.rust/path-escape`）与非法标识符段（`ace.rust/module-identity`）具名拒绝；
+/// - 输出按模块 id 字典序固定，遍历序与目录重定位不改变输入闭包身份。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredPackage {
+    pub root: PathBuf,
+    pub entry_module: String,
+    pub modules: Vec<(String, String)>,
+}
+
+fn valid_module_segment(seg: &str) -> bool {
+    let mut b = seg.bytes();
+    matches!(b.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn is_skipped_dir_name(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(name, "rust" | "target" | "gen" | "node_modules")
+}
+
+fn is_symlink_or_reparse(path: &Path) -> Result<bool, (String, String)> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+        (
+            "ace.rust/io".to_string(),
+            format!("failed to inspect '{}': {e}", path.display()),
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 将相对工程根的 `.at` 路径归一化为点分模块 id（`<dir>/mod.at` → `<dir>`）。
+pub fn module_id_from_relative(rel: &Path) -> Result<String, (String, String)> {
+    let mut parts: Vec<String> = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(os) => parts.push(os.to_string_lossy().to_string()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err((
+                    "ace.rust/path-escape".to_string(),
+                    format!("module path '{}' escapes the project root", rel.display()),
+                ));
+            }
+        }
+    }
+    let Some(last) = parts.last_mut() else {
+        return Err((
+            "ace.rust/module-identity".to_string(),
+            "empty module path".to_string(),
+        ));
+    };
+    let Some(stem) = last.strip_suffix(".at") else {
+        return Err((
+            "ace.rust/module-identity".to_string(),
+            format!("expected an `.at` source file, found '{}'", rel.display()),
+        ));
+    };
+    *last = stem.to_string();
+    if parts.len() >= 2 && parts.last().map(|s| s.as_str()) == Some("mod") {
+        parts.pop();
+    }
+    if parts.is_empty() || parts.iter().any(|seg| !valid_module_segment(seg)) {
+        return Err((
+            "ace.rust/module-identity".to_string(),
+            format!(
+                "invalid module identifier derived from '{}' (segments must be ASCII identifiers)",
+                rel.display()
+            ),
+        ));
+    }
+    Ok(parts.join("."))
+}
+
+fn is_root_pac_manifest(rel: &Path) -> bool {
+    let normals: Vec<_> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    normals.len() == 1 && normals[0] == "pac.at"
+}
+
+fn check_contained_canonical(root: &Path, path: &Path) -> Result<PathBuf, (String, String)> {
+    if is_symlink_or_reparse(path)? {
+        return Err((
+            "ace.rust/symlink-rejected".to_string(),
+            format!(
+                "refusing symlink or junction inside project root: '{}'",
+                path.display()
+            ),
+        ));
+    }
+    let canon = std::fs::canonicalize(path).map_err(|e| {
+        (
+            "ace.rust/io".to_string(),
+            format!("failed to resolve '{}': {e}", path.display()),
+        )
+    })?;
+    if !canon.starts_with(root) {
+        return Err((
+            "ace.rust/path-escape".to_string(),
+            format!(
+                "source '{}' escapes project root '{}'",
+                path.display(),
+                root.display()
+            ),
+        ));
+    }
+    Ok(canon)
+}
+
+/// 从公开入口文件递归发现受控工程根内的全部 `.at` 模块。
+pub fn discover_project_modules(entry_file: &Path) -> Result<DiscoveredPackage, (String, String)> {
+    let entry_dir = entry_file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let root = std::fs::canonicalize(entry_dir).map_err(|e| {
+        (
+            "ace.rust/io".to_string(),
+            format!("failed to resolve project root '{}': {e}", entry_dir.display()),
+        )
+    })?;
+    let entry_canon = check_contained_canonical(&root, entry_file)?;
+    let entry_rel = entry_canon.strip_prefix(&root).map_err(|_| {
+        (
+            "ace.rust/path-escape".to_string(),
+            format!(
+                "entry '{}' escapes project root '{}'",
+                entry_file.display(),
+                root.display()
+            ),
+        )
+    })?;
+    if is_root_pac_manifest(entry_rel) {
+        return Err((
+            "ace.rust/module-identity".to_string(),
+            "pac.at is a project manifest, not an Auto source module entry".to_string(),
+        ));
+    }
+    let entry_module = module_id_from_relative(entry_rel)?;
+
+    let mut seen: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        seen: &mut BTreeMap<String, (PathBuf, String)>,
+    ) -> Result<(), (String, String)> {
+        let entries = std::fs::read_dir(dir).map_err(|e| {
+            (
+                "ace.rust/io".to_string(),
+                format!("failed to read dir '{}': {e}", dir.display()),
+            )
+        })?;
+        let mut children: Vec<PathBuf> = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                (
+                    "ace.rust/io".to_string(),
+                    format!("failed to enumerate '{}': {e}", dir.display()),
+                )
+            })?;
+            children.push(entry.path());
+        }
+        children.sort();
+        for path in children {
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let symlink = is_symlink_or_reparse(&path)?;
+            let is_dir_meta = std::fs::symlink_metadata(&path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            let is_at = path.extension().map(|e| e == "at").unwrap_or(false);
+            if symlink {
+                if is_skipped_dir_name(&name) && !is_at {
+                    continue;
+                }
+                if is_dir_meta || is_at || path.is_dir() {
+                    return Err((
+                        "ace.rust/symlink-rejected".to_string(),
+                        format!(
+                            "refusing symlink or junction inside project root: '{}'",
+                            path.display()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            if is_dir_meta {
+                if is_skipped_dir_name(&name) {
+                    continue;
+                }
+                let canon_dir = check_contained_canonical(root, &path)?;
+                walk(root, &canon_dir, seen)?;
+                continue;
+            }
+            if !is_at {
+                continue;
+            }
+            let canon = check_contained_canonical(root, &path)?;
+            let rel = canon.strip_prefix(root).map_err(|_| {
+                (
+                    "ace.rust/path-escape".to_string(),
+                    format!("source '{}' escapes project root '{}'", path.display(), root.display()),
+                )
+            })?;
+            if is_root_pac_manifest(rel) {
+                continue;
+            }
+            let id = module_id_from_relative(rel)?;
+            if let Some((prev, _)) = seen.get(&id) {
+                return Err((
+                    "ace.rust/module-conflict".to_string(),
+                    format!(
+                        "duplicate module identity `{id}` mapped from both '{}' and '{}'",
+                        prev.display(),
+                        rel.display()
+                    ),
+                ));
+            }
+            let text = std::fs::read_to_string(&canon).map_err(|e| {
+                (
+                    "ace.rust/io".to_string(),
+                    format!("failed to read '{}': {e}", canon.display()),
+                )
+            })?;
+            seen.insert(id, (rel.to_path_buf(), text));
+        }
+        Ok(())
+    }
+
+    walk(&root, &root, &mut seen)?;
+    if !seen.contains_key(&entry_module) {
+        return Err((
+            "ace.rust/module-missing".to_string(),
+            format!("entry module `{entry_module}` was not discovered under '{}'", root.display()),
+        ));
+    }
+    let modules = seen
+        .into_iter()
+        .map(|(id, (_, text))| (id, text))
+        .collect();
+    Ok(DiscoveredPackage {
+        root,
+        entry_module,
+        modules,
+    })
+}
+
+/// 按显式工程根将 `Target.autos` 归一化为层级模块闭包（与 `discover_project_modules` 同合同）。
+pub fn collect_target_modules<P: AsRef<Path>>(
+    root_dir: &Path,
+    auto_paths: &[P],
+    preferred_entry: Option<&Path>,
+) -> Result<DiscoveredPackage, (String, String)> {
+    let root = std::fs::canonicalize(root_dir).map_err(|e| {
+        (
+            "ace.rust/io".to_string(),
+            format!("failed to resolve target root '{}': {e}", root_dir.display()),
+        )
+    })?;
+    let mut seen: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
+    for raw in auto_paths {
+        let path = raw.as_ref();
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        let canon = check_contained_canonical(&root, &resolved)?;
+        let rel = canon.strip_prefix(&root).map_err(|_| {
+            (
+                "ace.rust/path-escape".to_string(),
+                format!("source '{}' escapes target root '{}'", path.display(), root.display()),
+            )
+        })?;
+        if is_root_pac_manifest(rel) {
+            continue;
+        }
+        let id = module_id_from_relative(rel)?;
+        if let Some((prev, _)) = seen.get(&id) {
+            return Err((
+                "ace.rust/module-conflict".to_string(),
+                format!(
+                    "duplicate module identity `{id}` mapped from both '{}' and '{}'",
+                    prev.display(),
+                    rel.display()
+                ),
+            ));
+        }
+        let text = std::fs::read_to_string(&canon).map_err(|e| {
+            (
+                "ace.rust/io".to_string(),
+                format!("failed to read '{}': {e}", canon.display()),
+            )
+        })?;
+        seen.insert(id, (rel.to_path_buf(), text));
+    }
+    if seen.is_empty() {
+        return Err((
+            "ace.rust/module-missing".to_string(),
+            "no Auto source modules remain after target discovery".to_string(),
+        ));
+    }
+    let entry_module = if let Some(pref) = preferred_entry {
+        let resolved = if pref.is_absolute() {
+            pref.to_path_buf()
+        } else {
+            root.join(pref)
+        };
+        let canon = check_contained_canonical(&root, &resolved)?;
+        let rel = canon.strip_prefix(&root).map_err(|_| {
+            (
+                "ace.rust/path-escape".to_string(),
+                format!("entry '{}' escapes target root '{}'", pref.display(), root.display()),
+            )
+        })?;
+        module_id_from_relative(rel)?
+    } else if seen.contains_key("main") {
+        "main".to_string()
+    } else {
+        seen.keys().next().cloned().unwrap_or_default()
+    };
+    if !seen.contains_key(&entry_module) {
+        return Err((
+            "ace.rust/module-missing".to_string(),
+            format!("entry module `{entry_module}` is absent from target modules"),
+        ));
+    }
+    let modules = seen
+        .into_iter()
+        .map(|(id, (_, text))| (id, text))
+        .collect();
+    Ok(DiscoveredPackage {
+        root,
+        entry_module,
+        modules,
+    })
+}
+
+/// 原子发布生成的 Rust 源树：先在同级临时目录落盘校验，再替换目标目录；
+/// 任何校验或写盘失败都保留前一版文件集，不留半成品。
+pub fn write_project_files_atomic(
+    out_dir: &Path,
+    files: &[(String, String)],
+) -> Result<Vec<String>, (String, String)> {
+    for (name, _) in files {
+        let p = Path::new(name);
+        if name.is_empty()
+            || p.is_absolute()
+            || p.components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err((
+                "ace.rust/emit-path".to_string(),
+                format!("unsafe generated output path '{name}'"),
+            ));
+        }
+    }
+    let parent = out_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| {
+        (
+            "ace.rust/io".to_string(),
+            format!("failed to create output parent '{}': {e}", parent.display()),
+        )
+    })?;
+    let stamp = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let stage = parent.join(format!(".a2r-stage-{stamp}"));
+    let backup = parent.join(format!(".a2r-prev-{stamp}"));
+    std::fs::create_dir_all(&stage).map_err(|e| {
+        (
+            "ace.rust/io".to_string(),
+            format!("failed to create staging dir '{}': {e}", stage.display()),
+        )
+    })?;
+    let mut written = Vec::with_capacity(files.len());
+    for (name, text) in files {
+        let target = stage.join(name);
+        if let Some(p) = target.parent() {
+            if let Err(e) = std::fs::create_dir_all(p) {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err((
+                    "ace.rust/io".to_string(),
+                    format!("failed to create dir '{}': {e}", p.display()),
+                ));
+            }
+        }
+        if let Err(e) = std::fs::write(&target, text) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err((
+                "ace.rust/io".to_string(),
+                format!("failed to write '{}': {e}", target.display()),
+            ));
+        }
+        written.push(format!("{}/{name}", out_dir.to_string_lossy().replace('\\', "/")));
+    }
+    let had_prev = out_dir.exists();
+    if had_prev {
+        if let Err(e) = std::fs::rename(out_dir, &backup) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err((
+                "ace.rust/io".to_string(),
+                format!("failed to stage backup of '{}': {e}", out_dir.display()),
+            ));
+        }
+    }
+    if let Err(e) = std::fs::rename(&stage, out_dir) {
+        if had_prev {
+            let _ = std::fs::rename(&backup, out_dir);
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err((
+            "ace.rust/io".to_string(),
+            format!("failed to publish '{}': {e}", out_dir.display()),
+        ));
+    }
+    if had_prev {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    Ok(written)
+}
 
 /// 本次进程选择的 Rust 转译引擎。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,5 +679,103 @@ mod tests {
         std::env::set_var(RUST_ENGINE_ENV, "not-an-engine");
         assert_eq!(choice(), RustEngineChoice::Legacy);
         std::env::remove_var(RUST_ENGINE_ENV);
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "p1188-rust-engine-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp_root");
+        dir
+    }
+
+    #[test]
+    fn p1188_discover_nested_distinct_leaves_and_mod_entry() {
+        let dir = temp_root("nested");
+        std::fs::write(dir.join("pac.at"), "name: \"demo\"\n").unwrap();
+        std::fs::write(dir.join("main.at"), "fn main() int { return 0 }\n").unwrap();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("tools/mod.at"), "").unwrap();
+        std::fs::write(dir.join("tools/registry.at"), "pub fn a() int { return 1 }\n").unwrap();
+        std::fs::create_dir_all(dir.join("relay")).unwrap();
+        std::fs::write(dir.join("relay/registry.at"), "pub fn b() int { return 2 }\n").unwrap();
+        std::fs::create_dir_all(dir.join("rust/src")).unwrap();
+        std::fs::write(dir.join("rust/src/ignored.at"), "not auto").unwrap();
+        std::fs::create_dir_all(dir.join(".am")).unwrap();
+        std::fs::write(dir.join(".am/state.at"), "not auto").unwrap();
+
+        let pkg = discover_project_modules(&dir.join("main.at")).expect("discover");
+        assert_eq!(pkg.entry_module, "main");
+        let ids: Vec<&str> = pkg.modules.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["main", "relay.registry", "tools", "tools.registry"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1188_discover_rejects_file_and_dir_mod_conflict() {
+        let dir = temp_root("conflict");
+        std::fs::write(dir.join("main.at"), "fn main() int { return 0 }\n").unwrap();
+        std::fs::write(dir.join("tools.at"), "pub fn x() int { return 1 }\n").unwrap();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("tools/mod.at"), "").unwrap();
+
+        let err = discover_project_modules(&dir.join("main.at")).unwrap_err();
+        assert_eq!(err.0, "ace.rust/module-conflict");
+        assert!(err.1.contains("tools"), "msg={}", err.1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1188_discover_rejects_invalid_segment_and_escape() {
+        let dir = temp_root("invalid");
+        std::fs::write(dir.join("main.at"), "fn main() int { return 0 }\n").unwrap();
+        std::fs::create_dir_all(dir.join("bad-dir")).unwrap();
+        std::fs::write(dir.join("bad-dir/util.at"), "pub fn x() int { return 1 }\n").unwrap();
+
+        let err = discover_project_modules(&dir.join("main.at")).unwrap_err();
+        assert_eq!(err.0, "ace.rust/module-identity");
+
+        let outside = temp_root("outside");
+        let ext = outside.join("leak.at");
+        std::fs::write(&ext, "pub fn leak() int { return 0 }\n").unwrap();
+        let target_dir = temp_root("target");
+        std::fs::write(target_dir.join("main.at"), "fn main() int { return 0 }\n").unwrap();
+        let escape_err = collect_target_modules(
+            &target_dir,
+            &[target_dir.join("main.at"), ext],
+            Some(&target_dir.join("main.at")),
+        )
+        .unwrap_err();
+        assert_eq!(escape_err.0, "ace.rust/path-escape");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&target_dir);
+    }
+
+    #[test]
+    fn p1188_write_atomic_preserves_previous_tree_on_bad_path() {
+        let dir = temp_root("atomic");
+        let out = dir.join("rust/src");
+        write_project_files_atomic(
+            &out,
+            &[("main.rs".into(), "fn main() {}".into())],
+        )
+        .expect("initial write");
+        let before = std::fs::read(out.join("main.rs")).unwrap();
+
+        let err = write_project_files_atomic(
+            &out,
+            &[("../escape.rs".into(), "bad".into())],
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "ace.rust/emit-path");
+        assert_eq!(std::fs::read(out.join("main.rs")).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

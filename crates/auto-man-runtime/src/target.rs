@@ -62,50 +62,43 @@ impl TargetEffects for Target {
             return Ok(());
         }
 
-        // PLAN-982 982/RUST：项目构建面也遵守显式引擎选择。单模块工程走 A2R
-        // 渲染器（`rust/src/` 三件套）；**多模块仍具名拒绝**（跨模块 `use` 与
-        // crate 边界尚未迁移），绝不静默用旧转译。
+        // PLAN-982 / PLAN-1188：项目构建面遵守显式引擎选择，按受控工程根保留层级
+        // 模块身份（`<dir>/<file>.at` → `<dir>.<file>`、`<dir>/mod.at` → `<dir>`），
+        // 原子发布 `rust/src/` 并在失败时保留前一版；绝不静默回退旧转译。
         if self.lang.as_str() == "rust" && crate::rust_engine::ace_a2r_selected() {
+            crate::rust_engine::note_ace_a2r_dispatch();
             crate::rust_engine::write_proof_if_requested();
-            // PLAN-982（982/RUST · round 200）：**多模块包级车道**——整工程一次
-            // 编译（packages 前门 + `RustTargetProvider`，跨模块 `use` 由绑定图
-            // 承载）成完整 file set，逐文件写 `rust/src/`（Cargo.toml 由
-            // CargoBuilder 生成——与 legacy 多模块路径同一形状）。非 UI 面；
-            // Iced 工程另留 1074 联合验收。
             if self.autos.len() > 1 {
-                let entry_path = self
+                let raw_paths: Vec<PathBuf> = self
                     .autos
                     .iter()
-                    .find(|p| p.as_str().ends_with("main.at"))
-                    .cloned()
-                    .unwrap_or_else(|| self.autos[0].clone());
-                let entry_module = AutoPath::new(entry_path.as_str())
-                    .basename()
-                    .as_str()
-                    .to_string();
-                let mut modules: Vec<(String, String)> = Vec::with_capacity(self.autos.len());
-                for path in &self.autos {
-                    let source = std::fs::read_to_string(path.as_str()).map_err(|e| {
-                        format!("Failed to read Auto file '{}': {}", path.as_str(), e)
-                    })?;
-                    let module = AutoPath::new(path.as_str()).basename().as_str().to_string();
-                    modules.push((module, source));
-                }
-                let files = crate::rust_engine::render_package_files(&modules, &entry_module)
-                    .map_err(|(code, message)| format!("{code}: {message}"))?;
-                crate::rust_engine::note_ace_a2r_dispatch();
-                std::fs::create_dir_all("rust/src")
-                    .map_err(|e| format!("Failed to create dir 'rust/src': {e}"))?;
-                for (name, text) in files {
-                    let target = format!("rust/src/{name}");
-                    if let Some(parent) = Path::new(&target).parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| {
-                            format!("Failed to create dir '{}': {}", parent.display(), e)
-                        })?;
-                    }
-                    std::fs::write(&target, text)
-                        .map_err(|e| format!("Failed to write '{target}': {e}"))?;
-                    self.srcs.insert(AutoStr::from(target.clone()));
+                    .map(|p| PathBuf::from(p.as_str()))
+                    .collect();
+                let preferred_entry = raw_paths
+                    .iter()
+                    .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("main.at"))
+                    .cloned();
+                let root_dir = preferred_entry
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let discovered = crate::rust_engine::collect_target_modules(
+                    root_dir,
+                    &raw_paths,
+                    preferred_entry.as_deref(),
+                )
+                .map_err(|(code, message)| format!("{code}: {message}"))?;
+                let files = crate::rust_engine::render_package_files(
+                    &discovered.modules,
+                    &discovered.entry_module,
+                )
+                .map_err(|(code, message)| format!("{code}: {message}"))?;
+                let written =
+                    crate::rust_engine::write_project_files_atomic(Path::new("rust/src"), &files)
+                        .map_err(|(code, message)| format!("{code}: {message}"))?;
+                for target in written {
+                    self.srcs.insert(AutoStr::from(target));
                 }
                 return Ok(());
             }
@@ -115,13 +108,11 @@ impl TargetEffects for Target {
             let module = AutoPath::new(path.as_str()).basename().as_str().to_string();
             let files = crate::rust_engine::render_files(&source, &module, "main")
                 .map_err(|(code, message)| format!("{code}: {message}"))?;
-            crate::rust_engine::note_ace_a2r_dispatch();
-            std::fs::create_dir_all("rust/src")
-                .map_err(|e| format!("Failed to create dir 'rust/src': {e}"))?;
-            for (name, text) in files {
-                let target = format!("rust/src/{name}");
-                std::fs::write(&target, text)
-                    .map_err(|e| format!("Failed to write '{target}': {e}"))?;
+            let written =
+                crate::rust_engine::write_project_files_atomic(Path::new("rust/src"), &files)
+                    .map_err(|(code, message)| format!("{code}: {message}"))?;
+            for target in written {
+                self.srcs.insert(AutoStr::from(target));
             }
             return Ok(());
         }
