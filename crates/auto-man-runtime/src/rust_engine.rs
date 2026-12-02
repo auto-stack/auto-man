@@ -40,8 +40,7 @@ fn valid_module_segment(seg: &str) -> bool {
 }
 
 fn is_skipped_dir_name(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(name, "rust" | "target" | "gen" | "node_modules")
+    name.starts_with('.') || matches!(name, "rust" | "target" | "gen" | "node_modules")
 }
 
 fn is_symlink_or_reparse(path: &Path) -> Result<bool, (String, String)> {
@@ -157,7 +156,10 @@ pub fn discover_project_modules(entry_file: &Path) -> Result<DiscoveredPackage, 
     let root = std::fs::canonicalize(entry_dir).map_err(|e| {
         (
             "ace.rust/io".to_string(),
-            format!("failed to resolve project root '{}': {e}", entry_dir.display()),
+            format!(
+                "failed to resolve project root '{}': {e}",
+                entry_dir.display()
+            ),
         )
     })?;
     let entry_canon = check_contained_canonical(&root, entry_file)?;
@@ -242,7 +244,11 @@ pub fn discover_project_modules(entry_file: &Path) -> Result<DiscoveredPackage, 
             let rel = canon.strip_prefix(root).map_err(|_| {
                 (
                     "ace.rust/path-escape".to_string(),
-                    format!("source '{}' escapes project root '{}'", path.display(), root.display()),
+                    format!(
+                        "source '{}' escapes project root '{}'",
+                        path.display(),
+                        root.display()
+                    ),
                 )
             })?;
             if is_root_pac_manifest(rel) {
@@ -274,13 +280,13 @@ pub fn discover_project_modules(entry_file: &Path) -> Result<DiscoveredPackage, 
     if !seen.contains_key(&entry_module) {
         return Err((
             "ace.rust/module-missing".to_string(),
-            format!("entry module `{entry_module}` was not discovered under '{}'", root.display()),
+            format!(
+                "entry module `{entry_module}` was not discovered under '{}'",
+                root.display()
+            ),
         ));
     }
-    let modules = seen
-        .into_iter()
-        .map(|(id, (_, text))| (id, text))
-        .collect();
+    let modules = seen.into_iter().map(|(id, (_, text))| (id, text)).collect();
     Ok(DiscoveredPackage {
         root,
         entry_module,
@@ -297,7 +303,10 @@ pub fn collect_target_modules<P: AsRef<Path>>(
     let root = std::fs::canonicalize(root_dir).map_err(|e| {
         (
             "ace.rust/io".to_string(),
-            format!("failed to resolve target root '{}': {e}", root_dir.display()),
+            format!(
+                "failed to resolve target root '{}': {e}",
+                root_dir.display()
+            ),
         )
     })?;
     let mut seen: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
@@ -312,7 +321,11 @@ pub fn collect_target_modules<P: AsRef<Path>>(
         let rel = canon.strip_prefix(&root).map_err(|_| {
             (
                 "ace.rust/path-escape".to_string(),
-                format!("source '{}' escapes target root '{}'", path.display(), root.display()),
+                format!(
+                    "source '{}' escapes target root '{}'",
+                    path.display(),
+                    root.display()
+                ),
             )
         })?;
         if is_root_pac_manifest(rel) {
@@ -359,7 +372,11 @@ pub fn collect_target_modules<P: AsRef<Path>>(
         let rel = canon.strip_prefix(&root).map_err(|_| {
             (
                 "ace.rust/path-escape".to_string(),
-                format!("entry '{}' escapes target root '{}'", pref.display(), root.display()),
+                format!(
+                    "entry '{}' escapes target root '{}'",
+                    pref.display(),
+                    root.display()
+                ),
             )
         })?;
         module_id_from_relative(rel)?
@@ -374,10 +391,7 @@ pub fn collect_target_modules<P: AsRef<Path>>(
             format!("entry module `{entry_module}` is absent from target modules"),
         ));
     }
-    let modules = seen
-        .into_iter()
-        .map(|(id, (_, text))| (id, text))
-        .collect();
+    let modules = seen.into_iter().map(|(id, (_, text))| (id, text)).collect();
     Ok(DiscoveredPackage {
         root,
         entry_module,
@@ -449,7 +463,10 @@ pub fn write_project_files_atomic(
                 format!("failed to write '{}': {e}", target.display()),
             ));
         }
-        written.push(format!("{}/{name}", out_dir.to_string_lossy().replace('\\', "/")));
+        written.push(format!(
+            "{}/{name}",
+            out_dir.to_string_lossy().replace('\\', "/")
+        ));
     }
     let had_prev = out_dir.exists();
     if had_prev {
@@ -707,9 +724,17 @@ mod tests {
         std::fs::write(dir.join("main.at"), "fn main() int { return 0 }\n").unwrap();
         std::fs::create_dir_all(dir.join("tools")).unwrap();
         std::fs::write(dir.join("tools/mod.at"), "").unwrap();
-        std::fs::write(dir.join("tools/registry.at"), "pub fn a() int { return 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("tools/registry.at"),
+            "pub fn a() int { return 1 }\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(dir.join("relay")).unwrap();
-        std::fs::write(dir.join("relay/registry.at"), "pub fn b() int { return 2 }\n").unwrap();
+        std::fs::write(
+            dir.join("relay/registry.at"),
+            "pub fn b() int { return 2 }\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(dir.join("rust/src")).unwrap();
         std::fs::write(dir.join("rust/src/ignored.at"), "not auto").unwrap();
         std::fs::create_dir_all(dir.join(".am")).unwrap();
@@ -718,7 +743,10 @@ mod tests {
         let pkg = discover_project_modules(&dir.join("main.at")).expect("discover");
         assert_eq!(pkg.entry_module, "main");
         let ids: Vec<&str> = pkg.modules.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(ids, vec!["main", "relay.registry", "tools", "tools.registry"]);
+        assert_eq!(
+            ids,
+            vec!["main", "relay.registry", "tools", "tools.registry"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -768,18 +796,12 @@ mod tests {
     fn p1188_write_atomic_preserves_previous_tree_on_bad_path() {
         let dir = temp_root("atomic");
         let out = dir.join("rust/src");
-        write_project_files_atomic(
-            &out,
-            &[("main.rs".into(), "fn main() {}".into())],
-        )
-        .expect("initial write");
+        write_project_files_atomic(&out, &[("main.rs".into(), "fn main() {}".into())])
+            .expect("initial write");
         let before = std::fs::read(out.join("main.rs")).unwrap();
 
-        let err = write_project_files_atomic(
-            &out,
-            &[("../escape.rs".into(), "bad".into())],
-        )
-        .unwrap_err();
+        let err =
+            write_project_files_atomic(&out, &[("../escape.rs".into(), "bad".into())]).unwrap_err();
         assert_eq!(err.0, "ace.rust/emit-path");
         assert_eq!(std::fs::read(out.join("main.rs")).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
