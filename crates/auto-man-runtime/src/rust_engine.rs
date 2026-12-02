@@ -320,6 +320,12 @@ pub fn collect_target_modules<P: AsRef<Path>>(
         }
         let id = module_id_from_relative(rel)?;
         if let Some((prev, _)) = seen.get(&id) {
+            if prev == rel {
+                // `Target.autos`（`pac.at` `recurse: true`）可能多次列举同一规范路径：
+                // 同物理文件幂等去重；不同文件映射到同 id（如 `tools.at` 与 `tools/mod.at`）
+                // 仍按 `ace.rust/module-conflict` 具名拒绝。
+                continue;
+            }
             return Err((
                 "ace.rust/module-conflict".to_string(),
                 format!(
@@ -776,6 +782,40 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.0, "ace.rust/emit-path");
         assert_eq!(std::fs::read(out.join("main.rs")).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1188_collect_target_deduplicates_same_file_and_rejects_distinct_conflict() {
+        let dir = temp_root("target-dedup");
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        let main_at = dir.join("main.at");
+        let tool_at = dir.join("tools/bash.at");
+        std::fs::write(&main_at, "fn main() int { return 0 }\n").unwrap();
+        std::fs::write(&tool_at, "pub fn ok() int { return 1 }\n").unwrap();
+
+        // 同一规范路径重复传入：幂等去重，不误报冲突。
+        let pkg = collect_target_modules(
+            &dir,
+            &[main_at.clone(), tool_at.clone(), tool_at.clone()],
+            Some(&main_at),
+        )
+        .expect("duplicate canonical path must deduplicate");
+        let ids: Vec<&str> = pkg.modules.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["main", "tools.bash"]);
+
+        // 不同物理文件映射到同 id（tools.at vs tools/mod.at）：仍具名冲突拒绝。
+        let tools_file = dir.join("tools.at");
+        let tools_mod = dir.join("tools/mod.at");
+        std::fs::write(&tools_file, "pub fn a() int { return 1 }\n").unwrap();
+        std::fs::write(&tools_mod, "").unwrap();
+        let err = collect_target_modules(
+            &dir,
+            &[main_at.clone(), tools_file, tools_mod],
+            Some(&main_at),
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "ace.rust/module-conflict");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
