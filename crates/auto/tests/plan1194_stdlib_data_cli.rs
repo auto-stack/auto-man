@@ -412,3 +412,105 @@ fn main() int {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn p1194_v04_cli_extended_map_shapes() {
+    let dir = scratch("v04-coder-data");
+    std::fs::write(
+        dir.join("pac.at"),
+        "name: \"p1194-v04\"\nlang: \"rust\"\nbackend: \"rust\"\napp(\"p1194-v04\") { recurse: true }\n",
+    )
+    .expect("write pac.at");
+    std::fs::write(
+        dir.join("schema.at"),
+        r#"pub type ToolMeta {
+    desc Str
+    cost u32
+}
+
+pub fn maybe_env(ok bool) ?Map<str, str> {
+    if !ok {
+        return None
+    }
+    var m Map<str, str> = Map.new()
+    m.set("MODE", "fast")
+    return Some(m)
+}
+"#,
+    )
+    .expect("write schema.at");
+    std::fs::write(
+        dir.join("main.at"),
+        r#"use schema.ToolMeta
+use schema.maybe_env
+
+fn main() int {
+    var meta_map Map<str, ToolMeta> = Map.new()
+    meta_map.set("bash", ToolMeta { desc: "exec", cost: 5u32 })
+    var bash_out = ""
+    let got_bash = meta_map.get("bash")
+    is got_bash {
+        Some(tm) -> { bash_out = `${tm.desc}:${tm.cost}` }
+        None -> { bash_out = "none" }
+    }
+
+    var tags_map Map<str, List<str>> = Map.new()
+    var ts List<Str> = List.new()
+    ts.push("a")
+    ts.push("b")
+    tags_map.set("k1", ts.move)
+    var tag_len = 0
+    let got_tags = tags_map.get("k1")
+    is got_tags {
+        Some(xs) -> { tag_len = xs.len() }
+        None -> {}
+    }
+
+    var counts Map<str, u32> = Map.new()
+    counts.set("hits", 42u32)
+    let c_hits = counts.get_or("hits", 0u32)
+
+    var flags Map<str, bool> = Map.new()
+    flags.set("enabled", true)
+    var f_i = 0
+    if flags.get_or("enabled", false) { f_i = 1 }
+
+    var env_val = ""
+    let opt_m = maybe_env(true)
+    is opt_m {
+        Some(em) -> { env_val = em.get_or("MODE", "none") }
+        None -> {}
+    }
+
+    counts.clear()
+    print(`${bash_out}|${tag_len}|${c_hits}|${counts.len()}|${f_i}|${env_val}`)
+    return 0
+}
+"#,
+    )
+    .expect("write main.at");
+
+    let proof = dir.join("proof.json");
+    let out = run_auto(&dir, &["build"], &proof);
+    assert!(
+        out.status.success(),
+        "auto build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&proof).expect("proof")).expect("json");
+    assert_eq!(receipt["engine"], "a2r");
+    assert_eq!(receipt["legacy_dispatches"], 0);
+
+    let exe = dir.join("rust/target/debug/p1194-v04.exe");
+    let run = Command::new(&exe).output().expect("run v04");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("exec:5|2|42|0|1|fast"),
+        "unexpected stdout: {stdout:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
