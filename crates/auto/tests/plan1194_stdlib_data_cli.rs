@@ -247,3 +247,93 @@ fn main() int {
 
     let _ = std::fs::remove_dir_all(&dir_build);
 }
+
+#[test]
+fn p1194_v02_cli_shared_map_str_str() {
+    let dir = scratch("v02-map");
+    std::fs::write(
+        dir.join("pac.at"),
+        "name: \"p1194-v02\"\nlang: \"rust\"\nbackend: \"rust\"\napp(\"p1194-v02\") { recurse: true }\n",
+    )
+    .expect("write pac.at");
+    std::fs::create_dir_all(dir.join("tools")).expect("mkdir tools");
+    std::fs::write(
+        dir.join("settings.at"),
+        r#"pub type Settings {
+    vars Map<str, str>
+
+    static fn empty() Settings {
+        return Settings { vars: Map.new() }
+    }
+}
+
+pub fn build_settings() Settings {
+    var s = Settings.empty()
+    s.vars.insert("API_KEY", "k1")
+    s.vars.insert("BASE_URL", "http://localhost")
+    s.vars.set("API_KEY", "k2")
+    return s
+}
+"#,
+    )
+    .expect("write settings.at");
+    std::fs::write(
+        dir.join("tools/registry.at"),
+        r#"pub type ToolRegistry {
+    defs Map<str, str>
+
+    static fn new() ToolRegistry {
+        return ToolRegistry { defs: Map.new() }
+    }
+
+    mut fn register(name str, def str) void {
+        self.defs.set(name, def)
+    }
+
+    fn get_or_empty(name str) Str {
+        return self.defs.get_or(name, "")
+    }
+}
+"#,
+    )
+    .expect("write registry.at");
+    std::fs::write(
+        dir.join("main.at"),
+        r#"use settings.build_settings
+use tools.registry.ToolRegistry
+
+fn main() int {
+    let s = build_settings()
+    var r = ToolRegistry.new()
+    r.register("Bash", "run")
+    r.register("Read", "cat")
+    let removed = r.defs.remove("Read")
+    let rm_i = if removed { 1 } else { 0 }
+    print(`${s.vars.get_or("API_KEY", "none")}|${r.get_or_empty("Bash")}|${rm_i}|${r.defs.len()}`)
+    return 0
+}
+"#,
+    )
+    .expect("write main.at");
+
+    let proof = dir.join("proof.json");
+    let out = run_auto(&dir, &["build"], &proof);
+    assert!(
+        out.status.success(),
+        "auto build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&proof).expect("proof")).expect("json");
+    assert_eq!(receipt["engine"], "a2r");
+    assert_eq!(receipt["legacy_dispatches"], 0);
+
+    let exe = dir.join("rust/target/debug/p1194-v02.exe");
+    let run = Command::new(&exe).output().expect("run v02");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("k2|run|1|1"), "unexpected stdout: {stdout:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
