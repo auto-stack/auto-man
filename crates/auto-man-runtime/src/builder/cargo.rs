@@ -198,6 +198,8 @@ edition = "2021"
                 "super",
                 "self",
                 "a2r_std",
+                "a2x_runtime",
+                "generated",
                 "auto_lang",
             ];
             scan_rs_for_crates(src_dir_path.path(), &mut extra_deps, &built_in);
