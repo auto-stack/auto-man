@@ -9,6 +9,7 @@ use cli_spec::{init_logger, println_logo, Cli, Commands, DeviceAction, OutputFor
 use diag::{format_error_json, format_success_json, output_success, to_miette_err};
 
 mod cmd_a2c_stdlib;
+mod cmd_ape;
 // PLAN-816 T-05：UI 域子命令模块（ui-extra）——Core 形态缺席，分发臂
 // 具名失败；cmd_autodesk 在 Core 形态以桌面协议缺席 stub 提供（孵化
 // 标记永不认领 / -q 具名失败），Run 臂调用面保持编译。
@@ -922,6 +923,11 @@ fn real_main(cli: Cli) -> Result<()> {
         // ========== Stdlib Assembly (PLAN-738) ==========
         Some(Commands::Stdlib { action }) => {
             cmd_stdlib::run(action, cli.format)?;
+        }
+
+        // ========== Auto Plugin Engine (PLAN-1214) ==========
+        Some(Commands::Ape { action }) => {
+            cmd_ape::run_ape(action)?;
         }
 
         // ========== Legacy / Dev Tools ==========

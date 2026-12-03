@@ -845,4 +845,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: cmd_stdlib::StdlibAction,
     },
+
+    // ========== Auto Plugin Engine (PLAN-1214) ==========
+    #[command(about = "Auto Plugin Engine (APE) developer toolchain & auto-man host")]
+    Ape {
+        #[command(subcommand)]
+        action: crate::cmd_ape::ApeAction,
+    },
 }

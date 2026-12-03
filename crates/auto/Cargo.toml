@@ -15,6 +15,7 @@ default-run = "auto"
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 clap = { workspace = true }
 auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+auto-ape = { path = "../../../auto-lang/crates/auto-ape" }
 # PLAN-036 T-03（D4）：编译壳装配点——cmd_autodesk --autodesk-shell 缺省编译轨
 #（mount_face 工厂注入；显式 AUTO_SHELL_PACK = 解释双轨）。PLAN-816 T-05：
 # 壳=桌面 UI 域（闭包含 auto-ui-runtime{ui-iced}）——随 ui-extra 门控，

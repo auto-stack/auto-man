@@ -897,6 +897,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 name = "auto"
 version = "0.1.0"
 dependencies = [
+ "auto-ape",
  "auto-lang-ace-host",
  "auto-lang-core",
  "auto-man-runtime",
@@ -932,6 +933,7 @@ version = "0.1.0"
 dependencies = [
  "auto-atom",
  "auto-val",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
