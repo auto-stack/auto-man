@@ -337,3 +337,78 @@ fn main() int {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn p1194_v03_cli_json_and_fs_compat() {
+    let dir = scratch("v03-json-fs");
+    let probe = dir.join("probe");
+    std::fs::create_dir_all(&probe).expect("mkdir probe");
+    std::fs::write(probe.join("a.txt"), b"plain text\n").expect("write a.txt");
+    std::fs::write(probe.join("b.bin"), b"\x7fELF\x00\x02").expect("write b.bin");
+    std::fs::write(
+        dir.join("pac.at"),
+        "name: \"p1194-v03\"\nlang: \"rust\"\nbackend: \"rust\"\napp(\"p1194-v03\") { recurse: true }\n",
+    )
+    .expect("write pac.at");
+    std::fs::write(
+        dir.join("main.at"),
+        r#"use std.json
+use std.fs.mkdir_all
+use std.fs.list_dir
+use std.fs.is_binary
+use std.env.get as env_get
+
+fn main() int {
+    let root = env_get("P1194_V03_CLI_DIR")
+    let mk = mkdir_all(root.clone() + "/nested/dir")
+    let names = list_dir(root.clone())
+    var t_bin = 0
+    if is_binary(root.clone() + "/a.txt") { t_bin = 1 }
+    var b_bin = 0
+    if is_binary(root + "/b.bin") { b_bin = 1 }
+    let j = json.parse("{\"id\":5000000000,\"tag\":\"ok\"}")
+    var out = ""
+    is j {
+        Some(v) -> {
+            let id = v.get_i64("id")
+            let label = v.get_str("tag")
+            let s = v.to_string()
+            out = `${id}|${label}|${s.len()}`
+        }
+        None -> { out = "err" }
+    }
+    print(`${mk}|${names.len()}|${t_bin}|${b_bin}|${out}`)
+    return 0
+}
+"#,
+    )
+    .expect("write main.at");
+
+    let proof = dir.join("proof.json");
+    let out = run_auto(&dir, &["build"], &proof);
+    assert!(
+        out.status.success(),
+        "auto build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&proof).expect("proof")).expect("json");
+    assert_eq!(receipt["engine"], "a2r");
+    assert_eq!(receipt["legacy_dispatches"], 0);
+
+    let exe = dir.join("rust/target/debug/p1194-v03.exe");
+    let run = Command::new(&exe)
+        .env("P1194_V03_CLI_DIR", &probe)
+        .output()
+        .expect("run v03");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("0|3|0|1|5000000000|ok|"),
+        "unexpected stdout: {stdout:?}"
+    );
+    assert!(probe.join("nested/dir").is_dir());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
