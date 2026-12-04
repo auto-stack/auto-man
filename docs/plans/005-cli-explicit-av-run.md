@@ -167,4 +167,5 @@ T-01 核对当前工具协议如何协商 AV 接收能力，并固定可复现�
 - **相对 `-d` 路径翻倍（既有缺陷，范围外）**：`auto run -d <相对目录>` 的请求输入源被拼成 `<dir>\<dir>\src\front\app.at`，旧 `auto.exe` 的 `-r vm` 同样复现（`input-source-missing`）。本计划验收用绝对 `-d`；该缺陷需另行立项，不在本计划修。
 - **旧 VM 窗口的收口通道**：旧动态 UI 不支持 `AUTO_UI_SCRIPT`/evidence，`-r vm` 控制用 stdin `q` 收口；须等会话子进程就绪（`AutoUI MCP: listening`）再投递，否则工具具名拒绝 `operation has no interactive child process`。
 - **同进程切换的可达性**：`ToolUiOps` 按引擎身份区分工具连接（身份不同即收尾旧连接另开会话），但公共 CLI 一次运行即一进程，vm→av→vm 的同进程切换没有端到端入口；该项只有实现、未做运行验证，V-03 的隔离证据来自跨进程的 vm / av / vm 交替与继承引擎覆盖。
-- **未覆盖**：未带 `ace-vue` 的新工具（`av.lane-unavailable`）未纳入日常用例，也未手工验证——需要第二套构建产物，本轮未构建。非法继承值已手工核验：`AUTO_UI_BACK_TOPOLOGY=bogus auto run -r av` 被工具守卫具名拒绝（`unknown AUTO_UI_BACK_TOPOLOGY \`bogus\` in the tool environment (merged|split)`），未开窗。
+- **同版未带 `ace-vue` 的工具（已手工核验，未进日常用例）**：同一源码（auto-ui `4c907f88`）不带 `ace-vue` 另建一套工具（sha256 `9c8f8ef5a29c2607d4c328667832b28fbb34fdfd37972d77ea958ff28d5262d7`），`auto run -r av` 退出码 1，诊断为 `the discovered auto-ui-tool lacks checked AV support (built without --features ace-vue) … av.lane-unavailable`，未开窗、无 ACE trace（1.19s）。日常用例未覆盖它——需要第二套构建产物。
+
