@@ -1,0 +1,829 @@
+//! PLAN-005 (`auto run -r av`): explicit checked-AV desktop entry over the public CLI.
+//!
+//! Preparation is an explicit pre-test build stage (never inside a test body):
+//! `cargo build -p auto-ui-tools --bin auto-ui-tool --features ace-vue` in an
+//! auto-ui checkout, then `AUTO_UI_TOOL_BIN=<that exe>` (or the group-sibling
+//! default below). A missing tool is a named preparation failure.
+//!
+//! Cases:
+//! - no window: help discoverability, run flags beyond AV support refused before
+//!   any tool spawn, missing tool, pre-AV tool (`AUTO005_PRE_AV_TOOL_BIN`).
+//! - real window (the same public command): V-01 single-file trajectory via the
+//!   tool's own evidence/trace, V-02 backend demo (package lane, merged), V-03
+//!   legacy VM control + inherited-engine override, checked split topology.
+//! - V-04 bad package refused, then the same entry recovers.
+//!
+//! AV routing is never judged by banner/title alone: every window case reads the
+//! tool session's `AUTO_UI_ACE_ENTRY_TRACE` record (lane/topology/stage/exe).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Host/engine switches a case must set explicitly rather than inherit.
+const CLEAR_ENV: &[&str] = &[
+    "AUTO_ACE_CANDIDATE",
+    "AUTO_UI_ENGINE",
+    "AUTO_UI_BACK_TOPOLOGY",
+    "AUTO_UI_A2RMOD_DIR",
+    "AUTO_UI_EVIDENCE_PATH",
+    "AUTO_UI_SCRIPT",
+    "AUTO_UI_HOLD_MS",
+    "AUTO_UI_MIN_FRAMES",
+    "AUTO_UI_INSTANCES",
+    "AUTO_UI_ACE_ENTRY_TRACE",
+    "AUTO_VM_MERGE",
+    "AUTO_VM_WITH_HTTP",
+    "AUTO_BACKEND_IMPL",
+];
+
+fn tool_file_name() -> String {
+    if cfg!(windows) {
+        "auto-ui-tool.exe".to_string()
+    } else {
+        "auto-ui-tool".to_string()
+    }
+}
+
+/// The prepared same-version tool (explicit path, then the plan group's
+/// sibling auto-ui checkout). Missing = named preparation failure.
+fn prepared_tool() -> PathBuf {
+    if let Some(p) = std::env::var_os("AUTO_UI_TOOL_BIN") {
+        let p = PathBuf::from(p);
+        assert!(
+            p.is_file(),
+            "AUTO_UI_TOOL_BIN does not exist: {}",
+            p.display()
+        );
+        return p;
+    }
+    let sibling = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../auto-ui/target/debug")
+        .join(tool_file_name());
+    if sibling.is_file() {
+        return sibling;
+    }
+    panic!(
+        "preparation failure: auto-ui-tool is not prepared — run `cargo build -p auto-ui-tools --bin auto-ui-tool --features ace-vue` in the auto-ui checkout and set AUTO_UI_TOOL_BIN"
+    )
+}
+
+/// A pre-PLAN-005 tool for the named-refusal control (opt-in: it is a frozen
+/// external binary, not something a test may build).
+fn pre_av_tool() -> Option<PathBuf> {
+    let p = std::env::var_os("AUTO005_PRE_AV_TOOL_BIN").map(PathBuf::from)?;
+    assert!(
+        p.is_file(),
+        "AUTO005_PRE_AV_TOOL_BIN does not exist: {}",
+        p.display()
+    );
+    Some(p)
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "p005-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir scratch");
+    dir
+}
+
+fn copy_tree(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("mkdir dst");
+    for entry in std::fs::read_dir(src).expect("readdir").flatten() {
+        let from = entry.path();
+        if matches!(
+            from.file_name().and_then(|n| n.to_str()),
+            Some("gen" | "target" | "node_modules" | "rust-workspace")
+        ) {
+            continue;
+        }
+        let to = dst.join(from.file_name().unwrap());
+        if from.is_dir() {
+            copy_tree(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).expect("copy file");
+        }
+    }
+}
+
+/// Stage the unmodified `002-counter` example with its original theme
+/// dependency (`../../../packages/themes`), as the owner repo lays it out.
+fn stage_counter(tag: &str) -> PathBuf {
+    let ui_root = locate_auto_ui_root();
+    let root = scratch(tag);
+    copy_tree(
+        &ui_root.join("packages/themes"),
+        &root.join("packages/themes"),
+    );
+    copy_tree(
+        &ui_root.join("examples/ui/002-counter"),
+        &root.join("examples/ui/002-counter"),
+    );
+    root
+}
+
+fn locate_auto_ui_root() -> PathBuf {
+    if let Some(root) = std::env::var_os("AUTO_UI_ROOT") {
+        let p = PathBuf::from(root);
+        if p.join("examples/ui/002-counter").is_dir() {
+            return p;
+        }
+    }
+    let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../auto-ui");
+    assert!(
+        sibling.join("examples/ui/002-counter").is_dir(),
+        "cannot locate auto-ui checkout (set AUTO_UI_ROOT): {}",
+        sibling.display()
+    );
+    sibling
+}
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan005/av_backend_demo")
+}
+
+/// Stage a writable copy of the backend demo fixture.
+fn stage_backend_demo(tag: &str, ping_result: &str) -> PathBuf {
+    let root = scratch(tag);
+    let demo = root.join("av_backend_demo");
+    copy_tree(&fixture(), &demo);
+    let api = demo.join("src/back/api.at");
+    let text = std::fs::read_to_string(&api).unwrap();
+    std::fs::write(
+        &api,
+        text.replace("return 42", &format!("return {ping_result}")),
+    )
+    .unwrap();
+    root
+}
+
+struct Outcome {
+    success: bool,
+    log: String,
+    elapsed: Duration,
+}
+
+/// Run the public CLI with a clean engine environment plus explicit overrides.
+/// `quit_after`: substring which, once seen in the child's combined output,
+/// sends the interactive `q` line on stdin (the legacy VM window's real close
+/// channel — it has no tick script).
+fn run_cli(dir: &Path, args: &[&str], envs: &[(&str, &str)], quit_after: Option<&str>) -> Outcome {
+    let started = Instant::now();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_auto"));
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in CLEAR_ENV {
+        cmd.env_remove(key);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn auto");
+    let log = Arc::new(Mutex::new(String::new()));
+    let reader = |stream: Box<dyn std::io::Read + Send>| {
+        let log = Arc::clone(&log);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                let mut log = log.lock().unwrap();
+                log.push_str(&line);
+                log.push('\n');
+            }
+        })
+    };
+    let readers = [
+        reader(Box::new(child.stdout.take().unwrap())),
+        reader(Box::new(child.stderr.take().unwrap())),
+    ];
+    // The child owns its stdin after the quit line; the overall deadline
+    // bounds a window that never reaches its close channel.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    if let Some(marker) = quit_after {
+        while Instant::now() < deadline {
+            if log.lock().unwrap().contains(marker) {
+                let _ = child.stdin.as_mut().expect("stdin").write_all(b"q\n");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    let success = loop {
+        match child.try_wait().expect("wait auto") {
+            Some(status) => break status.success(),
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+            None => std::thread::sleep(Duration::from_millis(40)),
+        }
+    };
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let text = log.lock().unwrap().clone();
+    Outcome {
+        success,
+        log: text,
+        elapsed: started.elapsed(),
+    }
+}
+
+fn read_trace(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// A host pid is gone once `tasklist` no longer lists it (session reclamation).
+fn process_alive(pid: u32) -> bool {
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .output()
+        .expect("tasklist");
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().any(|line| line.contains(&format!(" {pid} ")))
+}
+
+fn report(case: &str, elapsed: Duration) {
+    eprintln!("[plan005] {case} elapsed={:.3}s", elapsed.as_secs_f64());
+    assert!(
+        elapsed <= Duration::from_secs(10),
+        "{case} exceeded the 10s new-case gate: {:.3}s",
+        elapsed.as_secs_f64()
+    );
+}
+
+#[test]
+fn p005_run_help_lists_av_render() {
+    let started = Instant::now();
+    let out = run_cli(&scratch("help"), &["run", "--help"], &[], None);
+    report("p005_run_help_lists_av_render", started.elapsed());
+    assert!(out.success, "{}", out.log);
+    assert!(
+        out.log.contains("`av` = checked AV desktop"),
+        "`-r/--render av` must be discoverable in `auto run --help`:\n{}",
+        out.log
+    );
+}
+
+/// Flags beyond what the checked AV supports are refused by name before any
+/// tool is discovered or spawned (the tool path points nowhere on purpose).
+#[test]
+fn p005_av_refuses_flags_beyond_av_support_before_any_tool() {
+    let started = Instant::now();
+    let root = scratch("flags");
+    let missing = root.join("no-such-tool.exe");
+    let missing = missing.to_str().unwrap();
+    let demo = fixture();
+    for (args, needle) in [
+        (
+            vec!["run", "-d", demo.to_str().unwrap(), "-r", "av", "-q"],
+            "-q/--render-queue",
+        ),
+        (
+            vec![
+                "run",
+                "-d",
+                demo.to_str().unwrap(),
+                "-r",
+                "av",
+                "--server",
+                "vm",
+            ],
+            "--server=vm",
+        ),
+        (
+            vec![
+                "run",
+                "-d",
+                demo.to_str().unwrap(),
+                "-r",
+                "av",
+                "--server",
+                "rust",
+            ],
+            "Rust 后端",
+        ),
+    ] {
+        let out = run_cli(&root, &args, &[("AUTO_UI_TOOL_BIN", missing)], None);
+        assert!(!out.success, "{args:?} must fail:\n{}", out.log);
+        assert!(
+            out.log.contains(needle),
+            "{args:?} must name the refused flag `{needle}`:\n{}",
+            out.log
+        );
+        assert!(
+            !out.log.contains("discovery failed"),
+            "{args:?} must be refused before tool discovery:\n{}",
+            out.log
+        );
+    }
+    report(
+        "p005_av_refuses_flags_beyond_av_support_before_any_tool",
+        started.elapsed(),
+    );
+}
+
+#[test]
+fn p005_av_missing_tool_is_named_refusal() {
+    let started = Instant::now();
+    let root = scratch("missing");
+    let missing = root.join("no-such-tool.exe");
+    let demo = fixture();
+    let out = run_cli(
+        &demo,
+        &["run", "-r", "av"],
+        &[("AUTO_UI_TOOL_BIN", missing.to_str().unwrap())],
+        None,
+    );
+    report("p005_av_missing_tool_is_named_refusal", started.elapsed());
+    assert!(!out.success, "missing tool must fail:\n{}", out.log);
+    assert!(
+        out.log.contains("auto-ui-tool discovery failed") && out.log.contains("AUTO_UI_TOOL_BIN"),
+        "missing tool must be a named discovery failure:\n{}",
+        out.log
+    );
+    assert!(
+        !out.log.contains("checked AV desktop"),
+        "no AV session may be reported without a tool:\n{}",
+        out.log
+    );
+}
+
+/// V-04 control: a tool that predates the `av` request identifier refuses by
+/// name — the legacy VM result is never reported as an AV success.
+#[test]
+fn p005_v04_pre_av_tool_is_named_refusal() {
+    let Some(old) = pre_av_tool() else {
+        eprintln!("[plan005] p005_v04_pre_av_tool_is_named_refusal SKIPPED: AUTO005_PRE_AV_TOOL_BIN unset");
+        return;
+    };
+    let started = Instant::now();
+    let root = stage_counter("old-tool");
+    let trace = root.join("trace.jsonl");
+    let proj = root.join("examples/ui/002-counter");
+    let out = run_cli(
+        &proj,
+        &["run", "-r", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", old.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+        ],
+        None,
+    );
+    report("p005_v04_pre_av_tool_is_named_refusal", started.elapsed());
+    assert!(!out.success, "pre-AV tool must fail:\n{}", out.log);
+    // The CLI wraps long diagnostics; match on unwrapped fragments.
+    assert!(
+        out.log.contains("does not serve the `av`")
+            && out.log.contains("predates PLAN-005 AV support"),
+        "the pre-AV tool must be a named refusal:\n{}",
+        out.log
+    );
+    assert!(
+        !out.log.contains("checked AV desktop") && !trace.exists(),
+        "no AV session may start on a pre-AV tool:\n{}",
+        out.log
+    );
+}
+
+/// V-01: single front file, `auto run -r av` from the project directory.
+/// Independent state trajectory 0→1→2→1→0 comes from the AV session's own
+/// text-apply history; the trace proves the actual lane and the tool identity.
+#[test]
+fn p005_v01_counter_single_file_checked_av_trajectory() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_counter("v01");
+    let trace = root.join("trace.jsonl");
+    let evidence = root.join("evidence.json");
+    let proj = root.join("examples/ui/002-counter");
+    let out = run_cli(
+        &proj,
+        &["run", "-r", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence.to_str().unwrap()),
+            // "+" , "+" , "-" , "Reset" , close — button targets in declaration order.
+            (
+                "AUTO_UI_SCRIPT",
+                "3:click:0:2,5:click:0:2,7:click:0:0,9:click:0:1,11:close",
+            ),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "4"),
+        ],
+        None,
+    );
+    report(
+        "p005_v01_counter_single_file_checked_av_trajectory",
+        started.elapsed(),
+    );
+    assert!(out.success, "`auto run -r av` failed:\n{}", out.log);
+    assert!(
+        out.log
+            .contains("AV desktop: engine=ace, topology=merged (default)")
+            && out.log.contains("Running checked AV desktop")
+            && out.log.contains("[tool] run av -> Completed"),
+        "the CLI must select and complete the checked AV session:\n{}",
+        out.log
+    );
+    let trace = read_trace(&trace);
+    let last = trace.last().expect("ace entry trace");
+    assert_eq!(last["lane"], "single_file", "{last}");
+    assert_eq!(last["stage"], "completed", "{last}");
+    let traced_exe = last["exe"].as_str().expect("trace exe");
+    assert_eq!(
+        Path::new(traced_exe)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string()),
+        Some(tool_file_name()),
+        "the trace must come from the discovered tool itself: {last}"
+    );
+    assert!(
+        std::fs::canonicalize(traced_exe).ok() == std::fs::canonicalize(&tool).ok(),
+        "the traced session must be the prepared tool `{}`: {last}",
+        tool.display()
+    );
+    let ev: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence).expect("evidence json")).unwrap();
+    assert_eq!(ev["engine"], "av", "{ev}");
+    let history: Vec<Vec<String>> = ev["sessions"][0]["text_history"]
+        .as_array()
+        .expect("text_history")
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_string())
+                .collect()
+        })
+        .collect();
+    let expected: [[&str; 1]; 5] = [
+        ["Counter: 0"],
+        ["Counter: 1"],
+        ["Counter: 2"],
+        ["Counter: 1"],
+        ["Counter: 0"],
+    ];
+    assert!(
+        history.len() == expected.len()
+            && history
+                .iter()
+                .enumerate()
+                .all(|(i, row)| row.as_slice() == expected[i]),
+        "display trajectory must be 0→1→2→1→0, got {history:?}"
+    );
+    assert_eq!(
+        ev["errors"].as_array().map(Vec::len),
+        Some(0),
+        "no session errors: {ev}"
+    );
+    assert_eq!(
+        ev["sessions"][0]["closed"].as_bool(),
+        Some(true),
+        "closing the window must close the AV session: {ev}"
+    );
+    let pid = last["pid"].as_u64().expect("trace pid") as u32;
+    assert!(
+        !process_alive(pid),
+        "the AV session process {pid} must be reclaimed after the window closes"
+    );
+}
+
+/// V-02: a project with `src/back/api.at` reaches the AV package loader with
+/// the merged topology; the button reads the real backend value.
+#[test]
+fn p005_v02_backend_demo_merged_reads_real_backend() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_backend_demo("v02", "42");
+    let trace = root.join("trace.jsonl");
+    let evidence = root.join("evidence.json");
+    let demo = root.join("av_backend_demo");
+    let out = run_cli(
+        &root,
+        &["run", "-d", demo.to_str().unwrap(), "--render", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence.to_str().unwrap()),
+            ("AUTO_UI_SCRIPT", "3:click:0:0"),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "4"),
+        ],
+        None,
+    );
+    report(
+        "p005_v02_backend_demo_merged_reads_real_backend",
+        started.elapsed(),
+    );
+    assert!(
+        out.success,
+        "`auto run -d <demo> --render av` failed:\n{}",
+        out.log
+    );
+    assert!(
+        out.log
+            .contains("[ace-desktop] topology: merged (in-process backend, zero TCP)")
+            && out
+                .log
+                .contains("[back-proxy:checked-desktop] REQ GET /api/ping"),
+        "the package lane must run the backend in-process:\n{}",
+        out.log
+    );
+    assert!(
+        !out.log.contains("AutoVM HTTP server") && !out.log.contains("service launched"),
+        "no independent backend listener or process may start:\n{}",
+        out.log
+    );
+    let last = read_trace(&trace).pop().expect("ace entry trace");
+    assert_eq!(last["lane"], "package", "{last}");
+    assert_eq!(last["topology"], "merged", "{last}");
+    assert_eq!(last["stage"], "completed", "{last}");
+    let ev: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence).expect("evidence json")).unwrap();
+    let shown: Vec<String> = ev["frames"][0]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        shown,
+        ["Value: 42"],
+        "the window must show the backend value: {ev}"
+    );
+    assert_eq!(ev["dispatch_log"][0]["states"][0][1], "42", "{ev}");
+
+    // Independent copy: only the backend return value changes → the window reads it back.
+    let root73 = stage_backend_demo("v02-73", "73");
+    let trace73 = root73.join("trace.jsonl");
+    let evidence73 = root73.join("evidence.json");
+    let demo73 = root73.join("av_backend_demo");
+    let out73 = run_cli(
+        &root73,
+        &["run", "-d", demo73.to_str().unwrap(), "--render", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace73.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence73.to_str().unwrap()),
+            ("AUTO_UI_SCRIPT", "3:click:0:0"),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "4"),
+        ],
+        None,
+    );
+    assert!(out73.success, "the 73 copy must run:\n{}", out73.log);
+    let ev73: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence73).expect("evidence json"))
+            .unwrap();
+    assert_eq!(ev73["frames"][0]["texts"][0], "Value: 73", "{ev73}");
+    // Closing the window reclaims both package sessions.
+    for record in [
+        last,
+        read_trace(&trace73)
+            .pop()
+            .expect("ace entry trace (73 copy)"),
+    ] {
+        assert_eq!(record["stage"], "completed", "{record}");
+        let pid = record["pid"].as_u64().expect("trace pid") as u32;
+        assert!(
+            !process_alive(pid),
+            "the package session process {pid} must be reclaimed after the window closes"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&root73);
+}
+
+/// V-03 control: with a clean environment `-r vm` still runs the legacy dynamic
+/// UI path — no ACE entry trace is written and no AV banner is printed.
+#[test]
+fn p005_v03_vm_control_is_legacy_vm_not_av() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_counter("v03-vm");
+    let trace = root.join("trace.jsonl");
+    let proj = root.join("examples/ui/002-counter");
+    let out = run_cli(
+        &proj,
+        &["run", "-r", "vm"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+        ],
+        // The legacy window has no tick script: its real close channel is the
+        // interactive `q` line, delivered once the session child is up.
+        Some("AutoUI MCP: listening"),
+    );
+    report("p005_v03_vm_control_is_legacy_vm_not_av", started.elapsed());
+    assert!(
+        out.success,
+        "`auto run -r vm` must still run and close on `q`:\n{}",
+        out.log
+    );
+    assert!(
+        out.log.contains("host exit requested") && out.log.contains("[tool] run vm -> Completed"),
+        "the `q` line must close the legacy session cleanly:\n{}",
+        out.log
+    );
+    assert!(
+        out.log
+            .contains("vm+vm merged mode: backend runs in-process")
+            && out
+                .log
+                .contains("Running VM interpreter UI (backend: vm, merged)"),
+        "the VM control must take the legacy dynamic UI path:\n{}",
+        out.log
+    );
+    assert!(
+        !out.log.contains("checked AV desktop") && !out.log.contains("[tool] AV session:"),
+        "the VM control must not select an AV session:\n{}",
+        out.log
+    );
+    assert!(
+        !trace.exists(),
+        "no ACE entry trace may be written by the legacy VM path"
+    );
+}
+
+/// V-03 control: an explicit other engine inherited by the caller is overridden
+/// only for the AV tool child — `-r av` still reaches the checked AV lane.
+#[test]
+fn p005_v03_av_overrides_inherited_engine_for_its_child() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_counter("v03-inherit");
+    let trace = root.join("trace.jsonl");
+    let evidence = root.join("evidence.json");
+    let proj = root.join("examples/ui/002-counter");
+    let out = run_cli(
+        &proj,
+        &["run", "-r", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ENGINE", "a2r"),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence.to_str().unwrap()),
+            ("AUTO_UI_SCRIPT", "3:close"),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "2"),
+        ],
+        None,
+    );
+    report(
+        "p005_v03_av_overrides_inherited_engine_for_its_child",
+        started.elapsed(),
+    );
+    assert!(
+        out.success,
+        "`auto run -r av` failed under an inherited engine:\n{}",
+        out.log
+    );
+    let last = read_trace(&trace).pop().expect("ace entry trace");
+    assert_eq!(
+        (last["lane"].as_str(), last["stage"].as_str()),
+        (Some("single_file"), Some("completed")),
+        "the AV child must run the checked AV lane regardless of the inherited engine: {last}"
+    );
+    let ev: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence).expect("evidence json")).unwrap();
+    assert_eq!(ev["engine"], "av", "{ev}");
+}
+
+/// `--no-merge` selects the checked split topology (a checked back proxy on
+/// loopback), still the same public AV entry.
+#[test]
+fn p005_av_no_merge_selects_checked_split_topology() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_backend_demo("split", "42");
+    let trace = root.join("trace.jsonl");
+    let evidence = root.join("evidence.json");
+    let demo = root.join("av_backend_demo");
+    let out = run_cli(
+        &demo,
+        &["run", "-r", "av", "--no-merge"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence.to_str().unwrap()),
+            ("AUTO_UI_SCRIPT", "3:click:0:0"),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "4"),
+        ],
+        None,
+    );
+    report(
+        "p005_av_no_merge_selects_checked_split_topology",
+        started.elapsed(),
+    );
+    assert!(
+        out.success,
+        "`auto run -r av --no-merge` failed:\n{}",
+        out.log
+    );
+    assert!(
+        out.log
+            .contains("AV desktop: engine=ace, topology=split (--no-merge)"),
+        "the CLI must report the selected topology:\n{}",
+        out.log
+    );
+    let last = read_trace(&trace).pop().expect("ace entry trace");
+    assert_eq!(
+        (last["lane"].as_str(), last["topology"].as_str()),
+        (Some("package"), Some("split")),
+        "{last}"
+    );
+    let ev: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence).expect("evidence json")).unwrap();
+    assert_eq!(ev["frames"][0]["texts"][0], "Value: 42", "{ev}");
+}
+
+/// V-04: a broken package entry is refused through the same public entry with
+/// a distinguishable stage error, and a corrected input recovers on it.
+#[test]
+fn p005_v04_bad_package_refused_then_same_entry_recovers() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_backend_demo("v04", "42");
+    let trace = root.join("trace.jsonl");
+    let evidence = root.join("evidence.json");
+    let demo = root.join("av_backend_demo");
+    let pac = demo.join("pac.at");
+    let good = std::fs::read_to_string(&pac).unwrap();
+
+    // Broken package: a `photo_root` that escapes the project root is refused
+    // by the checked AV package plan (named stage `plan_failed`).
+    std::fs::write(&pac, format!("{good}photo_root: \"../outside\"\n")).unwrap();
+    let bad = run_cli(
+        &demo,
+        &["run", "-r", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+        ],
+        None,
+    );
+    assert!(!bad.success, "a broken package must fail:\n{}", bad.log);
+    let last = read_trace(&trace)
+        .pop()
+        .expect("the broken package is traced at its refusal stage");
+    assert_eq!(last["stage"], "plan_failed", "{last}");
+    assert!(
+        bad.log.contains("ace node desktop package:"),
+        "the refusal must name the checked AV package stage:\n{}\n{last}",
+        bad.log
+    );
+    assert!(
+        !read_trace(&trace)
+            .iter()
+            .any(|r| r["stage"] == "loader_entered"),
+        "no loader/window may be entered for a broken package:\n{}",
+        bad.log
+    );
+
+    // Corrected input → the same entry recovers.
+    std::fs::write(&pac, &good).unwrap();
+    let out = run_cli(
+        &demo,
+        &["run", "-r", "av"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence.to_str().unwrap()),
+            ("AUTO_UI_SCRIPT", "3:click:0:0"),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "4"),
+        ],
+        None,
+    );
+    report(
+        "p005_v04_bad_package_refused_then_same_entry_recovers",
+        started.elapsed(),
+    );
+    assert!(out.success, "the corrected package must run:\n{}", out.log);
+    let last = read_trace(&trace).pop().expect("ace entry trace");
+    assert_eq!(last["stage"], "completed", "{last}");
+    let ev: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence).expect("evidence json")).unwrap();
+    assert_eq!(ev["frames"][0]["texts"][0], "Value: 42", "{ev}");
+    let _ = std::fs::remove_dir_all(&root);
+}

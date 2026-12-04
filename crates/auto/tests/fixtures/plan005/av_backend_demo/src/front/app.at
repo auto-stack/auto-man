@@ -1,0 +1,19 @@
+// 前端：按钮经现有受检 API 调用读回后端返回值（待查态 -1 → 42）。
+widget App {
+    msg { Ask }
+    model {
+        var value int = -1
+    }
+    on {
+        .Ask -> {
+            .value = Http.get_json("/api/ping")
+        }
+    }
+    view {
+        col {
+            text `Value: ${.value}`
+            button "Ping" { onclick: .Ask }
+            style: "items-center gap-4 p-6"
+        }
+    }
+}

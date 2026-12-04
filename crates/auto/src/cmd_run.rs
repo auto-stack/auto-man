@@ -236,6 +236,40 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
             None
         }
     });
+    // PLAN-005：`-r av`/`--render av` = 显式受检 AV 桌面入口。受检 AV 只有
+    // 进程内会话（merged）与受检 back proxy（split）两种后端拓扑——请求
+    // 超出现有 AV 支持的运行参数在派发前具名拒绝，不静默落旧 VM 车道。
+    let av_run = render
+        .as_deref()
+        .is_some_and(auto_man_runtime::automan::is_av_render);
+    let av_fail = |ai_mode: bool, msg: String| -> miette::Result<()> {
+        if ai_mode {
+            eprintln!("{}", format_error_json(&AutoError::Msg(msg.clone())));
+            std::process::exit(1);
+        }
+        Err(miette::miette!("{msg}"))
+    };
+    if av_run {
+        if render_queue {
+            return av_fail(
+                ai_mode,
+                "`-r av` 不支持 -q/--render-queue：受检 AV 打开本地 Iced 窗口，不经 rqhost 合成器"
+                    .into(),
+            );
+        }
+        if server.as_deref() == Some("vm") {
+            return av_fail(
+                ai_mode,
+                "`-r av` 不支持 --server=vm：受检 AV 的后端在进程内会话（merged）或受检 back proxy（split）执行，不启动 AutoVM HTTP 服务进程".into(),
+            );
+        }
+        if server.as_deref() == Some("rust") || is_rust_api {
+            return av_fail(
+                ai_mode,
+                "`-r av` 不支持 Rust 后端（--server rust / pac.at `api: \"rust\"`）：受检 AV 需要 Auto 源 `src/back/api.at`".into(),
+            );
+        }
+    }
 
     // Plan 317: --server=vm uses AutoVM HTTP server (with module
     // flattening for use db), --server=rust (default) uses a2r.
@@ -255,25 +289,50 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     // When backend is Rust (`api: "rust"` or `--server=rust`), merging is impossible:
     // Rust backend runs in a separate process, so VM+Rust is always split mode.
     let merge_mode = !no_merge && server.as_deref() != Some("rust") && !is_rust_api;
-    std::env::set_var("AUTO_VM_MERGE", if merge_mode { "1" } else { "0" });
-    if merged {
-        // The Rust UI runner already uses AUTO_VM_MERGE=1 by default;
-        // retaining this explicit switch makes the documented command
-        // (`auto run --render rust --server rust --merged`) parse as a
-        // mode flag instead of leaking `--merged` to Cargo.
-        std::env::set_var("AUTO_VM_MERGE", "1");
-    }
-    if !merge_mode {
-        let backend = server
-            .as_deref()
-            .unwrap_or(if is_rust_api { "rust" } else { "vm" });
-        let frontend = render.as_deref().unwrap_or("vm");
+    if av_run {
+        // PLAN-005：AV 选路与拓扑不写进调用方/auto.exe 的进程级环境——
+        // 拓扑经工具子进程启动参数注入（tool_ui_ops）。`--no-merge` 选
+        // split（受检 back proxy），`--merged` 选 merged；两者都缺时沿用
+        // 用户显式设置的 AUTO_UI_BACK_TOPOLOGY，否则默认 merged。
+        let inherited = std::env::var("AUTO_UI_BACK_TOPOLOGY")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+        let (topology, via) = if no_merge {
+            ("split", " (--no-merge)")
+        } else if merged {
+            ("merged", " (--merged)")
+        } else if let Some(t) = inherited.as_deref() {
+            (t, " (from AUTO_UI_BACK_TOPOLOGY)")
+        } else {
+            ("merged", " (default)")
+        };
         println!(
-            "  {} split mode: frontend {} ↔ backend {} over HTTP",
-            "→".bright_cyan(),
-            frontend,
-            backend
+            "  {} AV desktop: engine=ace, topology={topology}{via}, local Iced window",
+            "→".bright_cyan()
         );
+        crate::tool_ui_ops::set_av_session(topology);
+    } else {
+        std::env::set_var("AUTO_VM_MERGE", if merge_mode { "1" } else { "0" });
+        if merged {
+            // The Rust UI runner already uses AUTO_VM_MERGE=1 by default;
+            // retaining this explicit switch makes the documented command
+            // (`auto run --render rust --server rust --merged`) parse as a
+            // mode flag instead of leaking `--merged` to Cargo.
+            std::env::set_var("AUTO_VM_MERGE", "1");
+        }
+        if !merge_mode {
+            let backend = server
+                .as_deref()
+                .unwrap_or(if is_rust_api { "rust" } else { "vm" });
+            let frontend = render.as_deref().unwrap_or("vm");
+            println!(
+                "  {} split mode: frontend {} ↔ backend {} over HTTP",
+                "→".bright_cyan(),
+                frontend,
+                backend
+            );
+        }
     }
     // Plan 330/401: resolve dev-server ports. CLI flags (-B/-F) win;
     // otherwise fall back to pac.at `back_port`/`front_port`; otherwise

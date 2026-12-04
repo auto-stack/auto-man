@@ -1,0 +1,5 @@
+// 受检后端：单端点 GET /api/ping（沿 146 已有验证形态）。
+#[api(method = "GET", path = "/api/ping")]
+pub fn ping() int {
+    return 42
+}

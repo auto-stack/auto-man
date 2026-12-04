@@ -51,6 +51,31 @@ fn generation_strict() -> Option<bool> {
     }
 }
 
+/// PLAN-005：本次进程生命周期的显式 AV 会话登记（`auto run -r av` 由
+/// cmd_run 调用）。AV 选路与拓扑只经工具子进程启动参数（`ToolClientSpec::env`）
+/// 进入本次工具进程，不写调用方/auto.exe 的进程级环境。
+static AV_SESSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// 登记显式 AV 会话的后端拓扑（`merged`|`split`）；未登记 = 非 AV 运行。
+pub fn set_av_session(topology: impl Into<String>) {
+    *AV_SESSION.lock().unwrap() = Some(topology.into());
+}
+
+fn av_session() -> Option<String> {
+    AV_SESSION.lock().unwrap().clone()
+}
+
+/// 工具连接的引擎身份。模式绑定工具进程整个生命周期：同一连接若已按
+/// 另一引擎启动，不复用——干净收尾后另开匹配的会话（旧 VM 会话不接到
+/// 先前的 AV 子进程，反之亦然）。
+#[derive(Clone, PartialEq)]
+enum ToolSession {
+    /// 沿原逻辑：工具子进程继承调用方环境（用户显式 `AUTO_UI_ENGINE` 开关保留）。
+    Legacy,
+    /// 显式 AV：工具子进程环境注入 `AUTO_UI_ENGINE=ace` 与拓扑。
+    Av(String),
+}
+
 /// 安装 ToolUiOps 到 runtime 的显式槽（CLI 启动时调用一次；幂等顺序上
 /// 先于任何管理编排）。本函数**不发现工具**——惰性到首个 UI 臂调用。
 pub fn install() {
@@ -60,23 +85,40 @@ pub fn install() {
 }
 
 struct ToolUiOps {
-    /// 惰性工具连接（进程内单连接复用；启动失败在每次臂调用重试发现）。
-    client: Mutex<Option<ToolClient>>,
+    /// 惰性工具连接（进程内按引擎身份复用；启动失败在每次臂调用重试发现）。
+    client: Mutex<Option<(ToolSession, ToolClient)>>,
 }
 
 impl ToolUiOps {
     /// 取活动连接；无则发现并 spawn。发现/spawn 失败=具名失败。
     /// 泛型 `FnOnce`（单发请求语义——每次臂调用恰好一个操作）。
-    fn with_client<T, F>(&self, f: F) -> Result<T, String>
+    fn with_client<T, F>(&self, session: ToolSession, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut ToolClient) -> Result<T, String>,
     {
         let mut guard = self.client.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_some_and(|(current, _)| current != &session)
+        {
+            if let Some((_, previous)) = guard.take() {
+                let _ = previous.shutdown();
+            }
+        }
         if guard.is_none() {
             let spec = DiscoverySpec::auto_ui_tool();
             let discovered = discovery::discover(&spec)
                 .map_err(|e| format!("auto-ui-tool discovery failed: {e}"))?;
             let mut spec = auto_tool_client::ToolClientSpec::new(discovered.path.clone());
+            if let ToolSession::Av(topology) = &session {
+                spec.env.push(("AUTO_UI_ENGINE".into(), "ace".into()));
+                spec.env
+                    .push(("AUTO_UI_BACK_TOPOLOGY".into(), topology.into()));
+                eprintln!(
+                    "  [tool] AV session: {} (AUTO_UI_ENGINE=ace, AUTO_UI_BACK_TOPOLOGY={topology})",
+                    discovered.path.display()
+                );
+            }
             // 活日志：工具 stderr 实时转发到本进程 stderr（dev-server 等
             // 长运行输出的人读 parity；旧行为=子进程继承 stdio 直达终端）。
             spec.live_log = Some(Arc::new(|chunk: &[u8]| {
@@ -84,9 +126,9 @@ impl ToolUiOps {
             }));
             let client =
                 ToolClient::spawn(spec).map_err(|e| format!("auto-ui-tool spawn failed: {e}"))?;
-            *guard = Some(client);
+            *guard = Some((session, client));
         }
-        let client = guard.as_mut().unwrap();
+        let (_, client) = guard.as_mut().unwrap();
         f(client)
     }
 
@@ -130,18 +172,20 @@ impl ToolUiOps {
             opts.strict = generation_strict();
         }
         let request = self.absolutized(request);
-        self.with_client(|c| match c.generate_ui_opts(request, &opts) {
-            Ok(Ok(report)) => {
-                println!(
-                    "  [tool] generated {} files under {} (frontends: {})",
-                    report.files_written,
-                    report.output_root,
-                    report.frontends.join(",")
-                );
-                Ok(())
+        self.with_client(ToolSession::Legacy, |c| {
+            match c.generate_ui_opts(request, &opts) {
+                Ok(Ok(report)) => {
+                    println!(
+                        "  [tool] generated {} files under {} (frontends: {})",
+                        report.files_written,
+                        report.output_root,
+                        report.frontends.join(",")
+                    );
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(format!("generate_ui rejected: {e} [kind={:?}]", e.kind)),
+                Err(e) => Err(format!("generate_ui failed: {e}")),
             }
-            Ok(Err(e)) => Err(format!("generate_ui rejected: {e} [kind={:?}]", e.kind)),
-            Err(e) => Err(format!("generate_ui failed: {e}")),
         })
         .map_err(|e| -> auto_val::AutoError { e.into() })
     }
@@ -149,19 +193,21 @@ impl ToolUiOps {
     fn build(&self, request: GenerationRequest) -> AutoResult<()> {
         let strict = generation_strict();
         let request = self.absolutized(request);
-        self.with_client(|c| match c.build_ui_opts(request, strict) {
-            Ok(Ok(report)) => {
-                println!("  [tool] build {} ({:?})", report.profile, report.outcome);
-                if let Some(err) = &report.error {
-                    eprintln!("  [tool] build error: {err}");
+        self.with_client(ToolSession::Legacy, |c| {
+            match c.build_ui_opts(request, strict) {
+                Ok(Ok(report)) => {
+                    println!("  [tool] build {} ({:?})", report.profile, report.outcome);
+                    if let Some(err) = &report.error {
+                        eprintln!("  [tool] build error: {err}");
+                    }
+                    if report.outcome == auto_tool_protocol::RunOutcome::Failed {
+                        return Err(report.error.unwrap_or_else(|| "build failed".into()));
+                    }
+                    Ok(())
                 }
-                if report.outcome == auto_tool_protocol::RunOutcome::Failed {
-                    return Err(report.error.unwrap_or_else(|| "build failed".into()));
-                }
-                Ok(())
+                Ok(Err(e)) => Err(format!("build_ui rejected: {e} [kind={:?}]", e.kind)),
+                Err(e) => Err(format!("build_ui failed: {e}")),
             }
-            Ok(Err(e)) => Err(format!("build_ui rejected: {e} [kind={:?}]", e.kind)),
-            Err(e) => Err(format!("build_ui failed: {e}")),
         })
         .map_err(|e| -> auto_val::AutoError { e.into() })
     }
@@ -169,19 +215,21 @@ impl ToolUiOps {
     /// run 臂的透传参数（F-05：`auto run -- <args>` 旧语义穿边界）。
     fn run_with_args(&self, request: GenerationRequest, args: Vec<String>) -> AutoResult<()> {
         let request = self.absolutized(request);
-        self.with_client(|c| match c.run_ui_opts(request, args, true) {
-            Ok(Ok(report)) => {
-                if let Some(url) = &report.launch {
-                    println!("  [tool] service launched at {url}");
+        self.with_client(ToolSession::Legacy, |c| {
+            match c.run_ui_opts(request, args, true) {
+                Ok(Ok(report)) => {
+                    if let Some(url) = &report.launch {
+                        println!("  [tool] service launched at {url}");
+                    }
+                    println!("  [tool] run {} -> {:?}", report.profile, report.outcome);
+                    if report.outcome == auto_tool_protocol::RunOutcome::Failed {
+                        return Err(report.error.unwrap_or_else(|| "run failed".into()));
+                    }
+                    Ok(())
                 }
-                println!("  [tool] run {} -> {:?}", report.profile, report.outcome);
-                if report.outcome == auto_tool_protocol::RunOutcome::Failed {
-                    return Err(report.error.unwrap_or_else(|| "run failed".into()));
-                }
-                Ok(())
+                Ok(Err(e)) => Err(format!("run_ui rejected: {e} [kind={:?}]", e.kind)),
+                Err(e) => Err(format!("run_ui failed: {e}")),
             }
-            Ok(Err(e)) => Err(format!("run_ui rejected: {e} [kind={:?}]", e.kind)),
-            Err(e) => Err(format!("run_ui failed: {e}")),
         })
         .map_err(|e| -> auto_val::AutoError { e.into() })
     }
@@ -274,6 +322,56 @@ impl UiOps for ToolUiOps {
     ) -> AutoResult<()> {
         let _ = root_dir;
         self.run_with_args(request.clone(), args)
+    }
+
+    /// PLAN-005：显式受检 AV 运行。请求的有效后端名 `av` 即工具侧接收
+    /// 标识；本连接以 AV 会话启动（子进程环境 `AUTO_UI_ENGINE=ace` +
+    /// 拓扑），旧工具/未带 AV 能力的工具在任何副作用前具名拒绝。
+    fn av_run(
+        &self,
+        root_dir: &Path,
+        args: Vec<String>,
+        request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        let _ = root_dir;
+        let topology = av_session().unwrap_or_else(|| "merged".to_string());
+        let request = self.absolutized(request.clone());
+        let session = ToolSession::Av(topology);
+        self.with_client(session, |c| match c.run_ui_opts(request, args, true) {
+            Ok(Ok(report)) => {
+                println!(
+                    "  [tool] run {} -> {:?} (checked AV: actual routing is evidenced by the tool's `[ace-desktop] topology:` line / AUTO_UI_ACE_ENTRY_TRACE)",
+                    report.profile, report.outcome
+                );
+                if report.outcome == auto_tool_protocol::RunOutcome::Failed {
+                    return Err(report.error.unwrap_or_else(|| "run failed".into()));
+                }
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                // `ToolError` 的 Display 只带字段名；拒绝原因在 kind 里。
+                let reason = match &e.kind {
+                    auto_tool_protocol::ErrorKind::InvalidField { reason, .. } => {
+                        reason.as_str()
+                    }
+                    _ => "",
+                };
+                if reason.contains("request declares") {
+                    Err(format!(
+                        "run_ui rejected: the discovered auto-ui-tool does not serve the `av` render \
+                         (it predates PLAN-005 AV support) — point AUTO_UI_TOOL_BIN at a same-version tool: {e} ({reason})"
+                    ))
+                } else if reason.contains("av.lane-unavailable") {
+                    Err(format!(
+                        "run_ui rejected: the discovered auto-ui-tool lacks checked AV support (built without --features ace-vue): {e} ({reason})"
+                    ))
+                } else {
+                    Err(format!("run_ui rejected: {e} ({reason})"))
+                }
+            }
+            Err(e) => Err(format!("run_ui failed: {e}")),
+        })
+        .map_err(|e| -> auto_val::AutoError { e.into() })
     }
 
     fn iced_generate(

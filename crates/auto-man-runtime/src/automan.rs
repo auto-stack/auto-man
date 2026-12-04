@@ -20,6 +20,14 @@ use std::path::{Path, PathBuf};
 // Plan 082: AutoCache integration
 use auto_cache::{ArtifactType, AutoManCache};
 
+/// PLAN-005：`--render`/`-r` 的显式受检 AV 桌面入口名（`auto run -r av`）。
+pub const AV_RUN_RENDER: &str = "av";
+
+/// `--render` 值是否选择显式受检 AV 桌面入口（大小写/空白不敏感）。
+pub fn is_av_render(render: &str) -> bool {
+    render.trim().eq_ignore_ascii_case(AV_RUN_RENDER)
+}
+
 /// PLAN-015：AUTO_LOCALE（缺省 zh）zh 前缀命中判定——与 auto-lang
 /// `ui::i18n_lookup::locale_prefers_zh` 同款惯例的本地副本（ui 模块对
 /// auto-man 非默认在编，三行约定不跨 crate 引依赖）。
@@ -415,6 +423,11 @@ impl Automan {
 
         // Priority 1: CLI --render override (any valid type)
         if let Some(ref render_name) = self.render_override {
+            // PLAN-005：`av` 是 vm 臂上的显式受检 AV 入口——宿主底座仍是 VM
+            // 运行链，引擎选择（AUTO_UI_ENGINE=ace）只注入工具子进程。
+            if is_av_render(render_name) {
+                return Ok(BackendType::Vm);
+            }
             return BackendType::from_str(render_name)
                 .ok_or_else(|| format!("Unknown render target: '{}'", render_name).into());
         }
@@ -1771,6 +1784,12 @@ impl Automan {
                 }
             }
             auto_lang_core::config::BackendType::Vm => {
+                // PLAN-005：`-r av` = 显式受检 AV 桌面入口（vm 臂上的独立
+                // UI ops 臂；请求的有效后端名 `av` 即工具侧接收标识）。
+                if self.render_override.as_deref().is_some_and(is_av_render) {
+                    let req = self.gen_request_run()?;
+                    return crate::ui_ops::current().av_run(&root_dir, args, &req);
+                }
                 if self.vm_server_mode {
                     // Plan 317: --server=vm → AutoVM HTTP server with module
                     // flattening. Find back/api.at (or main entry), run via

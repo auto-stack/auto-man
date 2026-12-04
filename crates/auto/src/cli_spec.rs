@@ -434,7 +434,7 @@ pub(crate) enum Commands {
         #[arg(
             short,
             long,
-            help = "Render target to use (vue, rust, vm, jet, arkts, tauri)"
+            help = "Render target to use (vue, rust, vm, jet, arkts, tauri, iced; `av` = checked AV desktop with a local Iced window, default in-process merged backend)"
         )]
         render: Option<String>,
         #[arg(short = 'q', long = "render-queue", action = clap::ArgAction::SetTrue, help = "PLAN-031: render via shared rqhost compositor (native OS window; vm/rust tracks)")]

@@ -28,11 +28,41 @@ cmd_bp/cmd_autodesk/tool_ui_ops）职责不变，复用不重造。
 
 - 工具进程唯一设施：`tool_ui_ops`（I-TOOL seam）+ `auto_tool_client`；daemon
   detach 唯一走 `auto_tool_execution::spawn_detached`。禁止第二发现/owned设施。
-- `GENERATION_STRICT` 唯一写者=Build臂；`ToolUiOps.client` 懒建owned子进程。
+- `GENERATION_STRICT` 唯一写者=Build臂；`ToolUiOps.client` 懒建owned子进程，
+  连接按引擎身份（legacy / 显式 AV）区分——身份不同即收尾旧连接另开匹配会话
+  （PLAN-005，见 §4）。
 - Core（crates/auto-core）经路径共享全部源文件；ui-extra 门内模块在 Core 编译
   为 stub——门结构零改。
 - 行为不变量：help/flag/默认值/别名、机器JSON形状、stdio/退出码、Run臂
   `exit_audit(1,"main_err_ai_mode")`、裸脚本透传（plan816矩阵）。
+
+## 4. 显式 AV 桌面入口（`run -r av`）
+
+PLAN-005 的公共 CLI 增量；只承诺 `run` 命令（`build/gen/watch` 与
+`pac.at render` 的其他目标沿各自合同）。
+
+- **公共参数**：`-r av` 与 `--render av` 同义，`auto run --help` 可发现。当前
+  目录与 `-d <project>` 复用现有项目/前端入口解析。
+- **分派**：`av` 是 vm 臂上的显式入口——运行时把 render 覆盖 `av` 解析为 VM
+  底座并走独立 `UiOps::av_run`；I-PROJECT 请求的有效后端名 `av` 随请求过线，
+  即工具侧的接收标识。
+- **工具子进程环境作用域**：AV 选路（`AUTO_UI_ENGINE=ace`）与拓扑
+  （`AUTO_UI_BACK_TOPOLOGY=merged`，默认）只经 `ToolClientSpec::env` 注入本次
+  工具子进程，不写调用方或 `auto.exe` 的进程级环境；模式绑定工具进程整个
+  生命周期。`--no-merge` 选 `split`（受检 back proxy），`--merged` 选
+  `merged`，两者皆缺时沿用用户显式的 `AUTO_UI_BACK_TOPOLOGY`，否则默认
+  `merged`。
+- **兼容入口**：旧 VM 请求沿原逻辑（工具子进程继承调用方环境，用户显式
+  `AUTO_UI_ENGINE` 开关保留）；`-r iced` 保持 A2R 执行语义。
+- **诊断**：超出受检 AV 支持的运行参数（`-q/--render-queue`、`--server vm`、
+  Rust 后端）在发现工具前具名拒绝；工具缺失、未带 AV 能力的旧工具（请求标识
+  不被服务）、未带 `ace-vue` 的工具、无效工程与受检拒绝均经既有 CLI 诊断与
+  非零退出码返回，不把旧 VM 结果当成 AV 结果。
+- **验收锚点**：`cargo test -p auto --test plan005_av_ui_cli`（预备工具：
+  auto-ui 仓 `cargo build -p auto-ui-tools --bin auto-ui-tool --features
+  ace-vue`，经 `AUTO_UI_TOOL_BIN` 指定）。成功证据以工具会话跟踪
+  （`AUTO_UI_ACE_ENTRY_TRACE` 的 lane/topology/stage/exe）与宿主 evidence
+  为准，窗口标题或 CLI banner 单独不构成判定。
 
 ## 3. 验证锚点
 

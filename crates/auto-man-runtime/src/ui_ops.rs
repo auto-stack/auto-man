@@ -87,6 +87,19 @@ pub trait UiOps: Send + Sync {
         NotInstalledUiOps::unavailable()
     }
 
+    // ---- av (checked AV desktop, PLAN-005) ----
+    /// PLAN-005：显式受检 AV 桌面运行（`auto run -r av`）。请求的有效后端名
+    /// `av` 即工具侧接收标识；AV 选路经工具子进程环境注入（不写调用方进程
+    /// 环境），单前端走受检单源，带 `src/back/api.at` 走包车道进程内合并。
+    fn av_run(
+        &self,
+        _root_dir: &Path,
+        _args: Vec<String>,
+        _request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        NotInstalledUiOps::unavailable()
+    }
+
     // ---- jet / ark / vscode / tauri ----
     fn jet_generate(
         &self,

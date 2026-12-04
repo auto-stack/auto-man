@@ -1,0 +1,8 @@
+// PLAN-005 V-02 夹具：带后端的最小 AV Demo（`auto run -r av` 走受检包车道，
+// 后端在进程内会话执行，窗口为本地 Iced）。
+name: "av-backend-demo"
+version: "0.1.0"
+scene: "ui"
+title: "AV Backend Demo"
+title_zh: "AV 后端示例"
+window: "fit"
