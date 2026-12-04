@@ -108,7 +108,7 @@ Rust、clap、I-TOOL v1、ACE/AGE AV、Iced。首验 Windows x64 的同版 `auto
 
 - auto-man：`D:/autostack/.wt/man-005/auto-man`，分支 `codex/plan-005-dev`，基线 `82f2fd4`，工作提交 `600d632`。
 - auto-ui：`D:/autostack/.wt/man-005/auto-ui`，分支 `codex/plan-005-dev`，基线 `056751f1`，工作提交 `4c907f88`（detached 同级依赖：auto-lang `36ffc3579e`、auto-web `5d97406`、auto-down `680255b`）。
-- 冻结候选（debug）：`auto.exe` sha256 `4e505a4115085d2b4ec5ae580d70174f5d396ae4c5eb8eca1de2539242192d9b`（运行时/CLI 定向回归跑在同一源码的前一次链接 `8777045f…` 上）；`auto-ui-tool.exe`（`--features ace-vue`）sha256 `58fdb8fbde1f454c3c0e4b49b8f6bfbf1d855c60621e5a954f107a679432cad6`。旧工具对照：`D:/autostack/auto-ui/target/debug/auto-ui-tool.exe`（2026-12-03 构建，无 AV 能力）sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`。
+- 冻结候选（debug）：`auto.exe` sha256 `4e505a4115085d2b4ec5ae580d70174f5d396ae4c5eb8eca1de2539242192d9b`（运行时/CLI 定向回归跑在同一源码的前一次链接 `8777045f…` 上）；`auto-ui-tool.exe`（`--features ace-vue`）sha256 `74fee1a7a2537ec256010aed796e40e332f5fa9a05e8b939746f7f3b065efa28`（末轮 plan005 与 AutoUI 侧回归所用；更早一次链接 `58fdb8fbde1f454c3c0e4b49b8f6bfbf1d855c60621e5a954f107a679432cad6` 用于前几轮，源码相同）。旧工具对照：`D:/autostack/auto-ui/target/debug/auto-ui-tool.exe`（2026-12-03 构建，无 AV 能力）sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`。
 - 预备（显式预测试构建，测试体内不编译）：auto-ui 仓 `cargo build -p auto-ui-tools --bin auto-ui-tool --features ace-vue`（对齐依赖头后 2m20s）；auto-man 仓 `cargo build -p auto --bin auto` 与 `cargo test -p auto --test plan005_av_ui_cli --no-run`（最终重建未单独计时）。日常运行：`AUTO_UI_TOOL_BIN=<工具> AUTO005_PRE_AV_TOOL_BIN=<旧工具> cargo test -p auto --test plan005_av_ui_cli -- --test-threads=1`。
 
 **实现要点**
