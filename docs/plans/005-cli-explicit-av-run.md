@@ -1,0 +1,164 @@
+---
+plan_id: PLAN-005
+status: executing
+feature_name: 显式 AV 桌面运行入口
+author: [Codex]
+created_at: 2026-12-04
+updated_at: 2026-12-05
+plan_revision: 2
+current_step: 3
+total_steps: 5
+depends_on: [auto-lang/PLAN-982, auto-ui/PLAN-146]
+supersedes_spec_components: [docs/specs/cli/structure-closure.md]
+new_spec_components: []
+touched_goals: []
+---
+
+# AutoMan PLAN-005 · 显式 AV 桌面运行入口
+
+## 0. 变更摘要
+
+2026-12-05 r2。`auto run -r av` 已接通：请求的有效后端名 `av` 即工具侧接收标识，AutoMan 以 AV 会话启动工具子进程（仅子进程环境 `AUTO_UI_ENGINE=ace` + 合并拓扑），AutoUI `run_ui` 分流到受检单源/包车道与本地 Iced。V-01 至 V-04 在同版候选上执行完毕；同版 `-r iced` 定向回归被当前依赖头上的既有 A2R 代码生成缺陷阻塞（见 §10）。T-04/T-05 待复核与合入。
+
+2026-12-04 r1。增加 `auto run -r av`，供 UI Demo 直接启动受检 AV。用户授权本轮只立项，产品实施与验证待开工。
+
+## 1. 目标
+
+从项目目录运行 `auto run -r av`，或用 `-d` 明确指定项目目录。AutoMan 自动发现同版工具并为本次工具子进程选择 AV，默认打开本地 Iced 窗口。带后端的项目默认在进程内合并。使用同一份 `auto.exe` 与 `auto-ui-tool.exe` 仍可按原约定运行 `auto run -r vm`。用户无需手动设环境变量或直接启动工具。
+
+范围包括 AutoMan 公共 CLI、已有工具发现与会话边界，以及达到该入口所需的 AutoUI 分派和验收。RQ、分离后端、VM 默认切换与旧链退役继续按各自合同。`-r iced` 保持现有 A2R 执行语义。
+
+## 2. 架构方案
+
+沿用 `auto.exe → tool_ui_ops → auto_tool_client → auto-ui-tool.exe`。`-r av` 是 `run` 的显式选择，使用现有版本与能力检查、进程管理及运行终态。`AUTO_UI_ENGINE=ace` 和 AV 合并模式配置通过独立的工具启动参数进入本次子进程，复用 `ToolClientSpec::env`。模式绑定在工具进程整个生命周期，同一连接若已按另一引擎启动，使用现有发现及启动设施另开匹配的会话。AV 选路及拓扑配置无需写入调用方或 `auto.exe` 的进程级环境。
+
+AutoUI 由受检入口进入已有单源/包判定、后端准备和 AV 窗口链。AV 显式路由应有可识别的接收能力或请求标识，使旧工具、无 ACE 支持的工具及不兼容协议具名拒绝，避免把旧 VM 运行结果误当成 AV 结果。T-01 确定最小接线点和同版能力检查，优先复用现有协议扩展与发现机制。
+
+## 3. 技术栈
+
+Rust、clap、I-TOOL v1、ACE/AGE AV、Iced。首验 Windows x64 的同版 `auto.exe` / `auto-ui-tool.exe`，工具以 `ace-vue` 启用现有 `ace-bridge`，同时保留旧 VM。开发与产物准备分开，真窗验证在同一候选上串行。
+
+## 4. 需求分析与背景调查
+
+- 2026-12-04 用户授权在 AutoMan 新建小计划，范围为显式 AV 入口、子进程临时环境、默认本地 Iced/merged，以及单文件和带后端 Demo 验收。本稿只写执行合同。
+- AutoMan 当前对照点 `dc6edc4`。[CLI 结构规范](../specs/cli/structure-closure.md) 规定分派、诊断及工具进程的既有职责。[参数声明](../../crates/auto/src/cli_spec.rs)、[运行编排](../../crates/auto/src/cmd_run.rs)、[工具适配器](../../crates/auto/src/tool_ui_ops.rs) 以及 [ToolClientSpec](../../crates/auto-tool-client/src/lib.rs) 是本计划接口。既有工具连接为惰性单连接，启动规格已有进程级环境覆盖能力。
+- [AutoLang 982](../../../auto-lang/docs/plans/archive/982-ace-m2-man-gen.md) 提供公开 CLI 与同版工具发现、A2R 与 Vue 证据。[AutoUI 146](../../../auto-ui/docs/plans/archived/146-os064-ace-desktop-package-entry.md) 提供生产受检 AV 单源和包车道，依赖版本至少含 `5306915b`。[工具分派](../../../auto-ui/crates/auto-ui-tools/src/tool_ops.rs)、[AV 入口](../../../auto-ui/crates/auto-ui-tools/src/run_vm.rs) 和[受检包规范](../../../auto-ui/docs/specs/runtime/ace-package-widgets.md) 已核对。[OS-064 的独立单文件复验](../../../auto-os/docs/plans/064-ace-desktop-and-app-migration-batches.md) 已用 002 原入口确认受检 AV 能启动。本计划需要重验新公共命令。
+
+## 5. 详细设计
+
+| 接缝 | 约定 |
+|---|---|
+| 公共命令 | `-r av` 与 `--render av` 同义，帮助中可发现。当前目录与 `-d <demo>` 复用现有项目及前端入口解析。只承诺本计划的 `run` 命令，`build/gen/watch` 和 `pac.at render` 的其他目标沿既有合同。 |
+| 工具启动与引擎 | 发现到的同版工具以 AV 会话启动，子进程环境显式选择 `AUTO_UI_ENGINE=ace` 和合并模式，受检包复用 `AUTO_UI_BACK_TOPOLOGY=merged`。旧 VM 请求沿原逻辑，保留已有用户显式环境开关。若同进程内发生跨引擎请求，核实际子进程身份与初始环境。 |
+| 桌面/后端 | 单前端单元且无包意图走受检单源。带 `src/back/api.at` 的工程走 `load_app`，端点在进程内会话执行，窗口用本地 Iced。第一版验收范围为默认窗口和合并模式。运行参数请求超出现有 AV 支持时给出明确诊断。 |
+| 失败和观察 | 工具缺失、旧版工具/能力、无效项目或受检拒绝通过既有 CLI 诊断与退出码返回。成功证据须包含实际 AV 选路，沿已有工具跟踪及宿主状态观察，窗口标题或 CLI banner 单独不足以判定。 |
+
+### 规范增量
+
+| delta_id | 动作 | 目标 | 规则 | 原因 | 验收 |
+|---|---|---|---|---|---|
+| SD-01 | modify | `docs/specs/cli/structure-closure.md` | 在命令编排与工具进程规则补充 `run -r av`、子进程引擎作用域、默认本地 Iced/merged，以及与 VM/A2R 的兼容入口。 | 记录公共 CLI 的新可用行为。 | AC-01/02/03/04 |
+
+## 6. 测试设计
+
+以下为待执行验证。每腿固定两二进制的版本和哈希，记录实际命令、阶段诊断和退出状态。真窗用现有窗口验证接口或 AutoUI 受检跟踪取证，进程与端点观测按实际候选记录。
+
+| ID | 输入和正式入口 | 独立可观察预期 |
+|---|---|---|
+| V-01 · 单前端文件 | [002-counter](../../../auto-ui/examples/ui/002-counter/src/front/app.at) 原项目，从该目录跑 `auto run -r av`。用原始主题依赖，子进程引擎选择由 CLI 提供。 | 受检单源、实际 AV 和本地 Iced 首帧。按加、加、减、重置，核显示值 `0→1→2→1→0`。关闭时回收窗口与本次工具会话。 |
+| V-02 · 带后端 Demo | T-03 新增最小项目夹具 `crates/auto/tests/fixtures/plan005/av_backend_demo/`，含 `pac.at`、单个 `src/front/app.at` 与 `src/back/api.at`。沿 146 已有 `GET /api/ping` 验证形态，前端按钮通过现有受检 API 调用。执行 `auto run -d <demo> --render av`。 | 到达 AV 包 loader，拓扑为 merged，出现本地 Iced 首帧。点击后将真实后端的返回值从待查态显示为 `42`。独立副本只改后端返回值为 `73`，重跑必须显示 `73`。无独立后端 HTTP listener 或进程，关窗后会话回收。 |
+| V-03 · 同版引擎隔离 | 同一对预建二进制交替执行 `-r vm → -r av → -r vm`。干净环境走 VM 控制，再用继承值和进程边界探针检查 AV 局部覆盖及上一会话隔离。 | 两次 VM 控制观察到旧动态 UI 路径，AV 仅对自己的工具子进程注入引擎值。调用方原环境一致，后续 VM 不接到先前的 AV 子进程。同版 `-r iced` 定向回归保持 A2R。 |
+| V-04 · 拒绝与诊断 | 公共 AV 命令指定缺失工具、旧/未带 AV 能力工具，并重放坏包入口。 | 非零退出和可区分的阶段错误，未发布成功窗口或旧 VM 结果。修正输入后同一正式入口恢复。 |
+
+定向覆盖现有 AutoMan [Iced CLI 集成测试](../../crates/auto/tests/plan982_iced_ui_cli.rs) 与现有 CLI 工具发现和子进程门。拟新增 `cargo test -p auto --test plan005_av_ui_cli`，T-03 固定准备预建工具的命令、无窗断言和经同一公开命令的有窗入口。AutoUI 触及共用启动逻辑时复用 `run_vm::` 定向回归和 146 已有合并拓扑边界。
+
+## 7. 验收标准
+
+| ID | owner_stage | 关闭条件 |
+|---|---|---|
+| AC-01 | work | 公共参数可发现，V-01 真窗和独立状态轨迹证实 AV 单源执行。 |
+| AC-02 | work | V-02 两条输入都从实际后端读回，确认包车道、进程内合并及关窗回收。 |
+| AC-03 | work | V-03/V-04 证明同版双引擎隔离、进程级环境作用域、既有 A2R 和具名拒绝。 |
+| AC-04 | review | 冻结同版两仓及工具候选，独立复核真实入口、回退反例、进程隔离和 SD-01。 |
+| AC-05 | merge | 合入已审版本与 SD-01，登记可执行命令、候选来源和两例收据，归档并清理。 |
+
+## 8. 执行步骤
+
+开工时使用可用的任务工具登记以下 ID。计划组树为 `D:/autostack/.wt/man-005/auto-man`，分支 `codex/plan-005-dev`。需要产品接线时在同组 `auto-ui` 工作树实施，实际依赖版本在 T-01 冻结。计划证据放在 `D:/autostack/plan-artifacts/auto-man/plan-005/`。
+
+- [x] T-01 冻结入口、候选和两例输入
+  - `owner_stage: work` · AC-01/02/03。对照现有 CLI、工具发现、会话复用和 AV 受检入口，明确兼容工具的接收标识与拒绝点。
+  - 结论：接收标识 = I-PROJECT 请求的 `render.effective_backend == "av"`（随请求过线，单源为 CLI 本次有效前端）。旧工具的 `frontend_names()` 对未知后端为空，`run_ui` 在任何副作用前具名拒绝（`request declares []`）；未带 `ace-vue` 的工具在 AV 臂具名拒绝 `av.lane-unavailable`。无需改 auto-tool-protocol。可行性探针（2026-12-05，OS-064 组预建二进制）确认托管工具路径下 `AUTO_UI_ENGINE=ace` 即进入受检 AV（trace `lane=single_file` / `lane=package, topology=merged`）。
+- [x] T-02 接通显式 AV CLI 和工具子进程
+  - `owner_stage: work` · AC-01/02/03，依赖 T-01。接通实际分派、环境覆盖、包拓扑和诊断。
+- [x] T-03 验证双引擎与两个 Demo
+  - `owner_stage: work` · V-01 至 V-04，依赖 T-02。补带后端夹具与必要定向回归，在同版候选上跑公开命令并留证。
+- [ ] T-04 独立复核冻结候选
+  - `owner_stage: review` · AC-04，依赖 T-03。
+- [ ] T-05 合入、规范沉淀与归档
+  - `owner_stage: merge` · AC-05，依赖 T-04。
+
+## 9. 复审记录
+
+2026-12-04 · `stage: new | plan_id: auto-man/PLAN-005 | plan_revision: 1 | outcome: pass | next: T-01，待开工`。静态合同覆盖 AC-01 至 AC-05 与 V-01 至 V-04。本轮只立项，候选未构建，验证未执行。
+
+2026-12-05 · `stage: work | plan_id: auto-man/PLAN-005 | plan_revision: 2 | outcome: partial → 待 T-04 | next: review`。
+
+**工作树与候选**
+
+- auto-man：`D:/autostack/.wt/man-005/auto-man`，分支 `codex/plan-005-dev`，基线 `82f2fd4`，工作提交 `600d632`。
+- auto-ui：`D:/autostack/.wt/man-005/auto-ui`，分支 `codex/plan-005-dev`，基线 `056751f1`，工作提交 `4c907f88`（detached 同级依赖：auto-lang `36ffc3579e`、auto-web `5d97406`、auto-down `680255b`）。
+- 冻结候选（debug）：`auto.exe` sha256 `4e505a4115085d2b4ec5ae580d70174f5d396ae4c5eb8eca1de2539242192d9b`（运行时/CLI 定向回归跑在同一源码的前一次链接 `8777045f…` 上）；`auto-ui-tool.exe`（`--features ace-vue`）sha256 `58fdb8fbde1f454c3c0e4b49b8f6bfbf1d855c60621e5a954f107a679432cad6`。旧工具对照：`D:/autostack/auto-ui/target/debug/auto-ui-tool.exe`（2026-12-03 构建，无 AV 能力）sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`。
+- 预备（显式预测试构建，测试体内不编译）：auto-ui 仓 `cargo build -p auto-ui-tools --bin auto-ui-tool --features ace-vue`（对齐依赖头后 2m20s）；auto-man 仓 `cargo build -p auto --bin auto` 与 `cargo test -p auto --test plan005_av_ui_cli --no-run`（最终重建未单独计时）。日常运行：`AUTO_UI_TOOL_BIN=<工具> AUTO005_PRE_AV_TOOL_BIN=<旧工具> cargo test -p auto --test plan005_av_ui_cli -- --test-threads=1`。
+
+**实现要点**
+
+- AutoMan：`cli_spec` 帮助可发现 `av`；`cmd_run` 在发现工具前具名拒绝超出的运行参数、解析拓扑并登记 AV 会话；运行时把 `av` 解析为 VM 底座上的 `UiOps::av_run`；`ToolUiOps` 按引擎身份区分工具连接，AV 连接经 `ToolClientSpec::env` 注入 `AUTO_UI_ENGINE=ace` 与拓扑，旧工具/缺能力工具的拒绝被映射为可区分诊断。
+- AutoUI：`run_ui` 以请求有效后端名 `av` 分流到受检 AV 臂（环境守卫 + 同一 `run_vm` 托管链，未带 `ace-vue` 具名拒绝）；受检会话横幅不再冒充旧 VM；evidence 新增有界 `text_history`。
+
+**本轮实际执行的测试**（最终候选；此前各轮见 `D:/autostack/plan-artifacts/auto-man/plan-005/`。plan005 前一轮较空闲时最大 2.702s，末轮因机器并发最大 4.970s，两轮均 10/10）
+
+| 测试模块 / 实际范围 | 结果 | 准备/构建 | 发现 | 测试 | 清理 | 总墙钟 |
+|---|---|---|---|---|---|---|
+| `cargo test -p auto --test plan005_av_ui_cli -- --test-threads=1` | 10 执行 / 10 过 / 0 跳过 | 复用预备产物 | 未单测 | 25.71s | 含在各例内 | 39.46s |
+| `cargo nextest run -p auto-man-runtime --lib` | 133 执行 / 133 过 / 4 跳过 | 含在 62.7s 墙钟内 | — | 5.36s | — | 62.67s |
+| `cargo test -p auto --test plan816_cli_driver --test cmd_ui --test autodesk_client_smoke --test plan1188_nested_project_cli` | 10 执行 / 10 过（plan1188 0 例） | 含在墙钟内 | — | 各 0.00–1.94s | — | 13.01s |
+| `cargo test -p auto-ui-tools --features ace-vue --lib run_vm::` | 13 执行 / 13 过（253 过滤掉） | 含在墙钟内 | — | 0.73s | — | 4m39.54s |
+| `cargo nextest run -p auto-ui-tools --features ace-vue --test tool_process --test legacy_build_semantics --test resources_manifest` | 27 执行 / 27 过 / 11 跳过 | 含在墙钟内 | — | 0.50s | — | 14.76s |
+| `cargo test -p auto --features ace-candidate --test plan982_iced_ui_cli`（定向回归） | 4 执行 / **0 过 / 4 败** | — | — | 4.82s | — | 42.87s |
+
+plan816 首轮 3 例因缺预备产物 `te-child.exe` 失败（同级 auto-lang 未构建），在同级仓 `cargo build -p auto-tool-execution --bin te-child` 后复跑通过。机器占用：执行期间另有 lang-1068 nextest 与 auto-shell plan-098 的 cargo test 在跑；本轮只做定向测试，未启动统一联合，也未等待其结束。
+
+**新增用例**
+
+| 用例 | 行为与断言 | profile | 实测秒 | 结果 / ≤10s |
+|---|---|---|---|---|
+| `p005_run_help_lists_av_render` | `auto run --help` 含 `av` 说明 | debug | 0.085 | 过 / 是 |
+| `p005_av_refuses_flags_beyond_av_support_before_any_tool` | `-q`、`--server vm`、`--server rust` 在工具发现前具名拒绝 | debug | 0.716 | 过 / 是 |
+| `p005_av_missing_tool_is_named_refusal` | 缺工具 = 具名发现失败，无 AV 会话 | debug | 0.216 | 过 / 是 |
+| `p005_v01_counter_single_file_checked_av_trajectory` | 真窗：trace `single_file/completed` 且 exe 为预备工具，`text_history` 为 0→1→2→1→0，会话关闭且进程回收 | debug | 2.268 | 过 / 是 |
+| `p005_v02_backend_demo_merged_reads_real_backend` | 真窗：包车道 merged、`REQ GET /api/ping`、显示 42；独立副本显示 73；两次会话进程均已回收 | debug | 1.970 | 过 / 是 |
+| `p005_v03_vm_control_is_legacy_vm_not_av` | 真窗：`-r vm` 走旧动态 UI，无 AV 横幅、无 ACE trace | debug | 4.208 | 过 / 是 |
+| `p005_v03_av_overrides_inherited_engine_for_its_child` | 真窗：继承 `AUTO_UI_ENGINE=a2r` 下 `-r av` 仍进受检 AV | debug | 3.776 | 过 / 是 |
+| `p005_av_no_merge_selects_checked_split_topology` | 真窗：`--no-merge` → 包车道 split，显示 42 | debug | 2.246 | 过 / 是 |
+| `p005_v04_bad_package_refused_then_same_entry_recovers` | 越界 `photo_root` 在 `plan_failed` 具名拒绝、未进 loader；修正后同一入口恢复 | debug | 4.970 | 过 / 是 |
+| `p005_v04_pre_av_tool_is_named_refusal` | 旧工具被具名拒绝（不服务 `av`），未开 AV 会话；未设 `AUTO005_PRE_AV_TOOL_BIN` 时记为跳过 | debug | 0.819 | 过 / 是 |
+
+**验收状态**
+
+- AC-01 过：`-r av` 可发现；V-01 真窗与逐次轨迹证实 AV 单源执行。
+- AC-02 过：V-02 两份输入都从实际后端读回（42 / 73），包车道、进程内合并、关窗回收。
+- AC-03 部分：V-03/V-04 的双引擎隔离、子进程环境作用域与具名拒绝已证；**同版 `-r iced` 定向回归被基线 A2R 缺陷阻塞**（见 §10），无通过性回执。
+- AC-04（review）、AC-05（merge）未开始。
+
+## 10. 待澄清事项
+
+T-01 核对当前工具协议如何协商 AV 接收能力，并固定可复现的候选工具发现方式。这两项是开工后的接线核验。986、987 的默认切换与退役沿各自计划执行。
+
+### 开工后记录的事实（2026-12-05）
+
+- **依赖头与 `-r iced` 基线缺陷（阻塞 AC-03 的 iced 子项）**：`cargo test -p auto --features ace-candidate --test plan982_iced_ui_cli` 4 例全部在 `auto build --render iced` 的 rustc 阶段失败：`error[E0425]: cannot find function fn_d___age_ev_init`（定义处名为 `fn___age_ev_init`）。同级 auto-lang 先后落在 `c06d4351d3` 与 master 合并提交 `36ffc3579e`，两个头上都复现；**不含任何 PLAN-005 改动的基线对照对子**（OS-064 组预建 `auto.exe` 574c3bf + `auto-ui-tool.exe` 056751f1）在同一工程上执行 `auto build --render iced` 报同一错误。该缺陷属 auto-lang A2R 代码生成（命名发出点在 `experimental/ace/crates/a2x-rust/src/lower.rs:561` 一带），不属本计划；因此“同版 `-r iced` 定向回归保持 A2R”本轮**只有反例等价证据**（带/不带本计划改动失败一致，`iced` 分派臂代码未改），没有通过性回执，需待该缺陷修复后补跑。Cargo.lock 随依赖头漂移（新增 `ace-source-cte`、`rustls`、`ureq` 等），不属本计划，不入提交。
+- **相对 `-d` 路径翻倍（既有缺陷，范围外）**：`auto run -d <相对目录>` 的请求输入源被拼成 `<dir>\<dir>\src\front\app.at`，旧 `auto.exe` 的 `-r vm` 同样复现（`input-source-missing`）。本计划验收用绝对 `-d`；该缺陷需另行立项，不在本计划修。
+- **旧 VM 窗口的收口通道**：旧动态 UI 不支持 `AUTO_UI_SCRIPT`/evidence，`-r vm` 控制用 stdin `q` 收口；须等会话子进程就绪（`AutoUI MCP: listening`）再投递，否则工具具名拒绝 `operation has no interactive child process`。
+- **同进程切换的可达性**：`ToolUiOps` 按引擎身份区分工具连接（身份不同即收尾旧连接另开会话），但公共 CLI 一次运行即一进程，vm→av→vm 的同进程切换没有端到端入口；该项只有实现、未做运行验证，V-03 的隔离证据来自跨进程的 vm / av / vm 交替与继承引擎覆盖。
+- **未覆盖**：未带 `ace-vue` 的新工具（`av.lane-unavailable`）未纳入日常用例，也未手工验证——需要第二套构建产物，本轮未构建。非法继承值已手工核验：`AUTO_UI_BACK_TOPOLOGY=bogus auto run -r av` 被工具守卫具名拒绝（`unknown AUTO_UI_BACK_TOPOLOGY \`bogus\` in the tool environment (merged|split)`），未开窗。
