@@ -43,8 +43,10 @@ pub struct Automan {
     index_store: IndexStore,
     cache: Option<AutoManCache>,     // Optional cache for builds
     render_override: Option<String>, // --render CLI override
-    root_dir: PathBuf,               // Project root directory (from pac.at location)
-    vm_server_mode: bool,            // Plan 317: --server=vm → AutoVM HTTP backend
+    /// PLAN-005：`av` 仅在 `run` 臂被当作 VM 底座上的受检 AV 入口。
+    av_entry: bool,
+    root_dir: PathBuf,    // Project root directory (from pac.at location)
+    vm_server_mode: bool, // Plan 317: --server=vm → AutoVM HTTP backend
     /// PR-6: --scene CLI override ("core"/"ui"/"shell"). None = use pac.at scene field.
     scene_override: Option<String>,
     /// --gen-only CLI flag: stop after code generation, skip npm/gradle steps.
@@ -214,6 +216,7 @@ impl Automan {
             index_store,
             cache: None,
             render_override: None,
+            av_entry: false,
             root_dir,
             vm_server_mode: false,
             scene_override: None,
@@ -425,8 +428,15 @@ impl Automan {
         if let Some(ref render_name) = self.render_override {
             // PLAN-005：`av` 是 vm 臂上的显式受检 AV 入口——宿主底座仍是 VM
             // 运行链，引擎选择（AUTO_UI_ENGINE=ace）只注入工具子进程。
+            // `av` 只服务 `run`：其他命令沿原具名拒绝，不静默当成 vm。
             if is_av_render(render_name) {
-                return Ok(BackendType::Vm);
+                if self.av_entry {
+                    return Ok(BackendType::Vm);
+                }
+                return Err(format!(
+                    "Unknown render target: '{render_name}' — `-r av` 只服务 `auto run`（显式受检 AV 桌面入口）"
+                )
+                .into());
             }
             return BackendType::from_str(render_name)
                 .ok_or_else(|| format!("Unknown render target: '{}'", render_name).into());
@@ -1691,6 +1701,7 @@ impl Automan {
     }
 
     pub fn run(&mut self, args: Vec<String>) -> AutoResult<()> {
+        self.av_entry = true;
         if self.pac.is_workspace() {
             return self.run_workspace(args);
         }

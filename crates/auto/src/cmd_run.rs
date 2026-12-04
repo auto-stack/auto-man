@@ -222,6 +222,13 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         } else {
             b.as_str()
         };
+        // PLAN-005：`av` 规范成小写——它原样进入请求的有效后端名（工具侧
+        // 精确匹配的接收标识），大小写/空白变体不能变成对旧工具的误报。
+        let frontend = if auto_man_runtime::automan::is_av_render(&frontend) {
+            auto_man_runtime::automan::AV_RUN_RENDER
+        } else {
+            frontend
+        };
         am.set_render(frontend.to_string());
     }
     if let Some(ref s) = scene {

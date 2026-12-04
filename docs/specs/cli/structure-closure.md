@@ -36,15 +36,25 @@ cmd_bp/cmd_autodesk/tool_ui_ops）职责不变，复用不重造。
 - 行为不变量：help/flag/默认值/别名、机器JSON形状、stdio/退出码、Run臂
   `exit_audit(1,"main_err_ai_mode")`、裸脚本透传（plan816矩阵）。
 
+## 3. 验证锚点
+
+unit 24/24（含 cli_service_tests/cli_passthrough_tests）；`cargo tcore` 24/24
+（Core形状+plan816共享源重编）；plan816_cli_driver+plan890_web_consumers+cmd_ui
+真实进程 10/10；901 consumer漂移（死转发feature with-file-history）已随
+PLAN-014 T-03 修复（对 auto-lang b1a4871a 可编译）。
+
 ## 4. 显式 AV 桌面入口（`run -r av`）
 
-PLAN-005 的公共 CLI 增量；只承诺 `run` 命令（`build/gen/watch` 与
-`pac.at render` 的其他目标沿各自合同）。
+PLAN-005 的公共 CLI 增量；只服务 `run` 命令。`build/gen/open` 等命令带
+`-r av` 沿原规则具名拒绝（`Unknown render target: 'av' — \`-r av\` 只服务
+\`auto run\``），不静默当成 vm；`pac.at render` 的其他目标沿各自合同。
 
 - **公共参数**：`-r av` 与 `--render av` 同义，`auto run --help` 可发现。当前
   目录与 `-d <project>` 复用现有项目/前端入口解析。
 - **分派**：`av` 是 vm 臂上的显式入口——运行时把 render 覆盖 `av` 解析为 VM
-  底座并走独立 `UiOps::av_run`；I-PROJECT 请求的有效后端名 `av` 随请求过线，
+  底座并走独立 `UiOps::av_run`；
+  render 值的大小写/空白变体在 CLI 侧规范为小写 `av`，I-PROJECT 请求的有效
+  后端名即工具侧精确匹配的接收标识；I-PROJECT 请求的有效后端名 `av` 随请求过线，
   即工具侧的接收标识。
 - **工具子进程环境作用域**：AV 选路（`AUTO_UI_ENGINE=ace`）与拓扑
   （`AUTO_UI_BACK_TOPOLOGY=merged`，默认）只经 `ToolClientSpec::env` 注入本次
@@ -63,10 +73,3 @@ PLAN-005 的公共 CLI 增量；只承诺 `run` 命令（`build/gen/watch` 与
   ace-vue`，经 `AUTO_UI_TOOL_BIN` 指定）。成功证据以工具会话跟踪
   （`AUTO_UI_ACE_ENTRY_TRACE` 的 lane/topology/stage/exe）与宿主 evidence
   为准，窗口标题或 CLI banner 单独不构成判定。
-
-## 3. 验证锚点
-
-unit 24/24（含 cli_service_tests/cli_passthrough_tests）；`cargo tcore` 24/24
-（Core形状+plan816共享源重编）；plan816_cli_driver+plan890_web_consumers+cmd_ui
-真实进程 10/10；901 consumer漂移（死转发feature with-file-history）已随
-PLAN-014 T-03 修复（对 auto-lang b1a4871a 可编译）。

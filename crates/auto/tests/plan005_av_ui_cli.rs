@@ -530,10 +530,6 @@ fn p005_v02_backend_demo_merged_reads_real_backend() {
         ],
         None,
     );
-    report(
-        "p005_v02_backend_demo_merged_reads_real_backend",
-        started.elapsed(),
-    );
     assert!(
         out.success,
         "`auto run -d <demo> --render av` failed:\n{}",
@@ -609,6 +605,10 @@ fn p005_v02_backend_demo_merged_reads_real_backend() {
             "the package session process {pid} must be reclaimed after the window closes"
         );
     }
+    report(
+        "p005_v02_backend_demo_merged_reads_real_backend",
+        started.elapsed(),
+    );
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&root73);
 }
@@ -826,4 +826,73 @@ fn p005_v04_bad_package_refused_then_same_entry_recovers() {
         serde_json::from_str(&std::fs::read_to_string(&evidence).expect("evidence json")).unwrap();
     assert_eq!(ev["frames"][0]["texts"][0], "Value: 42", "{ev}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review follow-ups: case/whitespace variants of `av` are normalized before
+/// they become the request identifier, and `-r av` outside `run` is refused
+/// by name instead of silently aliasing to vm.
+#[test]
+fn p005_av_variants_normalized_and_refused_outside_run() {
+    let started = Instant::now();
+    let tool = prepared_tool();
+    let root = stage_counter("variants");
+    let trace = root.join("trace.jsonl");
+    let evidence = root.join("evidence.json");
+    let proj = root.join("examples/ui/002-counter");
+    let out = run_cli(
+        &proj,
+        &["run", "-r", "AV"],
+        &[
+            ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+            ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ("AUTO_UI_EVIDENCE_PATH", evidence.to_str().unwrap()),
+            ("AUTO_UI_SCRIPT", "3:close"),
+            ("AUTO_UI_HOLD_MS", "8000"),
+            ("AUTO_UI_MIN_FRAMES", "2"),
+        ],
+        None,
+    );
+    assert!(
+        out.success,
+        "`auto run -r AV` must run:
+{}",
+        out.log
+    );
+    assert!(
+        !out.log.contains("predates PLAN-005 AV support"),
+        "a case variant must not be misreported as an old tool:
+{}",
+        out.log
+    );
+    let last = read_trace(&trace).pop().expect("ace entry trace");
+    assert_eq!(
+        (last["lane"].as_str(), last["stage"].as_str()),
+        (Some("single_file"), Some("completed")),
+        "{last}"
+    );
+
+    for args in [["build", "-r", "av"], ["gen", "-r", "av"]] {
+        let out = run_cli(
+            &proj,
+            &args,
+            &[("AUTO_UI_TOOL_BIN", tool.to_str().unwrap())],
+            None,
+        );
+        assert!(
+            !out.success,
+            "{args:?} must be refused:
+{}",
+            out.log
+        );
+        assert!(
+            out.log.contains("Unknown render target") && out.log.contains("只服务 `auto run`"),
+            "{args:?} must refuse `-r av` by name:
+{}",
+            out.log
+        );
+    }
+    report(
+        "p005_av_variants_normalized_and_refused_outside_run",
+        started.elapsed(),
+    );
 }
