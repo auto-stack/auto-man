@@ -22,12 +22,18 @@ pub(crate) enum ApeAction {
         #[arg(help = "Plugin project directory")]
         dir: PathBuf,
     },
-    #[command(about = "Run an incremental [DEV] sandbox reload cycle")]
+    #[command(about = "Run an incremental [DEV] sandbox reload cycle (or --watch daemon)")]
     Dev {
         #[arg(help = "Plugin project directory")]
         dir: PathBuf,
         #[arg(long, help = "Sandbox root directory (never touches production trust.json)")]
         sandbox: PathBuf,
+        #[arg(long, default_value_t = false, help = "Watch project files for live safepoint hot-reload")]
+        watch: bool,
+        #[arg(long, default_value_t = 150, help = "Debounce window in milliseconds for --watch")]
+        debounce_ms: u64,
+        #[arg(long, help = "Optional max reload cycles before exiting --watch")]
+        max_reloads: Option<usize>,
     },
     #[command(about = "Pack, sign, and publish a plugin into a TUF-lite catalog directory")]
     Publish {
@@ -72,12 +78,23 @@ pub(crate) fn run_ape(action: ApeAction) -> Result<()> {
                 serde_json::to_string_pretty(&report).map_err(|e| miette::miette!("{e}"))?
             );
         }
-        ApeAction::Dev { dir, sandbox } => {
-            let outcome = dev_reload_once(&dir, &sandbox).map_err(|e| miette::miette!("{e}"))?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&outcome).map_err(|e| miette::miette!("{e}"))?
-            );
+        ApeAction::Dev {
+            dir,
+            sandbox,
+            watch,
+            debounce_ms,
+            max_reloads,
+        } => {
+            if watch {
+                run_dev_watch(&dir, &sandbox, debounce_ms, max_reloads)?;
+            } else {
+                let outcome =
+                    dev_reload_once(&dir, &sandbox).map_err(|e| miette::miette!("{e}"))?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&outcome).map_err(|e| miette::miette!("{e}"))?
+                );
+            }
         }
         ApeAction::Publish {
             dir,
@@ -116,6 +133,79 @@ pub(crate) fn run_ape(action: ApeAction) -> Result<()> {
                     "{} v{} (gen={}, authorized={})",
                     s.id, s.active_version, s.generation, s.authorized
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_dev_watch(
+    dir: &std::path::Path,
+    sandbox: &std::path::Path,
+    debounce_ms: u64,
+    max_reloads: Option<usize>,
+) -> Result<()> {
+    use notify::{RecursiveMode, Watcher};
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let initial = dev_reload_once(dir, sandbox).map_err(|e| miette::miette!("{e}"))?;
+    println!(
+        "{} initial gen={} version={} reloaded={}",
+        initial.state.badge,
+        initial.state.generation,
+        initial.state.active_version,
+        initial.reloaded
+    );
+    let _ = std::io::stdout().flush();
+
+    let (tx, rx) = mpsc::channel();
+    let mut watcher =
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                let _ = tx.send(ev);
+            }
+        })
+        .map_err(|e| miette::miette!("watcher init failed: {e}"))?;
+    watcher
+        .watch(dir, RecursiveMode::Recursive)
+        .map_err(|e| miette::miette!("watch failed: {e}"))?;
+
+    let mut cycles: usize = 0;
+    let debounce = Duration::from_millis(debounce_ms.max(20));
+    loop {
+        if let Some(limit) = max_reloads {
+            if cycles >= limit {
+                break;
+            }
+        }
+        if rx.recv().is_err() {
+            break;
+        }
+        let deadline = Instant::now() + debounce;
+        while let Ok(_) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {}
+        match dev_reload_once(dir, sandbox) {
+            Ok(outcome) => {
+                cycles += 1;
+                if outcome.reloaded {
+                    println!(
+                        "{} reloaded gen={} version={}",
+                        outcome.state.badge, outcome.state.generation, outcome.state.active_version
+                    );
+                } else {
+                    println!(
+                        "{} preserved gen={} diagnostic={}",
+                        outcome.state.badge,
+                        outcome.state.generation,
+                        outcome.diagnostic.as_deref().unwrap_or("")
+                    );
+                }
+                let _ = std::io::stdout().flush();
+            }
+            Err(err) => {
+                cycles += 1;
+                eprintln!("[DEV] reload error: {err}");
             }
         }
     }
@@ -195,6 +285,57 @@ mod tests {
         assert_eq!(summaries[0].id, "acme.mancli");
         assert_eq!(summaries[0].active_version, "0.1.0");
         assert!(summaries[0].authorized);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cmd_ape_dev_watch_live_reload_and_broken_recovery() {
+        let base = temp_dir("watch");
+        let proj = base.join("plugin");
+        let sandbox = base.join("sandbox");
+        init_plugin_project(&proj, "acme.watch", DevTemplate::Command).unwrap();
+
+        let proj_w = proj.clone();
+        let sandbox_w = sandbox.clone();
+        let handle = std::thread::spawn(move || {
+            run_dev_watch(&proj_w, &sandbox_w, 40, Some(3)).unwrap();
+        });
+
+        let state_path = sandbox.join("dev-sandbox").join("state.json");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !state_path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(state_path.exists());
+
+        // 1. Bump pac.at to 0.2.0
+        let pac_v2 = std::fs::read_to_string(proj.join("pac.at"))
+            .unwrap()
+            .replace("0.1.0", "0.2.0");
+        std::fs::write(proj.join("pac.at"), pac_v2).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        // 2. Introduce broken plugin.at -> preserves 0.2.0 + records diagnostic
+        std::fs::write(proj.join("plugin.at"), "fn broken() {\n SYNTAX_ERROR\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        // 3. Fix plugin.at -> increments generation & clears diagnostic
+        std::fs::write(
+            proj.join("plugin.at"),
+            "fn run_command(arg str) str {\n    return \"ok\"\n}\n",
+        )
+        .unwrap();
+
+        handle.join().unwrap();
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(state["dev_mode"], true);
+        assert_eq!(state["badge"], "[DEV]");
+        assert_eq!(state["active_version"], "0.2.0");
+        assert!(state["generation"].as_u64().unwrap() >= 3);
+        assert!(state["last_diagnostic"].is_null());
+        assert!(!sandbox.join("trust.json").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }
