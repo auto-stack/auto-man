@@ -108,7 +108,7 @@ Rust、clap、I-TOOL v1、ACE/AGE AV、Iced。首验 Windows x64 的同版 `auto
 
 - auto-man：`D:/autostack/.wt/man-005/auto-man`，分支 `codex/plan-005-dev`，基线 `82f2fd4`，工作提交 `600d632`。
 - auto-ui：`D:/autostack/.wt/man-005/auto-ui`，分支 `codex/plan-005-dev`，基线 `056751f1`，工作提交 `4c907f88`（detached 同级依赖：auto-lang `36ffc3579e`、auto-web `5d97406`、auto-down `680255b`）。
-- 冻结候选（debug）：`auto.exe` sha256 `4e505a4115085d2b4ec5ae580d70174f5d396ae4c5eb8eca1de2539242192d9b`（运行时/CLI 定向回归跑在同一源码的前一次链接 `8777045f…` 上）；`auto-ui-tool.exe`（`--features ace-vue`）sha256 `74fee1a7a2537ec256010aed796e40e332f5fa9a05e8b939746f7f3b065efa28`（末轮 plan005 与 AutoUI 侧回归所用；更早一次链接 `58fdb8fbde1f454c3c0e4b49b8f6bfbf1d855c60621e5a954f107a679432cad6` 用于前几轮，源码相同）。旧工具对照：`D:/autostack/auto-ui/target/debug/auto-ui-tool.exe`（2026-12-03 构建，无 AV 能力）sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`。
+- 冻结候选（debug）：`auto.exe`（复核修复 r1 后）sha256 `addefc28c7aa4976588773c8071556d7a1d620ffe8881ecba4b6922fc5b52789`（复核前的链接 `4e505a4115085d2b4ec5ae580d70174f5d396ae4c5eb8eca1de2539242192d9b`（运行时/CLI 定向回归跑在同一源码的前一次链接 `8777045f…` 上）；`auto-ui-tool.exe`（`--features ace-vue`）sha256 `74fee1a7a2537ec256010aed796e40e332f5fa9a05e8b939746f7f3b065efa28`（末轮 plan005 与 AutoUI 侧回归所用；更早一次链接 `58fdb8fbde1f454c3c0e4b49b8f6bfbf1d855c60621e5a954f107a679432cad6` 用于前几轮，源码相同）。旧工具对照：`D:/autostack/auto-ui/target/debug/auto-ui-tool.exe`（2026-12-03 构建，无 AV 能力）sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`。
 - 预备（显式预测试构建，测试体内不编译）：auto-ui 仓 `cargo build -p auto-ui-tools --bin auto-ui-tool --features ace-vue`（对齐依赖头后 2m20s）；auto-man 仓 `cargo build -p auto --bin auto` 与 `cargo test -p auto --test plan005_av_ui_cli --no-run`（最终重建未单独计时）。日常运行：`AUTO_UI_TOOL_BIN=<工具> AUTO005_PRE_AV_TOOL_BIN=<旧工具> cargo test -p auto --test plan005_av_ui_cli -- --test-threads=1`。
 
 **实现要点**
@@ -116,11 +116,11 @@ Rust、clap、I-TOOL v1、ACE/AGE AV、Iced。首验 Windows x64 的同版 `auto
 - AutoMan：`cli_spec` 帮助可发现 `av`；`cmd_run` 在发现工具前具名拒绝超出的运行参数、解析拓扑并登记 AV 会话；运行时把 `av` 解析为 VM 底座上的 `UiOps::av_run`；`ToolUiOps` 按引擎身份区分工具连接，AV 连接经 `ToolClientSpec::env` 注入 `AUTO_UI_ENGINE=ace` 与拓扑，旧工具/缺能力工具的拒绝被映射为可区分诊断。
 - AutoUI：`run_ui` 以请求有效后端名 `av` 分流到受检 AV 臂（环境守卫 + 同一 `run_vm` 托管链，未带 `ace-vue` 具名拒绝）；受检会话横幅不再冒充旧 VM；evidence 新增有界 `text_history`。
 
-**本轮实际执行的测试**（最终候选；此前各轮见 `D:/autostack/plan-artifacts/auto-man/plan-005/`。plan005 前一轮较空闲时最大 2.702s，末轮因机器并发最大 4.970s，两轮均 10/10）
+**本轮实际执行的测试**（最终候选；此前各轮见 `D:/autostack/plan-artifacts/auto-man/plan-005/`。plan005 前一轮较空闲时最大 2.702s，末轮因机器并发最大 4.970s，两轮均 10/10；复核修复 r1 后为 11 例 11/11，下表为 r1 一轮）
 
 | 测试模块 / 实际范围 | 结果 | 准备/构建 | 发现 | 测试 | 清理 | 总墙钟 |
 |---|---|---|---|---|---|---|
-| `cargo test -p auto --test plan005_av_ui_cli -- --test-threads=1` | 10 执行 / 10 过 / 0 跳过 | 复用预备产物 | 未单测 | 25.71s | 含在各例内 | 39.46s |
+| `cargo test -p auto --test plan005_av_ui_cli -- --test-threads=1` | 11 执行 / 11 过 / 0 跳过 | 复用预备产物 | 未单测 | 17.89s | 含在各例内 | 30.33s |
 | `cargo nextest run -p auto-man-runtime --lib` | 133 执行 / 133 过 / 4 跳过 | 含在 62.7s 墙钟内 | — | 5.36s | — | 62.67s |
 | `cargo test -p auto --test plan816_cli_driver --test cmd_ui --test autodesk_client_smoke --test plan1188_nested_project_cli` | 10 执行 / 10 过（plan1188 0 例） | 含在墙钟内 | — | 各 0.00–1.94s | — | 13.01s |
 | `cargo test -p auto-ui-tools --features ace-vue --lib run_vm::` | 13 执行 / 13 过（253 过滤掉） | 含在墙钟内 | — | 0.73s | — | 4m39.54s |
@@ -133,23 +133,29 @@ plan816 首轮 3 例因缺预备产物 `te-child.exe` 失败（同级 auto-lang 
 
 | 用例 | 行为与断言 | profile | 实测秒 | 结果 / ≤10s |
 |---|---|---|---|---|
-| `p005_run_help_lists_av_render` | `auto run --help` 含 `av` 说明 | debug | 0.085 | 过 / 是 |
-| `p005_av_refuses_flags_beyond_av_support_before_any_tool` | `-q`、`--server vm`、`--server rust` 在工具发现前具名拒绝 | debug | 0.716 | 过 / 是 |
-| `p005_av_missing_tool_is_named_refusal` | 缺工具 = 具名发现失败，无 AV 会话 | debug | 0.216 | 过 / 是 |
-| `p005_v01_counter_single_file_checked_av_trajectory` | 真窗：trace `single_file/completed` 且 exe 为预备工具，`text_history` 为 0→1→2→1→0，会话关闭且进程回收 | debug | 2.268 | 过 / 是 |
-| `p005_v02_backend_demo_merged_reads_real_backend` | 真窗：包车道 merged、`REQ GET /api/ping`、显示 42；独立副本显示 73；两次会话进程均已回收 | debug | 1.970 | 过 / 是 |
-| `p005_v03_vm_control_is_legacy_vm_not_av` | 真窗：`-r vm` 走旧动态 UI，无 AV 横幅、无 ACE trace | debug | 4.208 | 过 / 是 |
-| `p005_v03_av_overrides_inherited_engine_for_its_child` | 真窗：继承 `AUTO_UI_ENGINE=a2r` 下 `-r av` 仍进受检 AV | debug | 3.776 | 过 / 是 |
-| `p005_av_no_merge_selects_checked_split_topology` | 真窗：`--no-merge` → 包车道 split，显示 42 | debug | 2.246 | 过 / 是 |
-| `p005_v04_bad_package_refused_then_same_entry_recovers` | 越界 `photo_root` 在 `plan_failed` 具名拒绝、未进 loader；修正后同一入口恢复 | debug | 4.970 | 过 / 是 |
-| `p005_v04_pre_av_tool_is_named_refusal` | 旧工具被具名拒绝（不服务 `av`），未开 AV 会话；未设 `AUTO005_PRE_AV_TOOL_BIN` 时记为跳过 | debug | 0.819 | 过 / 是 |
+| `p005_run_help_lists_av_render` | `auto run --help` 含 `av` 说明 | debug | 0.154 | 过 / 是 |
+| `p005_av_refuses_flags_beyond_av_support_before_any_tool` | `-q`、`--server vm`、`--server rust` 在工具发现前具名拒绝 | debug | 0.576 | 过 / 是 |
+| `p005_av_missing_tool_is_named_refusal` | 缺工具 = 具名发现失败，无 AV 会话 | debug | 0.212 | 过 / 是 |
+| `p005_v01_counter_single_file_checked_av_trajectory` | 真窗：trace `single_file/completed` 且 exe 为预备工具，`text_history` 为 0→1→2→1→0，会话关闭且进程回收 | debug | 1.968 | 过 / 是 |
+| `p005_v02_backend_demo_merged_reads_real_backend` | 真窗：包车道 merged、`REQ GET /api/ping`、显示 42；独立副本显示 73；两次会话进程均已回收 | debug | 3.708 | 过 / 是 |
+| `p005_v03_vm_control_is_legacy_vm_not_av` | 真窗：`-r vm` 走旧动态 UI，无 AV 横幅、无 ACE trace | debug | 1.257 | 过 / 是 |
+| `p005_v03_av_overrides_inherited_engine_for_its_child` | 真窗：继承 `AUTO_UI_ENGINE=a2r` 下 `-r av` 仍进受检 AV | debug | 1.698 | 过 / 是 |
+| `p005_av_no_merge_selects_checked_split_topology` | 真窗：`--no-merge` → 包车道 split，显示 42 | debug | 3.030 | 过 / 是 |
+| `p005_v04_bad_package_refused_then_same_entry_recovers` | 越界 `photo_root` 在 `plan_failed` 具名拒绝、未进 loader；修正后同一入口恢复 | debug | 2.184 | 过 / 是 |
+| `p005_av_variants_normalized_and_refused_outside_run` | `-r AV` 仍进受检 AV 且不被误报为旧工具；`build/gen -r av` 具名拒绝 | debug | 2.385 | 过 / 是 |
+| `p005_v04_pre_av_tool_is_named_refusal` | 旧工具被具名拒绝（不服务 `av`），未开 AV 会话；未设 `AUTO005_PRE_AV_TOOL_BIN` 时记为跳过 | debug | 0.450 | 过 / 是 |
+
+2026-12-05 · `stage: review | plan_id: auto-man/PLAN-005 | plan_revision: 2 | review_scope: internal | outcome: blocked | reviewed_commit: auto-man 600d632 / auto-ui 4c907f88`。独立复核上下文（只读、不构建；自测哈希与基线一致）重验：AC-01、AC-02 的真实入口、轨迹、进程回收成立；AC-03 的双引擎隔离（含反向对照：`-r vm` + 继承 `AUTO_UI_ENGINE=ace` 仍走旧会话身份进受检 AV）、子进程环境作用域、具名拒绝成立；SD-01 逐条可执行核对一致。**未闭合**：`-r iced` 通过性回执——复核者自己用 OS-064 对照对子复现了同一 `fn_d___age_ev_init`，认定“与坏基线等价”不构成通过回执，AC-03 不能据此关闭。次要发现 4 项（无阻断）：① V-02 的 10s 计时门只盖住第一段窗口；② `-r AV` 等变体经 CLI 门后在工具侧精确匹配失败，被误报为“旧工具”；③ `build/gen -r av` 被静默当成 vm（基线是 `Unknown render target`）且 SD-01 未记；④ SD-01 章节插在 §3 之前。
+
+修复 r1（auto-man `7a00305`，auto-ui 无改动）：`av` 只在 `run` 臂放行，其他命令恢复具名拒绝；CLI 侧把变体规范为小写 `av`；V-02 计时门移到两段之后；新增 `p005_av_variants_normalized_and_refused_outside_run`；SD-01 调序并记录拒绝与规范化。r1 后：plan005 11/11（最大 3.708s），auto-man-runtime 133/133，plan816_cli_driver 7 + cmd_ui 2 + autodesk 1 通过。`av.lane-unavailable`（未带 `ace-vue` 的同版工具）仍未验证。
 
 **验收状态**
 
 - AC-01 过：`-r av` 可发现；V-01 真窗与逐次轨迹证实 AV 单源执行。
 - AC-02 过：V-02 两份输入都从实际后端读回（42 / 73），包车道、进程内合并、关窗回收。
-- AC-03 部分：V-03/V-04 的双引擎隔离、子进程环境作用域与具名拒绝已证；**同版 `-r iced` 定向回归被基线 A2R 缺陷阻塞**（见 §10），无通过性回执。
-- AC-04（review）、AC-05（merge）未开始。
+- AC-03 部分（经独立复核确认）：V-03/V-04 的双引擎隔离、子进程环境作用域与具名拒绝已证；**同版 `-r iced` 定向回归被基线 A2R 缺陷阻塞**（见 §10），无通过性回执。
+- AC-04：复核已执行，因 AC-03 的 iced 子项未闭合而 `blocked`。
+- AC-05（merge）未开始；在 AC-03 关闭前不合入。
 
 ## 10. 待澄清事项
 
