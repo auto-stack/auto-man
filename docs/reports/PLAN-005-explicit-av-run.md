@@ -32,7 +32,8 @@
 V-01（002 计数器，`text_history` 0→1→2→1→0）、V-02（带后端 Demo，merged 读回 42、
 独立副本 73）、V-03（vm 控制为旧 VM；继承引擎被覆盖）、V-04（越界包具名拒绝后同一入口
 恢复）均在真实窗口上通过。未带 `ace-vue` 的同版工具返回 `av.lane-unavailable`。
-日志在 `D:/autostack/plan-artifacts/auto-man/plan-005/`（`land-*.log`）。
+各轮日志已按“合入即删”政策随暂存区删除；命令与结果摘要见计划 §9。
+重放输入：仓内 `crates/auto/tests/fixtures/plan005/` 与 `examples/ui/002-counter`。
 
 ## 依赖修复：auto-lang `fn_d___age_ev_init`
 
