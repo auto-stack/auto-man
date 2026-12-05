@@ -9,6 +9,7 @@ use cli_spec::{init_logger, println_logo, Cli, Commands, DeviceAction, OutputFor
 use diag::{format_error_json, format_success_json, output_success, to_miette_err};
 
 mod cmd_a2c_stdlib;
+#[cfg(feature = "ape")]
 mod cmd_ape;
 // PLAN-816 T-05：UI 域子命令模块（ui-extra）——Core 形态缺席，分发臂
 // 具名失败；cmd_autodesk 在 Core 形态以桌面协议缺席 stub 提供（孵化
@@ -927,16 +928,34 @@ fn real_main(cli: Cli) -> Result<()> {
         }
 
         // ========== Application install (PLAN-006) ==========
-        Some(Commands::Install { action }) => {
-            let code = cmd_install::run(action, cli.format);
+        Some(Commands::Install { action, app, op, scope, yes, key }) => {
+            let code = match (action, app) {
+                (Some(action), _) => cmd_install::run(action, cli.format),
+                (None, Some(app)) => cmd_install::run_app(app, op, scope, yes, key, cli.format),
+                (Some(_), Some(_)) => {
+                    eprintln!("usage: `auto install <app>` takes --op/--scope/--yes/--key, not a subcommand");
+                    cmd_install::EXIT_USAGE
+                }
+                (None, None) => {
+                    eprintln!("usage: auto install <app> [--op install|update|uninstall] [--yes], or auto install <catalog|inventory|plan|submit|task|tasks|run>");
+                    cmd_install::EXIT_USAGE
+                }
+            };
             if code != cmd_install::EXIT_OK {
                 std::process::exit(code);
             }
         }
 
         // ========== Auto Plugin Engine (PLAN-1214) ==========
+        #[cfg(feature = "ape")]
         Some(Commands::Ape { action }) => {
             cmd_ape::run_ape(action)?;
+        }
+        #[cfg(not(feature = "ape"))]
+        Some(Commands::Ape { .. }) => {
+            return Err(miette::miette!(
+                "`auto ape` requires the full profile (ape): the APE toolchain host is not linked in core builds"
+            ));
         }
 
         // ========== Legacy / Dev Tools ==========

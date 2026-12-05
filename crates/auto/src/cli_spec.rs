@@ -849,14 +849,38 @@ pub(crate) enum Commands {
     // ========== Application install (PLAN-006) ==========
     #[command(about = "Install, update and uninstall applications (see also: `auto env install` for am.at files)")]
     Install {
+        /// A structured subcommand; omit it to run one operation on `<app>`
         #[command(subcommand)]
-        action: crate::cmd_install::InstallAction,
+        action: Option<crate::cmd_install::InstallAction>,
+        /// Catalog item id for the one-shot flow: `auto install <app>`
+        app: Option<String>,
+        /// One-shot flow: install | update | uninstall
+        #[arg(long, default_value = "install")]
+        op: String,
+        /// One-shot flow: required scope (user | system)
+        #[arg(long)]
+        scope: Option<String>,
+        /// One-shot flow: skip the confirmation prompt
+        #[arg(long)]
+        yes: bool,
+        /// One-shot flow: idempotency key
+        #[arg(long)]
+        key: Option<String>,
     },
 
     // ========== Auto Plugin Engine (PLAN-1214) ==========
+    // The APE host is linked in the Full profile only; Core parses the
+    // command and fails by name (see `real_main`).
+    #[cfg(feature = "ape")]
     #[command(about = "Auto Plugin Engine (APE) developer toolchain & auto-man host")]
     Ape {
         #[command(subcommand)]
         action: crate::cmd_ape::ApeAction,
+    },
+    #[cfg(not(feature = "ape"))]
+    #[command(about = "Auto Plugin Engine (APE) developer toolchain & auto-man host")]
+    Ape {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        rest: Vec<String>,
     },
 }

@@ -1,0 +1,61 @@
+# Nix 用户 profile 安装（nix-user-install）
+
+> PLAN-006 T-03 适配合同（r1）。分类：behavior ｜ 状态：proposed（实现已
+> 落地，仅经脚本化替身验证；真 Nix 验收待 AutoOS PLAN-088）｜ 来源计划：
+> [PLAN-006](../../plans/006-install-cli-and-nix-provider.md)
+> 上位合同：[install-provider](install-provider.md)
+
+## 1. 写入范围
+
+- 只写 Autonix 专用 profile：`$XDG_STATE_HOME/autonix/auto-install/profile`
+  （无 XDG 时 `~/.local/state/autonix/auto-install/profile`），可用
+  `AUTO_INSTALL_NIX_PROFILE` 覆盖。
+- 不接管用户的 `~/.nix-profile`，不改 `/run/current-system`，不调用 sudo，
+  不执行 GC，不删除项目/设置/数据。
+- 外部条目（用户默认 profile、系统预装）只读呈现。
+
+## 2. 调用方式
+
+全部为对一个 `nix` 可执行文件的结构化 argv（`std::process::Command`，
+无 shell）；输入只接受目录里的 `package_id`、计划里记录的属性路径与
+store 路径。
+
+| 操作 | argv |
+|---|---|
+| 回读 | `nix profile list --profile <P> --json` |
+| 安装 | `nix profile install --profile <P> <package-id>` |
+| 更新 | `nix profile upgrade --profile <P> <attr-path>` |
+| 卸载 | `nix profile remove --profile <P> <转义后的 store 路径>` |
+
+`nix profile remove` 按正则匹配，因此传入预览时记录的确切 store 路径并
+转义非字母数字字符：只会删掉预览里看到的那一个路径。
+
+## 3. 回读与状态凭据
+
+- `list --json` 的 `elements`（兼容旧的顶层数组）给出 `attrPath`、
+  `storePaths`、`active`。版本取自第一个 store 路径
+  `/nix/store/<hash>-<name>-<version>`。
+- profile 文件不存在 = 真正的空 profile，不调用 nix；存在但读失败或输出
+  无法解析 = `read_failed`，不当成空 profile。
+- `state_token` = profile 元素（属性路径 + store 路径）与当前代际链接的
+  摘要。回滚或代际变化同样构成 `state_changed`。
+- 代际只在适配内解释；核心与客户端只看到凭据和回读条目。
+
+## 4. 系统预装
+
+可选的发行导出 `AUTO_INSTALL_SYSTEM_PACKAGES`（JSON 数组
+`[{"pname","version"}]`）作为 `system` 范围、`system` 归属的只读条目进入
+inventory。导出格式与路径由 088 冻结，届时对齐。
+
+## 5. 事务与恢复
+
+提交持 profile 锁执行；成功由执行后的 `list` 回读确认。宿主已提交而任务
+日志未提交时，下一个 worker 依实际 profile 结清为 `succeeded`；未提交则
+`interrupted`，重新预览后重试。
+
+## 6. 未验证项
+
+- 实际 Nix 版本、`list --json` 的确切形状、`upgrade`/`remove` 的匹配规则
+  尚未在目标机核对（本机无 Nix；088 未交付测试镜像）。
+- 新登录的 PATH 与桌面入口由发行装配提供，未验证。
+- 受控配置（禁止下载/本地构建）下的日常真 Nix 用例尚未建立。

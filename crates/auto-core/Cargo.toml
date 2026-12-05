@@ -46,6 +46,7 @@ notify = { workspace = true }
 [features]
 default = []
 core = []
+ape = []
 ui-extra = []
 python = ["auto-lang-core/python"]
 autodown = []

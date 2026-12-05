@@ -36,6 +36,8 @@ auto run
 
 Core 对 UI 专用请求返回具名 profile/能力错误。Full 的 UI 生成、构建和运行经真实 `auto-ui-tool` 进程执行，不做静态 UI fallback。
 
+`auto install` 通过同一份版本化契约（`auto.install/1`）预览、提交并回读应用安装：`auto install catalog`、`inventory`、`plan`、`submit`、`task`、`run`，或用 `auto install <app>` 走完整流程。`auto env install <file>` 仍用于安装 `am.at` 配置文件。见[安装契约](docs/specs/software/install-provider.md)；真实 Nix 与 WinGet 安装尚未验证。
+
 ## 开发
 
 ```bash

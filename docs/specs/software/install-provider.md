@@ -1,0 +1,150 @@
+# 应用安装提供方契约（install-provider）
+
+> PLAN-006 T-02/T-04 交付合同（r1）。`auto install` 的路由、版本化接口、
+> 任务与 provider 接缝。分类：behavior ｜ 状态：active（核心与 CLI 已交付；
+> Nix 真安装、发行装配与 Windows 实装尚未验收，见 §9）｜ 来源计划：
+> [PLAN-006](../../plans/006-install-cli-and-nix-provider.md)
+
+实现：`crates/auto-man-install`（无 UI 依赖，Core `auto` 直接链接）、
+`crates/auto/src/cmd_install.rs`（薄 CLI）。
+
+## 1. 入口与路由
+
+| 命令 | 行为 |
+|---|---|
+| `auto install <app>` | 应用安装入口：预览→确认→提交→回读。`--op install\|update\|uninstall`、`--scope`、`--yes`、`--key` |
+| `auto install catalog [query]` | 搜索可信目录，附实际状态与可用动作 |
+| `auto install inventory` | 回读本机已安装条目及归属 |
+| `auto install plan --op --id [--scope]` | 生成一份预览，不改动系统 |
+| `auto install submit --plan [--key] [--detach]` | 把预览提交为任务；默认就地驱动到终态 |
+| `auto install task <id>` / `tasks` | 任务回读 |
+| `auto install run` | 后台 worker 入口：驱动排队任务并对账 |
+| `auto env install <file>` | 不变：安装 `am.at` 配置文件 |
+
+`<app>` 是目录里的稳定 ID，不是搜索串；与子命令同名的 ID 用 `plan`/`submit`。
+退出码：0 完成；1 被拒、失败或中断；2 用法错误。结构化子命令默认输出
+JSON，`--format text` 为人类摘要。
+
+## 2. 版本化契约
+
+所有文档带 `interface: "auto.install/1"` 与 `schema_version: 1`；身份不符
+即无效。接口身份不符的调用方在读包管理器之前被拒。
+
+| 文档 | 关键字段 |
+|---|---|
+| CatalogView | `platform`、`catalog_revision`、`provider`、`query`、`entries[]`：`id/title/summary/keywords/item_kind`、`availability`、`mapping`、`installed`、`actions`、`reason` |
+| Inventory | `state_token`、`entries[]`：`provider/package_id/source/scope`、`version?`、`ownership`、`actions` |
+| Plan | `plan_id`、`op`、`id`、`target`、`current_version?`、`target_version?`、`state_token`、`catalog_revision`、`estimated_download_bytes?`、`requires_elevation`、`created_at_ms`、`expires_at_ms` |
+| SubmitReceipt | `task_id`、`status: created\|existing`、`state?` |
+| Task | `task_id`、`plan_id`、`op`、`id`、`target`、`state`、`before?`、`after?`、`outcome?`（程序、argv、退出码、输出尾）、`failure?`、`attempts`、`recovered`、`events[]` |
+
+产品状态对客户端不透明：`state_token` 只是摘要。Nix 代际、WinGet 安装记录
+只在各自适配内解释；计划里的 provider 私有事实不入客户端文档。
+
+出错时 stderr 输出 `{schema_version, interface, error:{code,message,detail?}}`，
+退出 1。`code` 是稳定枚举：`unknown_id`、`invalid_schema`、
+`unsupported_scope`、`provider_unavailable`、`provider_mismatch`、
+`platform_unsupported`、`unsupported_action`、`not_managed`、`state_changed`、
+`plan_expired`、`plan_unknown`、`idempotency_conflict`、`profile_busy`、
+`read_failed`、`corrupt_state`、`provider_failed`、`interrupted`、`task_unknown`。
+
+## 3. 目录、实际状态与能力分离
+
+目录是 AutoOS 提供的只读输入，schema `auto-install-catalog/1`：
+
+```json
+{"schema":"auto-install-catalog/1","revision":"…","items":[
+ {"id":"helix","title":"Helix","summary":"…","keywords":["editor"],"item_kind":"application",
+  "mappings":[{"provider":"nix","package_id":"helix","source":"nixpkgs","scope":"user",
+               "platform":{"os":"linux","arch":"x86_64","distro":"autonix"},
+               "support":{"install":true,"update":true,"uninstall":true}}]}]}
+```
+
+- schema 身符不符、重复 ID、缺 `provider`/`package_id` 一律 `invalid_schema`；
+  目录读不到是 `read_failed`，不当作“没有可用项”。
+- 映射按目标选择：无 `platform` 限定的匹配全部，有 `distro` 的最具体。
+- `package_id` 是精确包身份，原样进入 provider 的 argv；用户搜索文本永不
+  执行。
+- 目录支持 ≠ 已安装。`installed` 只来自回读；`actions` 由目录 `support`、
+  实际状态与归属共同得出，UI/调用方不得自行推导。
+- 归属：`managed`（本核心可写）、`system`（镜像预装，只读）、`external`
+  （他方安装，只读）。只有身份、归属、用户范围都能证明的条目才开放写。
+- 适配缺失或不可用：`provider_mismatch` / `provider_unavailable`，禁写，
+  **不回退到另一个包管理器**。
+- 只读查询不下载、不编译、不写 profile。
+
+## 4. 预览 → 提交 → 任务
+
+1. `plan(op,id,scope?)`：校验 ID、映射、scope（必须等于目录声明）、动作
+   支持、归属，再向 provider 读取当前状态，生成一次性预览。预览有效期
+   10 分钟。
+2. `submit(plan-id, idempotency-key?)`：持锁重读状态与目录。状态或目录
+   与预览不一致 → `state_changed`，预览作废，须重新预览；过期 →
+   `plan_expired`；不存在或已消费 → `plan_unknown`。任何拒绝都不触碰
+   包管理器。
+3. 同一 `idempotency-key` 只产生一个逻辑任务；同 key 不同预览 →
+   `idempotency_conflict`。
+4. 任务状态：`queued → preparing → running → reconciling → succeeded |
+   failed`，另有 `interrupted`。**只有回读确认期望状态后才是
+   `succeeded`**；宿主退出码非 0、或退出 0 但回读不符，都是 `failed`。
+5. 重试是用同一意图重新 `plan`，不重放旧操作。
+
+## 5. 锁与持久记录
+
+状态目录：`AUTO_INSTALL_STATE_DIR`，否则 `$XDG_STATE_HOME/auto-man/install`
+（Windows `%LOCALAPPDATA%\auto-man\install`）。内含 `tasks.json`（任务与
+幂等索引，schema `auto-install-tasks/1`）、`plans/<plan-id>.json`、
+`profile.lock`。
+
+- 同一用户同一 profile 的写串行：`submit` 入队与 `run` 执行都持
+  `profile.lock`（线程内槽位 + OS 文件锁；持有者退出即释放）。等待超过
+  超时返回 `profile_busy`，CLI 与图形宿主遵守同一把锁。
+- `tasks.json` 原子替换。文件损坏或 schema 不符 → `corrupt_state`，原文件
+  保留待查，绝不当作“没有任务”。文件不存在才是首次运行。
+- provider 私有事实（映射、解析结果）随任务持久化，供后续进程驱动，但
+  不出现在对外的 `Task` 文档里。
+
+## 6. 中断与恢复
+
+`run` 取得锁后先把遗留在 `preparing/running/reconciling` 的任务按实际
+状态结清（上一个持有者已退出，锁保证此时没有并行写者）：
+
+- 实际状态已满足任务目标 → `succeeded`，`recovered: true`（宿主已提交、
+  任务日志未提交的情形）。
+- 否则 → `interrupted`，`retryable: true`；重新 `plan` 后再提交。
+
+不承诺同一子进程跨会话存活；不提供未实现的取消。
+
+## 7. Provider 接缝
+
+`InstallProvider`：`availability`、`inventory`、`observe(mapping)`、
+`resolve`、`execute`、`desired_met`。适配返回 `state_token` 与条目，核心不
+解释证据。适配：[Nix 用户 profile](nix-user-install.md)、WinGet
+（PLAN-008，未接入）。
+
+| 环境变量 | 用途 |
+|---|---|
+| `AUTO_INSTALL_CATALOG` | 可信目录路径；默认 Linux `/etc/autonix/software-catalog.json`，Windows 状态目录下 `catalog.json` |
+| `AUTO_INSTALL_STATE_DIR` | 状态目录 |
+| `AUTO_INSTALL_PROVIDER` | 指定本目标的适配（`nix`/`winget`）；默认取编译平台，未知值则无适配 |
+| `AUTO_INSTALL_DISTRO` | 目标 distro 限定 |
+
+## 8. 验证锚点
+
+- `cargo nextest run -p auto-man-install`：`tests/core.rs`（假 provider，
+  目录/状态分离、未知输入、stale 预览、幂等、锁、失败、恢复、损坏记录）、
+  `tests/nix_adapter.rs`（脚本化 `fake-host`，argv 形状与回读规则；**不是**
+  真 Nix 门）。
+- `cargo tcore` 中的 `plan006_install_cli`：真实 `auto` 进程走完
+  catalog/plan/submit/task，双进程同 key，`auto env install` 路由保持。
+- `fake-host` 由常规测试构建产出（`cargo build -p auto-man-install --bin
+  fake-host`），测试内不编译；缺失即具名准备失败。
+
+## 9. 未交付边界
+
+- 真 Nix 安装/更新/卸载、代际回读与新登录 PATH（PLAN-006 T-03/T-05/T-06）
+  依赖 AutoOS PLAN-088 的目录与镜像，尚未验收；Nix 适配只用脚本化替身
+  验证过。
+- `auto-os-distro` 规范增量（SD-02）待 088 交付。
+- WinGet 适配、Windows 双入口（PLAN-008/007）未交付。
+- 签名制品（S3）、套件/环境（S2）、系统级安装不在本合同内。

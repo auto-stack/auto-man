@@ -52,8 +52,19 @@ pub trait InstallProvider: Send + Sync {
     fn desired_met(&self, task: &Task, observed: &Observation) -> bool;
 }
 
-/// Default provider set for the compiled target.
+/// The adapter this target reads back through: `AUTO_INSTALL_PROVIDER`
+/// (tests, embedded hosts), else the compiled target's default. It is still
+/// only used for catalog mappings that name it; there is no fallback.
 pub fn default_providers() -> Vec<Box<dyn InstallProvider>> {
+    match std::env::var("AUTO_INSTALL_PROVIDER").ok().as_deref() {
+        Some("nix") => return vec![Box::new(nix::NixProvider::default())],
+        Some("winget") => return vec![Box::new(winget::WingetProvider::default())],
+        Some(other) => {
+            eprintln!("auto-install: unknown AUTO_INSTALL_PROVIDER `{other}`");
+            return Vec::new();
+        }
+        None => {}
+    }
     #[cfg(target_os = "linux")]
     {
         vec![Box::new(nix::NixProvider::default())]

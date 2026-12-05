@@ -66,24 +66,7 @@ pub enum InstallAction {
     /// List tasks
     Tasks,
     /// Drive queued tasks (the background worker entry)
-    Run,
-    /// Preview and run one operation on one catalog item
-    App {
-        /// Catalog item id
-        id: String,
-        /// install | update | uninstall
-        #[arg(long, default_value = "install")]
-        op: String,
-        /// Required scope
-        #[arg(long)]
-        scope: Option<String>,
-        /// Skip the confirmation prompt
-        #[arg(long)]
-        yes: bool,
-        /// Idempotency key passed to `submit`
-        #[arg(long)]
-        key: Option<String>,
-    },
+    Run
 }
 
 fn parse_op(s: &str) -> std::result::Result<Op, String> {
@@ -256,23 +239,20 @@ pub fn run(action: InstallAction, format: Option<crate::OutputFormat>) -> i32 {
                 }
             }
             Err(e) => fail(e),
-        },
-        InstallAction::App { id, op, scope, yes, key } => {
-            let op = match parse_op(&op) {
-                Ok(op) => op,
-                Err(m) => return usage(m),
-            };
-            let scope = match scope.as_deref().map(parse_scope).transpose() {
-                Ok(s) => s,
-                Err(m) => return usage(m),
-            };
-            app(id, op, scope, yes, key, format)
         }
     }
 }
 
 /// `auto install <app>`: preview, confirm, submit, read back.
-fn app(id: String, op: Op, scope: Option<Scope>, yes: bool, key: Option<String>, format: Option<crate::OutputFormat>) -> i32 {
+pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Option<String>, format: Option<crate::OutputFormat>) -> i32 {
+    let op = match parse_op(&op) {
+        Ok(op) => op,
+        Err(m) => return usage(m),
+    };
+    let scope = match scope.as_deref().map(parse_scope).transpose() {
+        Ok(s) => s,
+        Err(m) => return usage(m),
+    };
     let svc = service();
     let plan = match svc.plan(&PlanRequest { op, id, scope }) {
         Ok(p) => p,
@@ -331,11 +311,19 @@ fn usage(message: String) -> i32 {
 mod tests {
     use super::*;
     use crate::cli_spec::{Cli, Commands};
+    use clap::Parser;
 
     fn parse(args: &[&str]) -> InstallAction {
-        match Cli::try_parse_from(args).expect("parses").command.expect("command") {
-            Commands::Install { action } => action,
-            other => panic!("not install: {other:?}"),
+        match Cli::try_parse_from(args.iter().copied()).expect("parses").command.expect("command") {
+            Commands::Install { action: Some(action), .. } => action,
+            other => panic!("not a structured install command: {other:?}"),
+        }
+    }
+
+    fn shorthand(args: &[&str]) -> (Option<String>, String, bool, Option<String>) {
+        match Cli::try_parse_from(args.iter().copied()).expect("parses").command.expect("command") {
+            Commands::Install { action: None, app, op, yes, key, .. } => (app, op, yes, key),
+            other => panic!("not the install shorthand: {other:?}"),
         }
     }
 
@@ -346,7 +334,7 @@ mod tests {
         assert!(matches!(parse(&["auto", "install", "inventory"]), InstallAction::Inventory));
         assert!(matches!(
             parse(&["auto", "install", "plan", "--op", "uninstall", "--id", "helix", "--scope", "user"]),
-            InstallAction::Plan { op, id, scope: Some(Scope::User) } if op == "uninstall" && id == "helix"
+            InstallAction::Plan { op, id, scope } if scope.as_deref() == Some("user") && op == "uninstall" && id == "helix"
         ));
         assert!(matches!(
             parse(&["auto", "install", "submit", "--plan", "plan_1", "--key", "k", "--detach"]),
@@ -355,10 +343,10 @@ mod tests {
         assert!(matches!(parse(&["auto", "install", "task", "job_1"]), InstallAction::Task { task_id } if task_id == "job_1"));
         assert!(matches!(parse(&["auto", "install", "tasks"]), InstallAction::Tasks));
         assert!(matches!(parse(&["auto", "install", "run"]), InstallAction::Run));
-        assert!(matches!(
-            parse(&["auto", "install", "helix", "--op", "update", "--yes"]),
-            InstallAction::App { id, op, yes, .. } if id == "helix" && op == "update" && yes
-        ));
+        let (app, op, yes, key) = shorthand(&["auto", "install", "helix", "--op", "update", "--yes"]);
+        assert_eq!((app.as_deref(), op.as_str(), yes, key), (Some("helix"), "update", true, None));
+        let (app, _, _, _) = shorthand(&["auto", "install"]);
+        assert_eq!(app, None, "no item and no subcommand is a usage error, not an install");
         // The configuration-file install keeps its own route.
         assert!(matches!(
             Cli::try_parse_from(["auto", "env", "install", "am.at"]).unwrap().command,

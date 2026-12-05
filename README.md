@@ -41,6 +41,8 @@ auto run
 
 Core rejects UI-only requests with a named profile/capability error. Full UI generation, build, and run use the real `auto-ui-tool` process; there is no static UI fallback.
 
+`auto install` previews, submits and reads back application installs through one versioned contract (`auto.install/1`): `auto install catalog`, `inventory`, `plan`, `submit`, `task`, `run`, or `auto install <app>` for the whole flow. `auto env install <file>` still installs an `am.at` configuration file. See [the install contract](docs/specs/software/install-provider.md); real Nix and WinGet installs are not verified yet.
+
 ## Develop
 
 ```bash
