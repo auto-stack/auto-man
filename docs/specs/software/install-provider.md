@@ -1,8 +1,8 @@
 # 应用安装提供方契约（install-provider）
 
-> PLAN-006 T-02/T-04 交付合同（r1）。`auto install` 的路由、版本化接口、
-> 任务与 provider 接缝。分类：behavior ｜ 状态：active（核心与 CLI 已交付；
-> Nix 真安装、发行装配与 Windows 实装尚未验收，见 §9）｜ 来源计划：
+> PLAN-006 T-02/T-04 交付合同（r2）。`auto install` 的路由、版本化接口、
+> 任务与 provider 接缝。分类：behavior ｜ 状态：active（核心、CLI 与 Nix/WinGet
+> 适配已交付；真实安装生命周期尚未验收，见 §9）｜ 来源计划：
 > [PLAN-006](../../plans/006-install-cli-and-nix-provider.md)
 
 实现：`crates/auto-man-install`（无 UI 依赖，Core `auto` 直接链接）、
@@ -60,11 +60,16 @@ JSON，`--format text` 为人类摘要。
                "support":{"install":true,"update":true,"uninstall":true}}]}]}
 ```
 
+映射可选 `version`：固定版本；缺省取来源的最新版本。
+
 - schema 身符不符、重复 ID、缺 `provider`/`package_id` 一律 `invalid_schema`；
   目录读不到是 `read_failed`，不当作“没有可用项”。
 - 映射按目标选择：无 `platform` 限定的匹配全部，有 `distro` 的最具体。
 - `package_id` 是精确包身份，原样进入 provider 的 argv；用户搜索文本永不
   执行。
+- 目录视图里的 `installed` 是提示性回读：适配可用一次批量读取回答多个
+  条目（`catalog_state`）。**预览与提交始终按 ID 重新 `observe`**，不以目录
+  视图为写入依据。
 - 目录支持 ≠ 已安装。`installed` 只来自回读；`actions` 由目录 `support`、
   实际状态与归属共同得出，UI/调用方不得自行推导。
 - 归属：`managed`（本核心可写）、`system`（镜像预装，只读）、`external`
@@ -99,6 +104,8 @@ JSON，`--format text` 为人类摘要。
 - 同一用户同一 profile 的写串行：`submit` 入队与 `run` 执行都持
   `profile.lock`（线程内槽位 + OS 文件锁；持有者退出即释放）。等待超过
   超时返回 `profile_busy`，CLI 与图形宿主遵守同一把锁。
+- 宿主工具的读取有 30 s 上限，超时即终止并返回 `read_failed`（实测
+  `reg.exe` 在机器负载下曾卡住数分钟）；写操作上限 20 分钟。
 - `tasks.json` 原子替换。文件损坏或 schema 不符 → `corrupt_state`，原文件
   保留待查，绝不当作“没有任务”。文件不存在才是首次运行。
 - provider 私有事实（映射、解析结果）随任务持久化，供后续进程驱动，但
@@ -119,8 +126,8 @@ JSON，`--format text` 为人类摘要。
 
 `InstallProvider`：`availability`、`inventory`、`observe(mapping)`、
 `resolve`、`execute`、`desired_met`。适配返回 `state_token` 与条目，核心不
-解释证据。适配：[Nix 用户 profile](nix-user-install.md)、WinGet
-（PLAN-008，未接入）。
+解释证据。适配：[Nix 用户 profile](nix-user-install.md)、
+[WinGet 用户范围](install-windows.md)。
 
 | 环境变量 | 用途 |
 |---|---|
@@ -146,5 +153,6 @@ JSON，`--format text` 为人类摘要。
   依赖 AutoOS PLAN-088 的目录与镜像，尚未验收；Nix 适配只用脚本化替身
   验证过。
 - `auto-os-distro` 规范增量（SD-02）待 088 交付。
-- WinGet 适配、Windows 双入口（PLAN-008/007）未交付。
+- WinGet 适配已接入并做真机只读验证；真实安装生命周期与 Windows 双入口
+  （PLAN-008 T-02 门/T-03、PLAN-007）未验收。
 - 签名制品（S3）、套件/环境（S2）、系统级安装不在本合同内。

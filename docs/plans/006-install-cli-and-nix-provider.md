@@ -5,7 +5,7 @@ feature_name: AutoMan 应用安装 CLI、共享任务与 Nix 适配
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-06
-plan_revision: 5
+plan_revision: 6
 depends_on: [] # auto-os/PLAN-088 是 Nix 写入验收的依赖；公共契约可先行
 current_step: 2
 total_steps: 9
@@ -203,6 +203,8 @@ T-01 结论：AutoOS PLAN-088 仍为 drafting 0/9，目录 schema 与测试镜�
 | plan006_install_cli::v07_env_install_keeps_the_configuration_file_route | `auto env install <缺失文件>` 仍走配置安装；帮助列出子命令 | 0.188 | pass |
 
 未执行：V-02（真 Nix 安装/运行/代际/PATH）、V-05 的真实宿主退出故障注入、V-06 的合成项目/设置保留、V-07 的“无 SDK 目标机预编译产物”均 NOT_RUN。Full 形态的 `cargo check -p auto` 结果见下一条记录。
+
+2026-12-06 stage:work / revision:6。Full 形态 `cargo check -p auto` 通过（2 m 30 s，确认 `ape` 门控未破坏默认构建）。008 的 WinGet 适配接入本计划的 provider 接缝（提交 `a7d3ed3`），并据此修订本计划：目录视图改为适配可批量回读（`catalog_state`），映射增加可选 `version`，宿主读取加 30 s 超时（实测 `reg.exe` 会卡住）。`cargo nextest run -p auto-man-install` 在 `a7d3ed3` 上 21/21 通过（总 wall 5.2 s），新增 winget_adapter 5 例见 PLAN-008 §9。Core 统一门 `cargo tcore` 最近一次完整通过在 `72b1c82`（33 通过/1 跳过）；`a7d3ed3` 之后的重跑因机器被其他计划的长任务占用而排队未执行，属**待补的门**，不以 crate 级结果代替。T-01（Nix 代际机制）、T-03 真实验证、T-05、T-06 仍受阻于 AutoOS PLAN-088。
 
 ## 10. 待澄清事项
 

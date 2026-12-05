@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-008
-status: drafting
+status: executing
 feature_name: AutoMan Windows 用户安装与 FeaturePack
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-05
-plan_revision: 3
+updated_at: 2026-12-06
+plan_revision: 4
 depends_on: [] # 可独立调查；集成消费 006 的公共契约与 007 的共享组件
-current_step: 0
+current_step: 1
 total_steps: 7
 supersedes_spec_components: []
 new_spec_components: [docs/specs/software/install-windows.md]
@@ -78,7 +78,7 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
 
 执行前在可用的 TODO 工具登记以下 ID。
 
-- [ ] T-01 选定 Windows 样本及可核实的接口（owner_stage: work；AC-01/02）
+- [x] T-01 选定 Windows 样本及可核实的接口（owner_stage: work；AC-01/02）
   - 记录两个可用版本、scope、来源、操作和回读命令，先做真实探测；可独立于 088/062 开始。
 - [ ] T-02 接入 WinGet 和任务恢复（owner_stage: work；AC-01/02/04）
   - 依赖 T-01 及 006 的 T-02/T-04 公共交付；接入 WinGet，先用 `auto install <样本ID>` 跑通真实安装、更新、卸载和状态回读，再进入 T-03 的原生联验。
@@ -99,6 +99,26 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
 2026-12-05 stage:new / revision:2 / outcome:pass / next:T-01。CLI 改为消费 AutoMan 顶层 `auto install`，先验真实 WinGet 生命周期，再接 090 图形组件。更新 V-01、AC-01、T-02/03。
 
 2026-12-05 stage:new / revision:3 / outcome:pass / next:T-01。用户确认将安装设计、规划和实施归 AutoMan；本计划自 auto-os/PLAN-091 迁为 auto-man/PLAN-008。以上为迁移前的历史记录。草案任务和未运行验证继续由本计划跟踪。
+
+2026-12-06 stage:work / revision:4。实施落在 006 的同一实施树与分支（`D:/autostack/.wt/man-006/auto-man`，`codex/plan-006-install-cli`），因为 WinGet 适配接入的是 006 的 `auto-man-install` 接缝；未另建 `man-008` 树。
+
+T-01 结论（实测记录见 `docs/specs/software/install-windows.md` §1）：管理 API 从未打包进程激活失败（`0x80040154`），CLI 无 JSON 输出，`export` 无版本/范围且约 39 s。选定入口为 **CLI 写 + Win32 注册表回读 + `winget list` 退出码复核**，归属由本适配的凭据证明。未命中退出码实测为 `-1978335212`。样本候选 `jqlang.jq`（portable、用户范围、1.8.1/1.8.2）。
+
+偏差：计划要求在隔离 Windows 测试账户探测；本次在开发账户上只做了只读探测（注册表、`list`、`show`、`export` 到草稿目录），**未安装、卸载或接受任何协议**。隔离账户不存在，需用户提供或授权在当前账户安装样本。
+
+T-02 已实现（`provider/winget.rs`、`provider/registry_win.rs`）并用替身与真机只读验证；但其任务门“先用 `auto install <样本ID>` 跑通真实安装、更新、卸载和状态回读”未执行，保持未勾选。T-03 及之后未开始。
+
+测试（提交 `a7d3ed3`，test profile）：`cargo nextest run -p auto-man-install --no-fail-fast` 21/21 通过，总 wall 5.2 s（执行 0.76 s）；其中 winget_adapter 6 例：
+
+| 新 case | 行为与判据 | 实测秒 | 结果 |
+|---|---|---|---|
+| winget_lifecycle_install_update_uninstall_with_receipt_identity | 装（取最新 1 行版本）→可写→固定版本→更新到最新→卸载后回到仅 install；argv 含 `--scope user` | 0.67 | pass |
+| winget_external_installs_are_read_only | 无凭据的已装项：只读、`not_managed`，不产生任何写入 | 0.12 | pass |
+| winget_unverifiable_or_ambiguous_identity_is_not_success | 宿主退出 0 但无/两个新键 → failed、无凭据 | 0.53 | pass |
+| winget_host_failures_are_reported_not_guessed | 宿主退出 19 → failed；`list` 异常退出 → read_failed | 0.55 | pass |
+| winget_real_registry_is_readable_on_this_machine | 本机真实注册表经 Win32 API 可读、机器级非空 | 0.10–0.15 | pass |
+
+保留的失败记录：真实注册表用例在 `reg.exe` 实现下实测 2.8 s / 5.1 s / 37.96 s（后者超过 10 s，发生在其他代理编译期间），并有两次 `reg.exe` 挂起 30 s 以上被超时终止；据此改为 Win32 API，之后 0.10 s。V-01～V-04 均 NOT_RUN。
 
 ## 10. 待澄清事项
 

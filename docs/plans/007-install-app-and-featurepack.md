@@ -1,11 +1,11 @@
 ---
 plan_id: PLAN-007
-status: drafting
+status: executing
 feature_name: Install搜索面板与轻量软件管理界面
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-05
-plan_revision: 4
+updated_at: 2026-12-06
+plan_revision: 5
 depends_on: [] # 006 T-02/T-04 提供接口和任务；Autonix 联验另需 auto-os/PLAN-088 与 PLAN-062
 current_step: 0
 total_steps: 9
@@ -163,6 +163,18 @@ SD-02是有条件的新规范提案，不是当前已实现接缝。T-01必须�
 2026-12-05 stage:new / revision:3 / outcome:pass / next:T-01。App 与 FeaturePack 确定调用 AutoMan 服务。图形归仓建议放在 AutoMan 的可选模块，等待 T-01 确认后再实施仓库结构与打包。
 
 2026-12-05 stage:new / revision:4 / outcome:pass / next:T-01。用户确认将安装设计、规划和实施归 AutoMan；本计划自 auto-os/PLAN-090 迁为 auto-man/PLAN-007。以上为迁移前的历史记录。草案任务和未运行验证继续由本计划跟踪。
+
+2026-12-06 stage:work / revision:5 / outcome:blocked（T-01 只读核查已做，未进入实现，current_step 保持 0）。未创建 `man-007` 实施树。
+
+T-01 只读核查结论：
+
+- **共享契约已可消费**：006 交付了 `auto.install/1`（catalog/inventory/plan/submit/task）与 `auto-man-install` crate；图形 App 与 FeaturePack 的数据模型可直接取自它。
+- **形态已确认**（参照 auto-notes / auto-reader）：`pac.at` 应用（`render`、`api: "rust"`、`desktop`、固定端口、`daemon` 清单项）+ `src/front/*.at` + 由 `src/back/api.at` 生成的 Rust 后端（axum），FeaturePack 为 `src/front/components/{pac.at,package.at,*.at}` 目录包，宿主以 `dep <pkg> { path: … }` 构建期固定版本消费；授权沿用 featurepack-v0 的 policy 凭据与 `interface_version` 拒绝。
+- **接缝未验证**：Auto 视图 → 宿主类型化调用 `auto-man-install` → 异步刷新 → “关闭全部窗口后后台继续”这条链没有任何一段被实际跑通过；生成的后端 crate 如何链接 `auto-man-install`、独立 App 的后台存活、嵌入视图关闭后的焦点恢复（现有规范只有通用对话框/路由级的焦点恢复规则，没有 FeaturePack 级机制）都未证实。
+- **阻塞**：(1) Linux 原生准入 AutoOS PLAN-062 仍为 drafting 0/13，AC-04/AC-07 的 Linux 门不可能通过；(2) 界面必须有真实后端——Linux 侧依赖 006 的 Nix 真安装（受 088 阻塞），Windows 侧依赖 008 的真实 WinGet 生命周期（尚未执行）；在没有真实后端的情况下做界面只能显示假能力，违反本计划 §1.3。
+- dev 轨所需的 `auto-ui-tool.exe` 只存在于其他 owner 的主检出，版本与同版 `auto.exe` 的匹配未经确认（PLAN-005 刚出现过两次错位）。
+
+结论：T-01 不能判定接缝“可行”，按 §5.3 应在具备真实后端的目标上再做有界验证。未写任何界面代码，未运行 GUI/Nix/VM。V-01～V-08 均 NOT_RUN。
 
 ## 10. 待澄清事项
 
