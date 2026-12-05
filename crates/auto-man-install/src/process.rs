@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::contract::{ProcessOutcome, Result};
 
@@ -49,24 +50,96 @@ fn tail(bytes: &[u8]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Run `program argv...` to completion with stdin closed. Returns the outcome
-/// whatever the exit code; only a failure to start the program is an error.
-pub fn run(program: &PathBuf, argv: &[String]) -> Result<ProcessOutcome> {
-    let out = Command::new(program)
+/// A host-manager read must answer within this; beyond it the read failed.
+/// (Measured: `reg.exe query` once sat for minutes under machine load.)
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound for one host-manager write (an installer may be slow).
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+fn read_all(mut stream: impl std::io::Read) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let _ = stream.read_to_end(&mut buffer);
+    buffer
+}
+
+/// Run `program argv...` with stdin closed, keep the whole output and stop
+/// the program when it exceeds `timeout`. A timeout is a `ReadFailed`; it is
+/// never an empty result.
+pub fn run_capture(
+    program: &PathBuf,
+    argv: &[String],
+    timeout: Duration,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    use std::time::Instant;
+    let failed = |e: std::io::Error| {
+        crate::contract::InstallError::new(
+            crate::contract::Code::ReadFailed,
+            format!("cannot run {}: {e}", program.display()),
+        )
+    };
+    let mut child = Command::new(program)
         .args(argv)
         .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            crate::contract::InstallError::new(
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    type Pipe = Box<dyn std::io::Read + Send>;
+    let stdout: Pipe = child.stdout.take().map(|p| Box::new(p) as Pipe).unwrap_or_else(|| Box::new(std::io::empty()));
+    let stderr: Pipe = child.stderr.take().map(|p| Box::new(p) as Pipe).unwrap_or_else(|| Box::new(std::io::empty()));
+    let stdout = std::thread::spawn(move || read_all(stdout));
+    let stderr = std::thread::spawn(move || read_all(stderr));
+    let start = Instant::now();
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(e));
+            }
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout.join();
+            let _ = stderr.join();
+            return Err(crate::contract::InstallError::new(
                 crate::contract::Code::ReadFailed,
-                format!("cannot run {}: {e}", program.display()),
-            )
-        })?;
+                format!(
+                    "{} {} did not finish within {} s and was stopped",
+                    program.display(),
+                    argv.first().map(String::as_str).unwrap_or(""),
+                    timeout.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = stdout.join().unwrap_or_default();
+    let err = stderr.join().unwrap_or_default();
+    Ok((exit_code, out, err))
+}
+
+/// Run `program argv...` and keep a bounded tail of each stream in the
+/// returned outcome, whatever the exit code. This is the write path.
+pub fn run(program: &PathBuf, argv: &[String]) -> Result<ProcessOutcome> {
+    run_with_timeout(program, argv, WRITE_TIMEOUT)
+}
+
+/// Same as `run`, bounded by the read timeout.
+pub fn run_read(program: &PathBuf, argv: &[String]) -> Result<ProcessOutcome> {
+    run_with_timeout(program, argv, READ_TIMEOUT)
+}
+
+pub fn run_with_timeout(program: &PathBuf, argv: &[String], timeout: Duration) -> Result<ProcessOutcome> {
+    let (exit_code, stdout, stderr) = run_capture(program, argv, timeout)?;
     Ok(ProcessOutcome {
         program: program.display().to_string(),
         argv: argv.to_vec(),
-        exit_code: out.status.code(),
-        stdout_tail: tail(&out.stdout),
-        stderr_tail: tail(&out.stderr),
+        exit_code,
+        stdout_tail: tail(&stdout),
+        stderr_tail: tail(&stderr),
     })
 }

@@ -103,10 +103,16 @@ impl NixProvider {
         Ok(())
     }
 
+    /// A write (install, upgrade, remove).
     fn nix(&self, args: &[String]) -> Result<ProcessOutcome> {
+        self.nix_with(process::WRITE_TIMEOUT, args)
+    }
+
+    /// A read (`profile list`), bounded by the read timeout.
+    fn nix_with(&self, timeout: std::time::Duration, args: &[String]) -> Result<ProcessOutcome> {
         let mut argv: Vec<String> = vec!["profile".to_string()];
         argv.extend(args.iter().cloned());
-        process::run(&self.nix, &argv)
+        process::run_with_timeout(&self.nix, &argv, timeout)
     }
 
     fn profile_arg(&self) -> String {
@@ -118,7 +124,7 @@ impl NixProvider {
         if !self.profile.exists() {
             return Ok(Vec::new());
         }
-        let out = self.nix(&[
+        let out = self.nix_with(process::READ_TIMEOUT, &[
             "list".to_string(),
             "--profile".to_string(),
             self.profile_arg(),

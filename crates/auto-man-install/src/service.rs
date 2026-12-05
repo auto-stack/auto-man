@@ -68,7 +68,10 @@ impl InstallService {
         Self::new(TaskStore::open(state_dir).expect("state dir is creatable"), catalog_path.into(), providers)
     }
 
-    pub fn new(store: TaskStore, catalog_path: PathBuf, providers: Vec<Box<dyn InstallProvider>>) -> Self {
+    pub fn new(store: TaskStore, catalog_path: PathBuf, mut providers: Vec<Box<dyn InstallProvider>>) -> Self {
+        for provider in &mut providers {
+            provider.bind(&store.dir);
+        }
         Self {
             target: Target::current(),
             catalog_path,
@@ -136,6 +139,17 @@ impl InstallService {
         })
     }
 
+    /// Whether a read-back entry is this core's to change: the provider says
+    /// so, or the core's own successful records do.
+    fn owns(&self, entry: &InstalledEntry) -> Result<bool> {
+        if entry.ownership == Ownership::Managed {
+            return Ok(true);
+        }
+        Ok(entry.ownership == Ownership::External
+            && entry.package.scope == Scope::User
+            && self.managed_set()?.contains(&(entry.package.provider.clone(), entry.package.package_id.clone())))
+    }
+
     /// (provider, package_id) pairs this user installed through this core and
     /// has not removed since.
     fn managed_set(&self) -> Result<BTreeSet<(String, String)>> {
@@ -183,6 +197,33 @@ impl InstallService {
             }
             entries.push(self.catalog_entry(item, inventory.as_ref())?);
         }
+        // Advisory read-back for writable items the inventory cannot name.
+        let wanted: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.installed.is_none()
+                    && e.availability == Availability::Supported
+                    && e.mapping.as_ref().is_some_and(|m| m.scope == Scope::User)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let mappings: Vec<&Mapping> =
+            wanted.iter().filter_map(|i| entries[*i].mapping.as_ref()).collect();
+        
+        if !mappings.is_empty() {
+            let observed = self.provider_for(mappings[0])?.catalog_state(&mappings)?;
+            for (index, state) in wanted.iter().zip(observed) {
+                let entry = &mut entries[*index];
+                entry.installed = state;
+                if entry.installed.is_some() {
+                    entry.actions.retain(|op| *op != Op::Install);
+                    if entry.actions.is_empty() {
+                        entry.reason = Some(Code::NotManaged);
+                    }
+                }
+            }
+        }
         Ok(CatalogView {
             schema_version: SCHEMA_VERSION,
             interface: Interface,
@@ -219,12 +260,9 @@ impl InstallService {
                     && e.package.scope == mapping.scope
             }).cloned()
         });
-        match self.provider_for(mapping) {
-            Err(e) => {
-                entry.reason = Some(e.code);
-                return Ok(entry);
-            }
-            Ok(_) => {}
+        if let Err(e) = self.provider_for(mapping) {
+            entry.reason = Some(e.code);
+            return Ok(entry);
         }
         if mapping.scope == Scope::System {
             // Image software is read back; it is never writable here.
@@ -297,7 +335,7 @@ impl InstallService {
                     ),
                 ))
             }
-            (Op::Update | Op::Uninstall, Some(inst)) if inst.ownership != Ownership::Managed => {
+            (Op::Update | Op::Uninstall, Some(inst)) if !self.owns(inst)? => {
                 return Err(InstallError::new(
                     Code::NotManaged,
                     format!("`{}` was not installed by this profile; it is read-only here", req.id),

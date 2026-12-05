@@ -2,6 +2,8 @@
 
 pub mod nix;
 pub mod winget;
+#[cfg(windows)]
+pub mod registry_win;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,6 +48,16 @@ pub trait InstallProvider: Send + Sync {
 
     /// Perform the operation. Only called with the profile lock held.
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome>;
+
+    /// Give the adapter the per-user state directory before first use.
+    fn bind(&mut self, _state_dir: &std::path::Path) {}
+
+    /// Actual state of several mappings, for catalog listings. The default
+    /// observes each one; adapters with a cheaper bulk read override it.
+    /// Advisory: a plan always re-checks through `observe`.
+    fn catalog_state(&self, mappings: &[&Mapping]) -> Result<Vec<Option<InstalledEntry>>> {
+        mappings.iter().map(|m| self.observe(m).map(|o| o.installed)).collect()
+    }
 
     /// Whether `observed` already satisfies the task's desired end state.
     /// Used for read-back after `execute` and when reconciling after a crash.

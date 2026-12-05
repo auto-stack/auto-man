@@ -50,8 +50,130 @@ fn version_of(e: &Value) -> String {
     e["storePaths"][0].as_str().unwrap_or("").rsplit('-').next().unwrap_or("").to_string()
 }
 
+/// Scripted WinGet. The uninstall registry is the JSON file named by
+/// `FAKE_WINGET_ARP` (shape: `{"user":{key:entry},"machine":{key:entry}}`).
+///
+/// * `list --id X -e --scope user`: exit 0 when X has a registry key or is
+///   listed in `FAKE_WINGET_LISTED`, else exit 20.
+/// * `show --id X -e --versions`: prints `FAKE_WINGET_VERSIONS[X]`, a JSON
+///   array, one version per line.
+/// * `install --id X -e --scope user --version V`: adds key `fake-X`.
+/// * `uninstall --id X -e --scope user`: removes it.
+///
+/// Faults: `FAKE_WINGET_FAIL=1` (exit 19), `FAKE_WINGET_LIST_EXIT=<n>` (that
+/// exit for `list`), `FAKE_WINGET_NO_KEY=1` (install succeeds but nothing is
+/// registered), `FAKE_WINGET_TWO_KEYS=1` (two keys appear).
+fn winget_fake(args: &[String]) {
+    use std::collections::BTreeMap;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        display_name: String,
+        display_version: Option<String>,
+    }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Arp {
+        #[serde(default)]
+        user: BTreeMap<String, Entry>,
+        #[serde(default)]
+        machine: BTreeMap<String, Entry>,
+    }
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let flag = |k: &str| var(k).is_some();
+    let arp_path = var("FAKE_WINGET_ARP").expect("FAKE_WINGET_ARP");
+    let load = || -> Arp {
+        std::fs::read_to_string(&arp_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Arp {
+            user: BTreeMap::new(),
+            machine: BTreeMap::new(),
+        })
+    };
+    let save = |arp: &Arp| std::fs::write(&arp_path, serde_json::to_string_pretty(arp).unwrap());
+    let value_of = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned());
+    let id = value_of("--id").unwrap_or_default();
+    let key = format!("fake-{id}");
+    let arp = load();
+    match args.first().map(String::as_str).unwrap_or("") {
+        "list" => {
+            if let Some(code) = var("FAKE_WINGET_LIST_EXIT").and_then(|v| v.parse::<i32>().ok()) {
+                std::process::exit(code);
+            }
+            let listed = var("FAKE_WINGET_LISTED").map(|v| v.split(',').map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
+            // Unfiltered: one line per known package, as the real table does.
+            if id.is_empty() {
+                for key in arp.user.keys() {
+                    if let Some(name) = key.strip_prefix("fake-") {
+                        println!("name  {name}  1.0.0  winget");
+                    }
+                }
+                for name in &listed {
+                    println!("name  {name}  1.0.0  winget");
+                }
+                return;
+            }
+            if arp.user.contains_key(&key) || listed.iter().any(|x| x == &id) {
+                println!("name  {id}  1.0.0  winget");
+                return;
+            }
+            eprintln!("No installed package found matching input criteria.");
+            std::process::exit(20);
+        }
+        "show" => {
+            let versions: BTreeMap<String, Vec<String>> = var("FAKE_WINGET_VERSIONS")
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default();
+            let versions = versions.get(&id).cloned().unwrap_or_default();
+            println!("versions");
+            println!("-------");
+            for v in versions {
+                println!("{v}");
+            }
+        }
+        "install" | "uninstall" => {
+            if flag("FAKE_WINGET_FAIL") {
+                eprintln!("fake-host winget: operation refused");
+                std::process::exit(19);
+            }
+            if args[0] == "uninstall" {
+                let mut arp = arp;
+                arp.user.remove(&key);
+                let _ = save(&arp);
+                return;
+            }
+            if flag("FAKE_WINGET_NO_KEY") {
+                return;
+            }
+            let mut arp = arp;
+            let version = value_of("--version");
+            let add = |name: String, version: &Option<String>, arp: &mut Arp| {
+                arp.user.insert(name, Entry { display_name: id.clone(), display_version: version.clone() });
+            };
+            add(key, &version, &mut arp);
+            if flag("FAKE_WINGET_TWO_KEYS") {
+                add(format!("fake-{id}-helper"), &version, &mut arp);
+            }
+            let _ = save(&arp);
+        }
+        other => {
+            eprintln!("fake-host winget: unknown command `{other}`");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The scripted WinGet is selected by a leading `winget` word, or by
+    // `FAKE_HOST_AS=winget` when this binary itself stands in for winget.exe.
+    if std::env::var_os("FAKE_HOST_AS").is_some_and(|v| v == "winget") {
+        winget_fake(&args);
+        return;
+    }
+    if args.first().map(String::as_str) == Some("winget") {
+        // `fake-host winget <list|show|install|uninstall> ...`: the scripted
+        // WinGet stand-in described in `winget_fake`.
+        winget_fake(&args[1..]);
+        return;
+    }
     let fail = std::env::var_os("FAKE_HOST_FAIL").is_some();
     let garbage = std::env::var_os("FAKE_HOST_GARBAGE").is_some();
     let commit_then_fail = std::env::var_os("FAKE_HOST_COMMIT_THEN_FAIL").is_some();

@@ -423,6 +423,7 @@ fn seed_in_flight(f: &Fixture, op: Op, package_id: &str, state: TaskState) -> St
         source: None,
         scope: Scope::User,
         platform: None,
+        version: None,
         support: Support { install: true, update: true, uninstall: true },
     };
     file.tasks.push(TaskRecord { task, mapping, resolution: Resolution::default() });
