@@ -1,12 +1,12 @@
 ---
 plan_id: PLAN-005
-status: executing
+status: archived
 feature_name: 显式 AV 桌面运行入口
 author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-05
 plan_revision: 2
-current_step: 4
+current_step: 5
 total_steps: 5
 depends_on: [auto-lang/PLAN-982, auto-ui/PLAN-146]
 supersedes_spec_components: [docs/specs/cli/structure-closure.md]
@@ -95,7 +95,7 @@ Rust、clap、I-TOOL v1、ACE/AGE AV、Iced。首验 Windows x64 的同版 `auto
   - `owner_stage: work` · V-01 至 V-04，依赖 T-02。补带后端夹具与必要定向回归，在同版候选上跑公开命令并留证。
 - [x] T-04 独立复核冻结候选
   - `owner_stage: review` · AC-04，依赖 T-03。结论：`blocked`（iced 回执）→ r2 用户授权修 auto-lang 后补跑通过，关闭。
-- [ ] T-05 合入、规范沉淀与归档
+- [x] T-05 合入、规范沉淀与归档
   - `owner_stage: merge` · AC-05，依赖 T-04。
 
 ## 9. 复审记录
@@ -167,7 +167,14 @@ r2（2026-12-05，用户选择“修 auto-lang”）：auto-lang 同级工作树
 
 - AC-03 过：V-03/V-04 的双引擎隔离、子进程环境作用域与具名拒绝已证（独立复核确认）；同版 `-r iced` 定向回归在 auto-lang 修复后 4/4。
 - AC-04 过：独立复核已执行；阻断项（iced 回执）经 r2 补跑闭合，4 项次要发现已在 r1 修复。
-- AC-05（merge）：待 T-05。
+- AC-05 过：三仓已快进合入 master，计划归档（见下方 `landed`/`archived` 回执）。
+
+**T-05 合入回执（2026-12-05）**
+
+- `landed`：rebase 后各仓 master 与分支基线一致，`git merge --ff-only` 无拒绝——auto-lang master `bdfbb22863`（修复提交）、auto-ui master `1583ebf5`（`feat(tools): serve the av run_ui request as a checked AV session`）、auto-man master `836b74c`（实现 `600d632`、复核修复 `7a00305`、计划记录）。合入前在主检出删除了未跟踪的计划原稿（已备份到证据目录 `005-plan.original-untracked.md`），其内容为分支版本的祖先。仅本地合入，未推送。
+- `canonical_verified`：交付合同即 `docs/specs/cli/structure-closure.md` §4（SD-01），随 `7a00305` 交付，合入后内容未变。
+- `archived`：计划移至 `docs/plans/archived/005-cli-explicit-av-run.md`，`status: archived`；报告 `docs/reports/PLAN-005-explicit-av-run.md`。主检出里未跟踪的 `docs/design/`、`docs/roadmaps/` 属于别处在途工作，本计划未改动。
+- `cleaned`：见报告。
 
 **T-05 合入前刷新（2026-12-05，`prepared`）**：master 已前进，三仓在各自工作树 rebase 到当前 master 后无冲突、无文件重叠——auto-lang `36ffc3579e→f01821e0` +1（修复提交现为 `bdfbb22863`）、auto-ui `056751f1→26ae2453` +1（`1583ebf506`）、auto-man master 未动（`82f2fd4`）。rebase 使此前证据失效，在新基线上重建后重跑（日志 `land-*.log`）：`auto-ui-tool.exe`（`ace-vue`）sha256 `b4f2a46dc83465344bbd51e139c2b1379972cc9efa28c8d7e1e5a05f8946cebc`、`auto.exe` sha256 `a1a78bfcd448e666c236cbab20706cbf48baae948ef6b1898528184f04a0417b`。plan005 11/11（6.78s）；`plan982_iced_ui_cli` 4/4（10.96s）；auto-man-runtime 133/133（4 跳过）；AutoUI `run_vm::` 13/13；tool_process + legacy_build_semantics + resources_manifest 27/27（11 跳过）；plan816_cli_driver 7 + cmd_ui 2 + autodesk 1 通过。a2x-rust 模块测试在 rebase 前的修复提交上 15 过（rebase 未触及 `module.rs` 及其调用方）。未跑统一联合回归。
 
