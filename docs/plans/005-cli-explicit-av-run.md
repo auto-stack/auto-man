@@ -6,7 +6,7 @@ author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-05
 plan_revision: 2
-current_step: 3
+current_step: 4
 total_steps: 5
 depends_on: [auto-lang/PLAN-982, auto-ui/PLAN-146]
 supersedes_spec_components: [docs/specs/cli/structure-closure.md]
@@ -18,7 +18,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-2026-12-05 r2。`auto run -r av` 已接通：请求的有效后端名 `av` 即工具侧接收标识，AutoMan 以 AV 会话启动工具子进程（仅子进程环境 `AUTO_UI_ENGINE=ace` + 合并拓扑），AutoUI `run_ui` 分流到受检单源/包车道与本地 Iced。V-01 至 V-04 在同版候选上执行完毕；同版 `-r iced` 定向回归被当前依赖头上的既有 A2R 代码生成缺陷阻塞（见 §10）。T-04/T-05 待复核与合入。
+2026-12-05 r2。`auto run -r av` 已接通：请求的有效后端名 `av` 即工具侧接收标识，AutoMan 以 AV 会话启动工具子进程（仅子进程环境 `AUTO_UI_ENGINE=ace` + 合并拓扑），AutoUI `run_ui` 分流到受检单源/包车道与本地 Iced。V-01 至 V-04 在同版候选上执行完毕；同版 `-r iced` 定向回归曾被依赖头上的既有 A2R 代码生成缺陷阻塞（见 §10），r2 修 auto-lang 后补跑 4/4。T-04 已关闭，T-05 待合入。
 
 2026-12-04 r1。增加 `auto run -r av`，供 UI Demo 直接启动受检 AV。用户授权本轮只立项，产品实施与验证待开工。
 
@@ -93,8 +93,8 @@ Rust、clap、I-TOOL v1、ACE/AGE AV、Iced。首验 Windows x64 的同版 `auto
   - `owner_stage: work` · AC-01/02/03，依赖 T-01。接通实际分派、环境覆盖、包拓扑和诊断。
 - [x] T-03 验证双引擎与两个 Demo
   - `owner_stage: work` · V-01 至 V-04，依赖 T-02。补带后端夹具与必要定向回归，在同版候选上跑公开命令并留证。
-- [ ] T-04 独立复核冻结候选
-  - `owner_stage: review` · AC-04，依赖 T-03。
+- [x] T-04 独立复核冻结候选
+  - `owner_stage: review` · AC-04，依赖 T-03。结论：`blocked`（iced 回执）→ r2 用户授权修 auto-lang 后补跑通过，关闭。
 - [ ] T-05 合入、规范沉淀与归档
   - `owner_stage: merge` · AC-05，依赖 T-04。
 
@@ -153,9 +153,21 @@ plan816 首轮 3 例因缺预备产物 `te-child.exe` 失败（同级 auto-lang 
 
 - AC-01 过：`-r av` 可发现；V-01 真窗与逐次轨迹证实 AV 单源执行。
 - AC-02 过：V-02 两份输入都从实际后端读回（42 / 73），包车道、进程内合并、关窗回收。
-- AC-03 部分（经独立复核确认）：V-03/V-04 的双引擎隔离、子进程环境作用域与具名拒绝已证；**同版 `-r iced` 定向回归被基线 A2R 缺陷阻塞**（见 §10），无通过性回执。
-- AC-04：复核已执行，因 AC-03 的 iced 子项未闭合而 `blocked`。
-- AC-05（merge）未开始；在 AC-03 关闭前不合入。
+r2（2026-12-05，用户选择“修 auto-lang”）：auto-lang 同级工作树分支 `codex/plan-005-dev` 提交 `d4775f0685` 修复 `fn_d___age_ev_init`（见 §10 更正）；`auto-ui-tool.exe`（`--features ace-vue`）带该修复重建，sha256 `929318835b077c83c5d828ec03f2b92bda023dfe5e28e7eee895ac3d7b0d24c8`。重建后的回执（`reg-iced-fix.log`、`r2-plan005.log`、`lang-modtests.log`）：
+
+| 测试模块 | 结果 | 测试秒 |
+|---|---|---|
+| `cargo test -p auto --features ace-candidate --test plan982_iced_ui_cli`（同版 `-r iced` 定向回归） | 4 执行 / 4 过 | 15.39 |
+| `cargo test -p auto --test plan005_av_ui_cli`（新工具重跑） | 11 执行 / 11 过 | 9.96 |
+| `cargo test -p ace-a2x-rust --test plan1103_age_module --test plan1074_event_module --test plan1193_a2r_topdown_png_and_touch --test plan1187_a2r_gfx_host --test plan1217_recursive_records --test plan1192_hidden_record_free` | 15 过 / 0 败 / 8 忽略 | ≤1.27/套件 |
+
+`auto.exe` 未重建（`addefc28…`），其源码与依赖头未变；两套 CLI 测试用同一 `auto.exe` 与同一新工具。
+
+**验收状态**
+
+- AC-03 过：V-03/V-04 的双引擎隔离、子进程环境作用域与具名拒绝已证（独立复核确认）；同版 `-r iced` 定向回归在 auto-lang 修复后 4/4。
+- AC-04 过：独立复核已执行；阻断项（iced 回执）经 r2 补跑闭合，4 项次要发现已在 r1 修复。
+- AC-05（merge）：待 T-05。
 
 ## 10. 待澄清事项
 
@@ -163,7 +175,8 @@ T-01 核对当前工具协议如何协商 AV 接收能力，并固定可复现�
 
 ### 开工后记录的事实（2026-12-05）
 
-- **依赖头与 `-r iced` 基线缺陷（阻塞 AC-03 的 iced 子项）**：`cargo test -p auto --features ace-candidate --test plan982_iced_ui_cli` 4 例全部在 `auto build --render iced` 的 rustc 阶段失败：`error[E0425]: cannot find function fn_d___age_ev_init`（定义处名为 `fn___age_ev_init`）。同级 auto-lang 先后落在 `c06d4351d3` 与 master 合并提交 `36ffc3579e`，两个头上都复现；**不含任何 PLAN-005 改动的基线对照对子**（OS-064 组预建 `auto.exe` 574c3bf + `auto-ui-tool.exe` 056751f1）在同一工程上执行 `auto build --render iced` 报同一错误。该缺陷属 auto-lang A2R 代码生成，不属本计划：同一合成 init 函数有两套命名规则：定义处 `experimental/ace/crates/a2x-rust/src/module.rs:404-409` 把 `init_def_id` 的 `d_` 前缀剥掉后发出 `fn___age_ev_init`，而函数体内的调用经 `lower.rs:824-826` 的 `rust_name_of` 直接用源名 `d___age_ev_init` 拼出 `fn_d___age_ev_init`（seed 同理）。只读定位，未改动 auto-lang。2026-12-05 复核后 auto-lang master 又前进 4 个提交（至 `4046404019`），随后又前进至 `04cbce1801`，仍未修；因此“同版 `-r iced` 定向回归保持 A2R”本轮**只有反例等价证据**（带/不带本计划改动失败一致，`iced` 分派臂代码未改），没有通过性回执，需待该缺陷修复后补跑。Cargo.lock 随依赖头漂移（新增 `ace-source-cte`、`rustls`、`ureq` 等），不属本计划，不入提交。
+- **依赖头与 `-r iced` 基线缺陷（阻塞 AC-03 的 iced 子项）**：`cargo test -p auto --features ace-candidate --test plan982_iced_ui_cli` 4 例全部在 `auto build --render iced` 的 rustc 阶段失败：`error[E0425]: cannot find function fn_d___age_ev_init`（定义处名为 `fn___age_ev_init`）。同级 auto-lang 先后落在 `c06d4351d3` 与 master 合并提交 `36ffc3579e`，两个头上都复现；**不含任何 PLAN-005 改动的基线对照对子**（OS-064 组预建 `auto.exe` 574c3bf + `auto-ui-tool.exe` 056751f1）在同一工程上执行 `auto build --render iced` 报同一错误。该缺陷属 auto-lang A2R 代码生成，不属本计划：同一合成 init 函数有两套命名规则：定义处 `experimental/ace/crates/a2x-rust/src/module.rs:404-409` 把 `init_def_id` 的 `d_` 前缀剥掉后发出 `fn___age_ev_init`，而函数体内的调用经 `lower.rs:824-826` 的 `rust_name_of` 直接用源名 `d___age_ev_init` 拼出 `fn_d___age_ev_init`（seed 同理）。2026-12-05 复核后 auto-lang master 又前进 4 个提交（至 `4046404019`），随后又前进至 `04cbce1801`，仍未修；因此“同版 `-r iced` 定向回归保持 A2R”当轮**只有反例等价证据**（带/不带本计划改动失败一致，`iced` 分派臂代码未改），没有通过性回执。
+  - **r2 更正与闭合**：上面的定位有误——调用并非来自函数体/`rust_name_of`，而是 `module.rs` 的 init 链：入口 init 以剥掉 `d_` 的名字定义（`fn___age_ev_init`），globals plan 的 init 链却按原始 def id 列出它（`rust_fn_name("d___age_ev_init")` = `fn_d___age_ev_init`），“跳过入口自身”的比较因拼写不同而失效，于是发出了对未定义函数的调用。出错的 `app.a2rmod.rs` 由 `auto-ui-tool.exe`（auto-ui-runtime `ace_a2r_guest`）生成，不是 `auto.exe`——修复必须重建工具才生效。用户选择“修 auto-lang”；auto-lang 分支 `codex/plan-005-dev` 提交 `d4775f0685`（`module.rs`：入口的两种拼写都跳过），补跑 4/4，见 §9。该修复尚未合入 auto-lang master，随 T-05 一并处理。Cargo.lock 随依赖头漂移（新增 `ace-source-cte`、`rustls`、`ureq` 等），不属本计划，不入提交。
 - **相对 `-d` 路径翻倍（既有缺陷，范围外）**：`auto run -d <相对目录>` 的请求输入源被拼成 `<dir>\<dir>\src\front\app.at`，旧 `auto.exe` 的 `-r vm` 同样复现（`input-source-missing`）。本计划验收用绝对 `-d`；该缺陷需另行立项，不在本计划修。
 - **旧 VM 窗口的收口通道**：旧动态 UI 不支持 `AUTO_UI_SCRIPT`/evidence，`-r vm` 控制用 stdin `q` 收口；须等会话子进程就绪（`AutoUI MCP: listening`）再投递，否则工具具名拒绝 `operation has no interactive child process`。
 - **同进程切换的可达性**：`ToolUiOps` 按引擎身份区分工具连接（身份不同即收尾旧连接另开会话），但公共 CLI 一次运行即一进程，vm→av→vm 的同进程切换没有端到端入口；该项只有实现、未做运行验证，V-03 的隔离证据来自跨进程的 vm / av / vm 交替与继承引擎覆盖。
