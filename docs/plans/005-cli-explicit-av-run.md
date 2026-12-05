@@ -169,6 +169,8 @@ r2（2026-12-05，用户选择“修 auto-lang”）：auto-lang 同级工作树
 - AC-04 过：独立复核已执行；阻断项（iced 回执）经 r2 补跑闭合，4 项次要发现已在 r1 修复。
 - AC-05（merge）：待 T-05。
 
+**T-05 合入前刷新（2026-12-05，`prepared`）**：master 已前进，三仓在各自工作树 rebase 到当前 master 后无冲突、无文件重叠——auto-lang `36ffc3579e→f01821e0` +1（修复提交现为 `bdfbb22863`）、auto-ui `056751f1→26ae2453` +1（`1583ebf506`）、auto-man master 未动（`82f2fd4`）。rebase 使此前证据失效，在新基线上重建后重跑（日志 `land-*.log`）：`auto-ui-tool.exe`（`ace-vue`）sha256 `b4f2a46dc83465344bbd51e139c2b1379972cc9efa28c8d7e1e5a05f8946cebc`、`auto.exe` sha256 `a1a78bfcd448e666c236cbab20706cbf48baae948ef6b1898528184f04a0417b`。plan005 11/11（6.78s）；`plan982_iced_ui_cli` 4/4（10.96s）；auto-man-runtime 133/133（4 跳过）；AutoUI `run_vm::` 13/13；tool_process + legacy_build_semantics + resources_manifest 27/27（11 跳过）；plan816_cli_driver 7 + cmd_ui 2 + autodesk 1 通过。a2x-rust 模块测试在 rebase 前的修复提交上 15 过（rebase 未触及 `module.rs` 及其调用方）。未跑统一联合回归。
+
 ## 10. 待澄清事项
 
 T-01 核对当前工具协议如何协商 AV 接收能力，并固定可复现的候选工具发现方式。这两项是开工后的接线核验。986、987 的默认切换与退役沿各自计划执行。
