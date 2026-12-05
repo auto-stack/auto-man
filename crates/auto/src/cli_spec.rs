@@ -846,6 +846,13 @@ pub(crate) enum Commands {
         action: cmd_stdlib::StdlibAction,
     },
 
+    // ========== Application install (PLAN-006) ==========
+    #[command(about = "Install, update and uninstall applications (see also: `auto env install` for am.at files)")]
+    Install {
+        #[command(subcommand)]
+        action: crate::cmd_install::InstallAction,
+    },
+
     // ========== Auto Plugin Engine (PLAN-1214) ==========
     #[command(about = "Auto Plugin Engine (APE) developer toolchain & auto-man host")]
     Ape {

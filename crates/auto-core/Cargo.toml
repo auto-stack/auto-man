@@ -18,12 +18,17 @@ path = "../auto/tests/plan816_cli_driver.rs"
 name = "plan890_web_consumers"
 path = "../auto/tests/plan890_web_consumers.rs"
 
+[[test]]
+name = "plan006_install_cli"
+path = "../auto/tests/plan006_install_cli.rs"
+
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 clap = { workspace = true }
 auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 auto-man-runtime = { path = "../auto-man-runtime" }
+auto-man-install = { path = "../auto-man-install" }
 auto-tool-client = { path = "../auto-tool-client" }
 auto-tool-execution = { path = "../../../auto-lang/crates/auto-tool-execution" }
 auto-tool-protocol = { path = "../../../auto-lang/crates/auto-tool-protocol" }

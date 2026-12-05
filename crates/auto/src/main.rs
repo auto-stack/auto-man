@@ -55,6 +55,7 @@ mod cli_spec;
 mod ace_candidate;
 mod cmd_build;
 mod cmd_env;
+mod cmd_install;
 mod cmd_req;
 mod cmd_run;
 mod cmd_test;
@@ -923,6 +924,14 @@ fn real_main(cli: Cli) -> Result<()> {
         // ========== Stdlib Assembly (PLAN-738) ==========
         Some(Commands::Stdlib { action }) => {
             cmd_stdlib::run(action, cli.format)?;
+        }
+
+        // ========== Application install (PLAN-006) ==========
+        Some(Commands::Install { action }) => {
+            let code = cmd_install::run(action, cli.format);
+            if code != cmd_install::EXIT_OK {
+                std::process::exit(code);
+            }
         }
 
         // ========== Auto Plugin Engine (PLAN-1214) ==========

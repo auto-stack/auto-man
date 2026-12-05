@@ -24,6 +24,7 @@ shell-pack = { path = "../../../auto-ui/crates/shell-pack", optional = true }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 # 管理/编排单源（非 UI 服务；UI 臂经 ui_ops seam=ToolUiOps→工具进程）。
 auto-man-runtime = { path = "../auto-man-runtime" }
+auto-man-install = { path = "../auto-man-install" }
 # I-TOOL v1 客户端（M816-A 发布面 + M816-B 五操作）：spawn 真实工具进程。
 auto-tool-client = { path = "../auto-tool-client" }
 # owned 执行设施（PLAN-816 T-06：serve 分离 spawn/watch 终止原语/service

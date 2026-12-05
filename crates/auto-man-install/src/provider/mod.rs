@@ -1,0 +1,99 @@
+//! Host-manager adapters.
+
+pub mod nix;
+pub mod winget;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::contract::*;
+
+/// What a provider saw for one mapping at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    /// Changes whenever the managed state of this package may have changed.
+    pub state_token: String,
+    /// The installed entry in the writable scope, when present.
+    pub installed: Option<InstalledEntry>,
+}
+
+/// What a plan will do, as far as the provider can tell before running.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolution {
+    pub target_version: Option<String>,
+    pub estimated_download_bytes: Option<u64>,
+    pub requires_elevation: bool,
+    /// Provider-private facts the provider wants back in `execute`.
+    pub detail: Value,
+}
+
+pub trait InstallProvider: Send + Sync {
+    /// Catalog `provider` identity this adapter serves.
+    fn id(&self) -> &'static str;
+
+    /// `Err(ProviderUnavailable)` when the adapter cannot run on this target.
+    fn availability(&self) -> Result<()>;
+
+    /// Everything the host manager can read back, with ownership. A failed
+    /// read is an error and must never surface as an empty list.
+    fn inventory(&self) -> Result<Vec<InstalledEntry>>;
+
+    /// Read the current state of one mapping.
+    fn observe(&self, mapping: &Mapping) -> Result<Observation>;
+
+    /// Resolve the concrete target of `op` against an observation.
+    fn resolve(&self, op: Op, mapping: &Mapping, observed: &Observation) -> Result<Resolution>;
+
+    /// Perform the operation. Only called with the profile lock held.
+    fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome>;
+
+    /// Whether `observed` already satisfies the task's desired end state.
+    /// Used for read-back after `execute` and when reconciling after a crash.
+    fn desired_met(&self, task: &Task, observed: &Observation) -> bool;
+}
+
+/// Default provider set for the compiled target.
+pub fn default_providers() -> Vec<Box<dyn InstallProvider>> {
+    #[cfg(target_os = "linux")]
+    {
+        vec![Box::new(nix::NixProvider::default())]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![Box::new(winget::WingetProvider::default())]
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Vec::new()
+    }
+}
+
+/// Look a provider up by its catalog identity.
+pub fn find<'a>(providers: &'a [Box<dyn InstallProvider>], id: &str) -> Option<&'a dyn InstallProvider> {
+    providers.iter().map(|p| p.as_ref()).find(|p| p.id() == id)
+}
+
+/// Build the entry a provider read back for its own writable scope.
+pub fn managed_entry(
+    provider: &str,
+    package_id: &str,
+    source: Option<&str>,
+    scope: Scope,
+    version: Option<String>,
+    display_name: Option<String>,
+    actions: Vec<Op>,
+) -> InstalledEntry {
+    InstalledEntry {
+        package: ProviderRef {
+            provider: provider.to_string(),
+            package_id: package_id.to_string(),
+            source: source.map(str::to_string),
+            scope,
+        },
+        catalog_id: None,
+        version,
+        display_name,
+        ownership: Ownership::Managed,
+        actions,
+    }
+}

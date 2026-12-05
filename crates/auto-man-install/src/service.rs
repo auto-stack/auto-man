@@ -1,0 +1,654 @@
+//! `auto install` core: catalog view, inventory, plan, submit, task and the
+//! worker that drives queued tasks. UI-free; the CLI and the graphical host
+//! both call this.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::catalog::{self, Target};
+use crate::contract::*;
+use crate::provider::{self, InstallProvider};
+use crate::store::{ProfileLock, StoreFile, TaskRecord, TaskStore};
+use crate::util::{digest, new_id, now_ms};
+
+/// User-state directory holding tasks, plans and the profile lock.
+pub fn default_state_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("AUTO_INSTALL_STATE_DIR") {
+        return PathBuf::from(dir);
+    }
+    if let Ok(x) = std::env::var("XDG_STATE_HOME") {
+        if !x.trim().is_empty() {
+            return PathBuf::from(x).join("auto-man").join("install");
+        }
+    }
+    match std::env::home_dir() {
+        Some(home) => match std::env::consts::OS {
+            "windows" => home.join("AppData").join("Local").join("auto-man").join("install"),
+            "macos" => home.join("Library").join("Application Support").join("auto-man").join("install"),
+            _ => home.join(".local").join("state").join("auto-man").join("install"),
+        },
+        None => PathBuf::from(".auto-man-install"),
+    }
+}
+
+/// Where the trusted catalog is read from: `AUTO_INSTALL_CATALOG`, then the
+/// platform default.
+pub fn default_catalog_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("AUTO_INSTALL_CATALOG") {
+        return PathBuf::from(p);
+    }
+    match std::env::consts::OS {
+        "windows" => default_state_dir().join("catalog.json"),
+        _ => PathBuf::from("/etc/autonix/software-catalog.json"),
+    }
+}
+
+pub struct InstallService {
+    pub target: Target,
+    pub catalog_path: PathBuf,
+    pub providers: Vec<Box<dyn InstallProvider>>,
+    pub store: TaskStore,
+    pub plan_ttl_ms: u64,
+    pub lock_timeout: Duration,
+}
+
+impl InstallService {
+    /// Production constructor for this target.
+    pub fn open(state_dir: impl Into<PathBuf>, catalog_path: impl Into<PathBuf>) -> Result<Self> {
+        Ok(Self::with_providers(state_dir, catalog_path, provider::default_providers()))
+    }
+
+    /// Constructor with explicit providers (tests, embedded hosts).
+    pub fn with_providers(
+        state_dir: impl Into<PathBuf>,
+        catalog_path: impl Into<PathBuf>,
+        providers: Vec<Box<dyn InstallProvider>>,
+    ) -> Self {
+        Self::new(TaskStore::open(state_dir).expect("state dir is creatable"), catalog_path.into(), providers)
+    }
+
+    pub fn new(store: TaskStore, catalog_path: PathBuf, providers: Vec<Box<dyn InstallProvider>>) -> Self {
+        Self {
+            target: Target::current(),
+            catalog_path,
+            providers,
+            store,
+            plan_ttl_ms: PLAN_TTL_MS,
+            lock_timeout: crate::store::LOCK_TIMEOUT,
+        }
+    }
+
+    pub fn catalog(&self) -> Result<Catalog> {
+        catalog::load_catalog(&self.catalog_path)
+    }
+
+    /// The provider that reads back actual state on this target.
+    fn active_provider(&self) -> Result<&dyn InstallProvider> {
+        self.providers.first().map(|p| p.as_ref()).ok_or_else(|| {
+            InstallError::new(
+                Code::ProviderUnavailable,
+                format!("no install provider serves {}", self.target.platform.os),
+            )
+        })
+    }
+
+    /// The adapter a mapping names, checked to be runnable. There is never a
+    /// fallback to a different manager.
+    fn provider_for(&self, mapping: &Mapping) -> Result<&dyn InstallProvider> {
+        let found = provider::find(&self.providers, &mapping.provider).ok_or_else(|| {
+            InstallError::new(
+                Code::ProviderMismatch,
+                format!("no adapter is registered for provider `{}`", mapping.provider),
+            )
+        })?;
+        found.availability()?;
+        Ok(found)
+    }
+
+    /// Actual installed software. Reading never installs, downloads or builds.
+    pub fn inventory(&self) -> Result<Inventory> {
+        let p = self.active_provider()?;
+        let provider_id = p.id();
+        let mut entries = p.inventory()?;
+        let managed = self.managed_set()?;
+        for e in &mut entries {
+            // A host manager that cannot tell who installed an entry still
+            // yields to this core's own successful records.
+            if e.ownership == Ownership::External
+                && e.package.scope == Scope::User
+                && managed.contains(&(e.package.provider.clone(), e.package.package_id.clone()))
+            {
+                e.ownership = Ownership::Managed;
+            }
+            if e.ownership != Ownership::Managed {
+                e.actions.clear();
+            }
+        }
+        let fingerprint: Vec<String> = entries.iter().map(|e| digest(&[&format!("{e:?}")])).collect();
+        Ok(Inventory {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            platform: self.target.platform.clone(),
+            state_token: digest(&[provider_id, &fingerprint.join(",")]),
+            entries,
+            notes: Vec::new(),
+        })
+    }
+
+    /// (provider, package_id) pairs this user installed through this core and
+    /// has not removed since.
+    fn managed_set(&self) -> Result<BTreeSet<(String, String)>> {
+        let file = self.store.load()?;
+        let mut set = BTreeSet::new();
+        let mut sorted: Vec<&TaskRecord> = file.tasks.iter().collect();
+        sorted.sort_by_key(|r| (r.task.updated_at_ms, r.task.task_id.clone()));
+        for record in sorted {
+            let t = &record.task;
+            if t.state != TaskState::Succeeded {
+                continue;
+            }
+            let key = (t.target.provider.clone(), t.target.package_id.clone());
+            match t.op {
+                Op::Install | Op::Update => {
+                    set.insert(key);
+                }
+                Op::Uninstall => {
+                    set.remove(&key);
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    /// Catalog joined with actual state: what can be searched, what is
+    /// installed, and which actions are really available.
+    pub fn catalog_view(&self, query: &str) -> Result<CatalogView> {
+        let catalog = self.catalog()?;
+        let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+        let need_inventory = catalog.items.iter().any(|i| self.target.select(i).is_some());
+        let inventory = if need_inventory { Some(self.inventory()?) } else { None };
+        let mut entries = Vec::new();
+        for item in &catalog.items {
+            let hay = format!(
+                "{}\n{}\n{}\n{}",
+                item.id,
+                item.title,
+                item.summary,
+                item.keywords.join("\n")
+            )
+            .to_lowercase();
+            if !tokens.iter().all(|t| hay.contains(t.as_str())) {
+                continue;
+            }
+            entries.push(self.catalog_entry(item, inventory.as_ref())?);
+        }
+        Ok(CatalogView {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            platform: self.target.platform.clone(),
+            catalog_revision: catalog.revision,
+            provider: inventory.as_ref().map(|_| self.active_provider().map(|p| p.id().to_string())).transpose()?,
+            query: query.to_string(),
+            entries,
+        })
+    }
+
+    fn catalog_entry(&self, item: &CatalogItem, inventory: Option<&Inventory>) -> Result<CatalogEntry> {
+        let mut entry = CatalogEntry {
+            id: item.id.clone(),
+            title: item.title.clone(),
+            summary: item.summary.clone(),
+            keywords: item.keywords.clone(),
+            item_kind: item.item_kind,
+            availability: Availability::Unsupported,
+            mapping: None,
+            installed: None,
+            actions: Vec::new(),
+            reason: None,
+        };
+        let Some(mapping) = self.target.select(item) else {
+            entry.reason = Some(Code::PlatformUnsupported);
+            return Ok(entry);
+        };
+        entry.mapping = Some(mapping.clone());
+        entry.installed = inventory.and_then(|inv| {
+            inv.entries.iter().find(|e| {
+                e.package.provider == mapping.provider
+                    && e.package.package_id == mapping.package_id
+                    && e.package.scope == mapping.scope
+            }).cloned()
+        });
+        match self.provider_for(mapping) {
+            Err(e) => {
+                entry.reason = Some(e.code);
+                return Ok(entry);
+            }
+            Ok(_) => {}
+        }
+        if mapping.scope == Scope::System {
+            // Image software is read back; it is never writable here.
+            entry.reason = Some(Code::NotManaged);
+            return Ok(entry);
+        }
+        entry.availability = Availability::Supported;
+        match &entry.installed {
+            Some(inst) if inst.ownership == Ownership::Managed => {
+                entry.actions = mapping.support.actions().into_iter().filter(|op| *op != Op::Install).collect();
+                if entry.actions.is_empty() {
+                    entry.reason = Some(Code::UnsupportedAction);
+                }
+            }
+            Some(_) => entry.reason = Some(Code::NotManaged),
+            None if mapping.support.install => entry.actions = vec![Op::Install],
+            None => entry.reason = Some(Code::UnsupportedAction),
+        }
+        Ok(entry)
+    }
+
+    /// Produce a preview. Writes only inside the state directory; never
+    /// downloads or builds.
+    pub fn plan(&self, req: &PlanRequest) -> Result<Plan> {
+        let catalog = self.catalog()?;
+        let item = catalog.items.iter().find(|i| i.id == req.id).ok_or_else(|| {
+            InstallError::new(Code::UnknownId, format!("`{}` is not in the catalog", req.id))
+        })?;
+        let mapping = self.target.select(item).ok_or_else(|| {
+            InstallError::new(
+                Code::PlatformUnsupported,
+                format!("`{}` has no mapping for {}", req.id, self.target.platform.os),
+            )
+        })?;
+        if let Some(scope) = req.scope {
+            if scope != mapping.scope {
+                return Err(InstallError::new(
+                    Code::UnsupportedScope,
+                    format!(
+                        "`{}` is declared for {} scope, not {}",
+                        req.id,
+                        mapping.scope.as_str(),
+                        scope.as_str()
+                    ),
+                ));
+            }
+        }
+        if mapping.scope == Scope::System {
+            return Err(InstallError::new(
+                Code::NotManaged,
+                format!("`{}` is system-managed; this core writes the user scope only", req.id),
+            ));
+        }
+        if !mapping.support.allows(req.op) {
+            return Err(InstallError::new(
+                Code::UnsupportedAction,
+                format!("`{}` does not support {}", req.id, req.op.as_str()),
+            ));
+        }
+        let provider = self.provider_for(mapping)?;
+        let observed = provider.observe(mapping)?;
+        match (req.op, &observed.installed) {
+            (Op::Install, Some(inst)) => {
+                return Err(InstallError::new(
+                    Code::UnsupportedAction,
+                    format!(
+                        "`{}` is already installed{}",
+                        req.id,
+                        inst.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default()
+                    ),
+                ))
+            }
+            (Op::Update | Op::Uninstall, Some(inst)) if inst.ownership != Ownership::Managed => {
+                return Err(InstallError::new(
+                    Code::NotManaged,
+                    format!("`{}` was not installed by this profile; it is read-only here", req.id),
+                ))
+            }
+            (Op::Update | Op::Uninstall, None) => {
+                return Err(InstallError::new(
+                    Code::UnsupportedAction,
+                    format!("`{}` is not installed in the managed scope", req.id),
+                ))
+            }
+            _ => {}
+        }
+        let resolution = provider.resolve(req.op, mapping, &observed)?;
+        let now = now_ms();
+        let state_token = self.state_token(provider.id(), &mapping.package_id, mapping.scope, &observed.state_token, Some(&catalog));
+        let plan = Plan {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            plan_id: new_id("plan"),
+            op: req.op,
+            id: item.id.clone(),
+            title: item.title.clone(),
+            target: ProviderRef {
+                provider: mapping.provider.clone(),
+                package_id: mapping.package_id.clone(),
+                source: mapping.source.clone(),
+                scope: mapping.scope,
+            },
+            target_version: resolution.target_version.clone(),
+            current_version: observed.installed.as_ref().and_then(|i| i.version.clone()),
+            state_token,
+            catalog_revision: catalog.revision.clone(),
+            estimated_download_bytes: resolution.estimated_download_bytes,
+            requires_elevation: resolution.requires_elevation,
+            created_at_ms: now,
+            expires_at_ms: now + self.plan_ttl_ms,
+            mapping: mapping.clone(),
+            resolution,
+        };
+        self.store.put_plan(&plan)?;
+        Ok(plan)
+    }
+
+    fn state_token(&self, provider: &str, package_id: &str, scope: Scope, observed: &str, catalog: Option<&Catalog>) -> String {
+        let digest_part = catalog.map(catalog::catalog_digest);
+        let parts: Vec<String> = vec![
+            provider.to_string(),
+            package_id.to_string(),
+            scope.as_str().to_string(),
+            observed.to_string(),
+            digest_part.unwrap_or_default(),
+        ];
+        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        digest(&refs)
+    }
+
+    /// Enqueue a task for a preview. The same idempotency key yields one
+    /// logical task; a stale preview is rejected before the host manager runs.
+    pub fn submit(&self, plan_id: &str, idempotency_key: Option<&str>, drive: bool) -> Result<SubmitReceipt> {
+        let created = {
+            let _lock = ProfileLock::acquire(&self.store.lock_path(), self.lock_timeout)?;
+            self.store.prune_plans(self.plan_ttl_ms);
+            let mut file = self.store.load()?;
+            let key = idempotency_key.filter(|k| !k.is_empty());
+            if let Some(existing_id) = key.and_then(|k| file.idempotency.get(k).cloned()) {
+                let task = file.tasks.iter().map(|r| &r.task).find(|t| t.task_id == existing_id).ok_or_else(|| {
+                    InstallError::new(
+                        Code::CorruptState,
+                        format!("idempotency key `{existing_id}` points at a missing task"),
+                    )
+                })?;
+                if task.plan_id != plan_id {
+                    return Err(InstallError::new(
+                        Code::IdempotencyConflict,
+                        format!("idempotency key was already used by plan {}", task.plan_id),
+                    ));
+                }
+                return Ok(SubmitReceipt {
+                    schema_version: SCHEMA_VERSION,
+                    interface: Interface,
+                    task_id: task.task_id.clone(),
+                    status: SubmitStatus::Existing,
+                    state: Some(task.state),
+                });
+            }
+            let plan = self
+                .store
+                .take_plan(plan_id)?
+                .ok_or_else(|| InstallError::new(Code::PlanUnknown, format!("no preview `{plan_id}`; run plan again")))?;
+            if now_ms() > plan.expires_at_ms {
+                return Err(InstallError::new(
+                    Code::PlanExpired,
+                    format!("preview `{plan_id}` expired; run plan again"),
+                ));
+            }
+            let provider = self.provider_for(&plan.mapping)?;
+            let observed = provider.observe(&plan.mapping)?;
+            // Bind the re-check to the catalog the plan was made from.
+            let catalog = self.catalog()?;
+            if catalog.revision != plan.catalog_revision {
+                return Err(InstallError::new(
+                    Code::StateChanged,
+                    format!("the catalog changed since preview `{plan_id}`; run plan again"),
+                ));
+            }
+            let token = self.state_token(
+                provider.id(),
+                &plan.mapping.package_id,
+                plan.mapping.scope,
+                &observed.state_token,
+                Some(&catalog),
+            );
+            if token != plan.state_token {
+                return Err(InstallError::new(
+                    Code::StateChanged,
+                    format!("the state of `{}` changed since preview `{plan_id}`; run plan again", plan.id),
+                ));
+            }
+            let now = now_ms();
+            let task_id = new_id("job");
+            let task = Task {
+                schema_version: SCHEMA_VERSION,
+                interface: Interface,
+                task_id: task_id.clone(),
+                idempotency_key: key.map(str::to_string),
+                plan_id: plan.plan_id.clone(),
+                op: plan.op,
+                id: plan.id.clone(),
+                title: plan.title.clone(),
+                target: plan.target.clone(),
+                state: TaskState::Queued,
+                created_at_ms: now,
+                updated_at_ms: now,
+                attempts: 0,
+                state_token: Some(plan.state_token.clone()),
+                before: None,
+                after: None,
+                outcome: None,
+                failure: None,
+                recovered: false,
+                events: vec![TaskEvent { at_ms: now, state: TaskState::Queued, note: None }],
+            };
+            if let Some(k) = key {
+                file.idempotency.insert(k.to_string(), task_id.clone());
+            }
+            file.tasks.push(TaskRecord { task, mapping: plan.mapping.clone(), resolution: plan.resolution.clone() });
+            self.store.save(&file)?;
+            SubmitReceipt {
+                schema_version: SCHEMA_VERSION,
+                interface: Interface,
+                task_id,
+                status: SubmitStatus::Created,
+                state: Some(TaskState::Queued),
+            }
+        };
+        if drive {
+            let tasks = self.drive()?;
+            let state = tasks.tasks.iter().find(|t| t.task_id == created.task_id).map(|t| t.state);
+            return Ok(SubmitReceipt { state, ..created });
+        }
+        Ok(created)
+    }
+
+    pub fn task(&self, task_id: &str) -> Result<Task> {
+        self.store.load()?.tasks.into_iter().map(|r| r.task).find(|t| t.task_id == task_id).ok_or_else(|| {
+            InstallError::new(Code::TaskUnknown, format!("no task `{task_id}`"))
+        })
+    }
+
+    pub fn tasks(&self) -> Result<TaskList> {
+        let file = self.store.load()?;
+        Ok(TaskList {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            tasks: file.tasks.into_iter().map(|r| r.task).collect(),
+            driving: self.is_driving(),
+        })
+    }
+
+    /// Whether a worker currently holds the profile lock.
+    pub fn is_driving(&self) -> bool {
+        match ProfileLock::acquire(&self.store.lock_path(), Duration::ZERO) {
+            Ok(_held) => false,
+            Err(e) => e.code == Code::ProfileBusy,
+        }
+    }
+
+    /// Run queued tasks to completion, one at a time, under the profile lock.
+    /// A caller may hold the lock for a long time: other processes wait up to
+    /// `lock_timeout` and then get `ProfileBusy`.
+    pub fn drive(&self) -> Result<TaskList> {
+        let _lock = ProfileLock::acquire(&self.store.lock_path(), self.lock_timeout)?;
+        let mut file = self.store.load()?;
+        self.recover(&mut file)?;
+        self.store.save(&file)?;
+        while let Some(index) = file.tasks.iter().position(|r| r.task.state == TaskState::Queued) {
+            self.run_task(&mut file, index);
+            self.store.save(&file)?;
+        }
+        Ok(TaskList {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            tasks: file.tasks.into_iter().map(|r| r.task).collect(),
+            driving: true,
+        })
+    }
+
+    /// Tasks left in flight by a process that stopped are settled from actual
+    /// state: committed work becomes success, anything else a retryable
+    /// interruption.
+    fn recover(&self, file: &mut StoreFile) -> Result<()> {
+        let indexes: Vec<usize> = file
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.task.state.is_in_flight())
+            .map(|(i, _)| i)
+            .collect();
+        for index in indexes {
+            let record = &file.tasks[index];
+            let mapping = record.mapping.clone();
+            let snapshot = record.task.clone();
+            let provider = match self.provider_for(&mapping) {
+                Ok(p) => p,
+                Err(e) => {
+                    let failure = Failure { code: e.code, message: format!("cannot reconcile: {}", e.message), retryable: true };
+                    self.settle(&mut file.tasks[index].task, TaskState::Interrupted, Some(failure), None);
+                    continue;
+                }
+            };
+            let observed = provider.observe(&mapping)?;
+            let task = &mut file.tasks[index].task;
+            task.recovered = true;
+            task.after = observed.installed.clone();
+            if provider.desired_met(&snapshot, &observed) {
+                task.failure = None;
+                self.event(task, TaskState::Succeeded, Some("recovered from actual state".into()));
+            } else {
+                let failure = Failure {
+                    code: Code::Interrupted,
+                    message: "the previous attempt stopped before its result was known; run plan again".into(),
+                    retryable: true,
+                };
+                task.state = TaskState::Interrupted;
+                self.event(task, TaskState::Interrupted, None);
+                task.failure = Some(failure);
+            }
+        }
+        Ok(())
+    }
+
+    fn event(&self, task: &mut Task, state: TaskState, note: Option<String>) {
+        task.state = state;
+        task.updated_at_ms = now_ms();
+        task.events.push(TaskEvent { at_ms: task.updated_at_ms, state, note });
+    }
+
+    fn settle(&self, task: &mut Task, state: TaskState, failure: Option<Failure>, note: Option<String>) {
+        task.failure = failure;
+        self.event(task, state, note);
+    }
+
+    fn run_task(&self, file: &mut StoreFile, index: usize) {
+        let (mapping, resolution) = (file.tasks[index].mapping.clone(), file.tasks[index].resolution.clone());
+        let task = &mut file.tasks[index].task;
+        let provider = match self.provider_for(&mapping) {
+            Ok(p) => p,
+            Err(e) => {
+                self.settle(task, TaskState::Failed, Some(Failure { code: e.code, message: e.message, retryable: false }), None);
+                return;
+            }
+        };
+        task.attempts += 1;
+        task.failure = None;
+        task.recovered = false;
+        self.event(task, TaskState::Preparing, None);
+        match provider.observe(&mapping) {
+            Ok(obs) => task.before = obs.installed,
+            Err(e) => {
+                self.settle(
+                    task,
+                    TaskState::Failed,
+                    Some(Failure { code: e.code, message: e.message, retryable: true }),
+                    Some("could not read state before the change".into()),
+                );
+                return;
+            }
+        }
+        self.event(task, TaskState::Running, None);
+        let snapshot = file.tasks[index].task.clone();
+        match provider.execute(&snapshot, &resolution) {
+            Ok(outcome) => file.tasks[index].task.outcome = Some(outcome),
+            Err(e) => {
+                let task = &mut file.tasks[index].task;
+                self.settle(
+                    task,
+                    TaskState::Failed,
+                    Some(Failure { code: e.code, message: e.message, retryable: true }),
+                    Some("the host manager could not run".into()),
+                );
+                return;
+            }
+        }
+        self.event(&mut file.tasks[index].task, TaskState::Reconciling, None);
+        // Success is declared from the read-back only.
+        let snapshot = file.tasks[index].task.clone();
+        let observed = match provider.observe(&mapping) {
+            Ok(obs) => obs,
+            Err(e) => {
+                let task = &mut file.tasks[index].task;
+                self.settle(
+                    task,
+                    TaskState::Failed,
+                    Some(Failure {
+                        code: e.code,
+                        message: format!("cannot read back the result: {}", e.message),
+                        retryable: true,
+                    }),
+                    None,
+                );
+                return;
+            }
+        };
+        file.tasks[index].task.after = observed.installed.clone();
+        let exit_ok = snapshot.outcome.as_ref().is_some_and(|o| o.exit_code == Some(0));
+        let task = &mut file.tasks[index].task;
+        if exit_ok && provider.desired_met(&snapshot, &observed) {
+            self.settle(task, TaskState::Succeeded, None, None);
+        } else {
+            let exit = snapshot.outcome.as_ref().and_then(|o| o.exit_code);
+            self.settle(
+                task,
+                TaskState::Failed,
+                Some(Failure {
+                    code: Code::ProviderFailed,
+                    message: match exit {
+                        Some(code) => format!("the host manager exited with {code}; actual state was read back"),
+                        None => "the host manager did not report an exit code; actual state was read back".into(),
+                    },
+                    retryable: true,
+                }),
+                None,
+            );
+        }
+    }
+
+    /// The request a retry must be planned from: the same intent, a fresh
+    /// preview. An old operation is never replayed blindly.
+    pub fn retry_request(&self, task_id: &str) -> Result<PlanRequest> {
+        let task = self.task(task_id)?;
+        Ok(PlanRequest { op: task.op, id: task.id, scope: Some(task.target.scope) })
+    }
+}
