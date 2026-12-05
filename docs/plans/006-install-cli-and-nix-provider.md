@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-006
-status: drafting
+status: executing
 feature_name: AutoMan 应用安装 CLI、共享任务与 Nix 适配
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-05
-plan_revision: 4
+updated_at: 2026-12-06
+plan_revision: 5
 depends_on: [] # auto-os/PLAN-088 是 Nix 写入验收的依赖；公共契约可先行
-current_step: 0
+current_step: 2
 total_steps: 9
 supersedes_spec_components: [auto-os-distro/docs/specs/software-baseline.md]
 new_spec_components: [docs/specs/software/install-provider.md, docs/specs/software/nix-user-install.md]
@@ -129,11 +129,11 @@ T-01将上述新接口映射到真实测试名和命令，准备后才运行，�
 
 - [ ] T-01 核依赖并验证Nix代际机制（owner_stage: work；AC-01/02/05）
   - 只读核088/版本/布局，最多两机制有界探测，冻结schema/路径/样本/资源及恢复oracle；088未交付时不开展正式写入门。
-- [ ] T-02 交付 auto 应用路由与接口（owner_stage: work；与T-01并行；AC-01/03/07）
+- [x] T-02 交付 auto 应用路由与接口（owner_stage: work；与T-01并行；AC-01/03/07）
   - 在 `crates/auto` 接顶层路由，冻结跨平台 catalog/inventory/plan/submit/task、能力、错误与状态凭据；对 Core 在无 Nix 的目标验证路由及兼容，并向 007/008 交接版本化契约。
 - [ ] T-03 实现用户适配和事务对账（owner_stage: work；依赖T-01/02及088；AC-02/03/05/06）
   - 结构化Nix调用、实际代际读取、用户数据保留、提交失败恢复。
-- [ ] T-04 实现任务与跨进程幂等锁（owner_stage: work；依赖 T-02；AC-04/05）
+- [x] T-04 实现任务与跨进程幂等锁（owner_stage: work；依赖 T-02；AC-04/05）
   - 交付公共持久任务与幂等接口供 008 复用，按提供方回读处理过期预览和中断。Nix 事务联验在 T-03 后执行。
 - [ ] T-05 交付带 Nix 适配的 Core auto（owner_stage: work；依赖 T-03/04；AC-07）
   - 以 `auto` 为唯一 CLI 交付物，发布 Core 命令、版本化输出和 distro 可信目录/profile 路径集成，使用隔离测试用户。
@@ -158,6 +158,51 @@ T-01将上述新接口映射到真实测试名和命令，准备后才运行，�
 2026-12-05 stage:new / revision:3 / outcome:pass / next:T-01/T-02。用户确定 CLI 融入 AutoMan `auto install`。修订 SD-03、V-07、AC-07 及 T-02/04/05。共用路由与任务可先交接，088 仍约束 Nix 实装。
 
 2026-12-05 stage:new / revision:4 / outcome:pass / next:T-01/T-02。用户确认将安装设计、规划和实施归 AutoMan；本计划自 auto-os/PLAN-089 迁为 auto-man/PLAN-006。以上为迁移前的历史记录。草案任务和未运行验证继续由本计划跟踪。
+
+2026-12-06 stage:work / revision:5 / 实施树 `D:/autostack/.wt/man-006/auto-man`，分支 `codex/plan-006-install-cli`，基线 master `2078b81`，当前提交 `72b1c82`；同组依赖为 auto-lang `8220657f`、auto-ui `90370d19`、auto-web `5d97406`、auto-down `5b2dd60` 的 detached 检出。用户授权按顺序执行 006/007/008。
+
+已交付：`crates/auto-man-install`（无 UI 依赖）提供 `auto.install/1` 契约、目录解析、预览/提交/任务、持久任务库与 profile 锁；`crates/auto` 新增 `auto install`（`<app>`、catalog/inventory/plan/submit/task/tasks/run），`auto env install` 不变。规范 SD-03 `docs/specs/software/install-provider.md`、SD-01 `docs/specs/software/nix-user-install.md`（proposed）已写。接口交接给 007/008：见 install-provider §2～§7。
+
+T-01 结论：AutoOS PLAN-088 仍为 drafting 0/9，目录 schema 与测试镜像未交付；本机无 `nix`。**Nix 代际机制未做有界验证**，T-01 保持未完成；T-03 的 Nix 适配代码已写（结构化 argv、确切 store 路径卸载、代际凭据），仅经脚本化 `fake-host` 验证，未对标真实 Nix 版本。T-05/T-06 的真安装门与 T-07 的 SD-02 受阻于 088。
+
+跨计划发现：master 自 PLAN-1214（`dc6edc4`）起 `cmd_ape` 未门控且 Core 清单缺 `auto-ape`，Core 构建（`cargo tcore`）本已断裂。本计划按 `ui-extra` 的既有做法把 `auto ape` 收到 `ape` feature（Full 默认开启，Core 具名失败）以恢复 Core 构建；需 PLAN-1214 的 owner 知悉。
+
+本节测试均在提交 `72b1c82` 的源上执行（debug/test profile；`fake-host` 与 auto-lang 的 `te-child` 在测试前显式 `cargo build` 预备，测试内无编译）：
+
+| 范围 / 实际命令 | 结果 | 预备 | 等待占用 | 执行 | 总 wall |
+|---|---|---|---|---|---|
+| `cargo nextest run -p auto-man-install --no-fail-fast`（core 11 + nix_adapter 5，根工作区） | 16/16 通过 | 隐含于上次构建，未单列 | 0 | 0.43 | 2.5 |
+| `cargo tcore --no-fail-fast`（Core 工作区：auto bin 单测 6、plan816_cli_driver 6、plan006_install_cli 5、core 11、nix_adapter 5；1 个既有跳过） | 33 通过 / 1 跳过 / 0 失败 | `te-child` 1 s、`fake-host` 2 s（更早一次 Core 构建 58 s 未单列拆分） | 41 s（本次；此前多轮各 0～501 s） | 1.8 | 4.2 |
+
+新增 case（每例含 setup/子进程/清理，均为 test profile）：
+
+| 新 case | 行为与判据 | 实测秒 | 结果 |
+|---|---|---|---|
+| core::v01_catalog_state_and_capabilities_are_separate | 目录支持≠已安装；系统项只读；无适配/无映射/不支持各有原因；中文关键词搜索 | 0.022 | pass |
+| core::v01_unknown_and_invalid_input_is_rejected_before_any_provider_call | 未知 ID、坏 schema、重复 ID、错误 scope 在调用 provider 前拒绝 | 0.073 | pass |
+| core::v01_failed_read_is_an_error_not_an_empty_list | 读失败返回错误，不显示空列表，不写预览 | 0.061 | pass |
+| core::v07_plan_submit_task_roundtrip_and_idempotency | 预览→提交→回读成功；同 key 同任务；同 key 异预览冲突；状态凭据不透明 | 0.061 | pass |
+| core::v04_stale_plan_is_state_changed_and_writes_nothing | 提交前外部改变→state_changed，零执行；外部项不可卸载 | 0.097 | pass |
+| core::v04_expired_preview_is_refused | 过期预览→plan_expired | 0.072 | pass |
+| core::v04_profile_lock_serializes_writers_across_threads | 持锁者存在时等待超时→profile_busy；两写者同 key 只建一个任务 | 0.225 | pass |
+| core::v05_provider_failure_is_not_reported_as_success | 退出 3→failed；退出 0 但回读不符→failed；重试走新预览 | 0.252 | pass |
+| core::v05_interrupted_work_is_settled_from_actual_state | 已提交→succeeded(recovered)；未提交→interrupted(retryable)；不重放 | 0.212 | pass |
+| core::v06_damaged_records_are_never_read_as_empty | 损坏/异 schema 的 tasks.json→corrupt_state 且原文件保留 | 0.076 | pass |
+| core::v03_uninstall_keeps_unrelated_entries_and_never_elevates | 卸载不动无关条目、不提权 | 0.231 | pass |
+| nix_adapter::nix_lifecycle_install_update_uninstall_through_structured_argv | 结构化 argv 形状；按确切转义 store 路径卸载；版本回读 1.0.0→2.0.0→移除 | 0.426 | pass |
+| nix_adapter::nix_system_and_same_name_other_scope_are_not_writable | 系统项卸载/安装→not_managed，profile 未被创建 | 0.053 | pass |
+| nix_adapter::nix_unreadable_listing_is_a_read_failure_not_an_empty_profile | 输出不可解析→read_failed；恢复后同一请求可预览 | 0.258 | pass |
+| nix_adapter::nix_failed_write_keeps_the_previous_state_and_reports_the_exit | 宿主退出 3→failed，保留退出结果，无 profile | 0.134 | pass |
+| nix_adapter::nix_committed_write_is_recovered_from_actual_state | 宿主已改而进程异常→failed；下一 worker 从实际状态结清为 succeeded(recovered) | 0.230 | pass |
+| nix_adapter::nix_unavailable_binary_disables_writes_with_a_reason | 无 nix 二进制→provider_unavailable，全部禁写 | 0.113 | pass |
+| auto::cmd_install::tests（2） | 路由解析；op/scope 闭集 | 0.173 / 0.241 | pass |
+| plan006_install_cli::v07_core_auto_install_reports_versioned_documents | 真实 `auto`：版本化文档、unknown_id/unsupported_scope/not_managed、用法错误退出 2 | 0.198 | pass |
+| plan006_install_cli::v07_unknown_id_and_unreadable_host_never_write | 未知 ID 不触达宿主；profile 存在后读失败→read_failed | 0.544 | pass |
+| plan006_install_cli::v07_lifecycle_through_the_real_binary | 真实进程装/更新（同 key 一次）/`run`/文本摘要/`auto install <app>` 卸载 | 0.802 | pass |
+| plan006_install_cli::v04_two_processes_one_key_one_task | 两个真实进程同 key：一个 created、一个 existing，仅一任务 | 0.424 | pass |
+| plan006_install_cli::v07_env_install_keeps_the_configuration_file_route | `auto env install <缺失文件>` 仍走配置安装；帮助列出子命令 | 0.188 | pass |
+
+未执行：V-02（真 Nix 安装/运行/代际/PATH）、V-05 的真实宿主退出故障注入、V-06 的合成项目/设置保留、V-07 的“无 SDK 目标机预编译产物”均 NOT_RUN。Full 形态的 `cargo check -p auto` 结果见下一条记录。
 
 ## 10. 待澄清事项
 
