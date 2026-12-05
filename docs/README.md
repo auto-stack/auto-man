@@ -4,6 +4,10 @@
 
 Auto-Man is a comprehensive package management and build system tool designed for embedded systems development. It streamlines the development workflow by providing project templates, dependency management, device support, and automated build processes. Auto-Man enables developers to easily transpile Auto language code to C, create projects with different templates, and manage dependencies efficiently.
 
+## Software installation
+
+The install product covers the `auto install` CLI, the AutoMan desktop App, and the embeddable Install FeaturePack. See the [product design](design/auto-install-product.md), [installation core design](design/auto-install-unified-base.md), and [delivery roadmap](roadmaps/auto-install-roadmap.md). The [current installation guide](installation.md) covers the shipped source-based tooling.
+
 ## Key Features
 
 ### Project Templates
