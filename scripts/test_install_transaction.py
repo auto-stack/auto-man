@@ -245,6 +245,72 @@ class ThemeStagingTests(unittest.TestCase):
         self.assertEqual(installer.manifest_files(root), before)
         self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
 
+    def test_load_candidate_bundle_validates_manifest_and_rejects_tamper(self):
+        cand = self.root / 'cand'
+        cand.mkdir()
+        (cand / 'auto.exe').write_bytes(b'ace.exec/unsupported-command')
+        (cand / 'auto-ui-tool.exe').write_bytes(b'ace.vue-lane-unsupported')
+        doc = {
+            'format': 1,
+            'plan': 'PLAN-064/B-HOST-I',
+            'artifacts': {
+                'auto.exe': 'a' * 64,
+                'auto-ui-tool.exe': 'b' * 64,
+            },
+        }
+        (cand / 'ace-candidate.json').write_text(json.dumps(doc))
+        meta = installer.load_candidate_bundle(cand)
+        self.assertEqual(meta['plan'], 'PLAN-064/B-HOST-I')
+        # Missing binary must be rejected by name before swap
+        (cand / 'auto-ui-tool.exe').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'candidate binary missing'):
+            installer.load_candidate_bundle(cand)
+        # Wrong schema format must be rejected
+        (cand / 'auto-ui-tool.exe').write_bytes(b'ace.vue-lane-unsupported')
+        doc['format'] = 99
+        (cand / 'ace-candidate.json').write_text(json.dumps(doc))
+        with self.assertRaisesRegex(RuntimeError, 'unsupported ace-candidate.json format'):
+            installer.load_candidate_bundle(cand)
+
+    def test_explicit_rollback_restores_backup_and_preserves_current_on_invalid_backup(self):
+        root = self.root / 'managed-root'
+        v1 = self.make_install('full', theme=True)
+        # Seed v1 into managed-root via install_payload-style copy
+        import shutil
+        shutil.copytree(v1, root)
+        # Upgrade to v2 using install_payload so .managed-root.man-backup-* is created
+        def prepare_v2(stage):
+            v2_src = self.make_install('full', theme=True)
+            for item in v2_src.iterdir():
+                dst = stage / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dst)
+                else:
+                    shutil.copy2(item, dst)
+            (stage / 'auto.exe').write_bytes(b'v2-binary')
+            doc = json.loads((stage / installer.MANIFEST).read_text())
+            doc['files'] = installer.manifest_files(stage)
+            (stage / installer.MANIFEST).write_text(json.dumps(doc))
+        upgrade_res = installer.install_payload(
+            root, prepare_v2, lambda p: installer.verify(p, 'full'), verify_existing=installer.verify
+        )
+        self.assertEqual((root / 'auto.exe').read_bytes(), b'v2-binary')
+        backup = Path(upgrade_res['backup_root'])
+        # Tampered backup must be refused BEFORE touching v2
+        (backup / 'auto.exe').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(RuntimeError, 'install content mismatch'):
+            installer.rollback(root, backup)
+        self.assertEqual((root / 'auto.exe').read_bytes(), b'v2-binary')
+        # Restore valid backup bytes and rollback v2 -> v1
+        (backup / 'auto.exe').write_bytes(b'')
+        rb = installer.rollback(root, backup)
+        self.assertEqual(rb['profile'], 'full')
+        self.assertEqual((root / 'auto.exe').read_bytes(), b'')
+        self.assertFalse((root / '.man-backup.marker').exists())
+        # Missing backup must be refused by name
+        with self.assertRaisesRegex(RuntimeError, 'rollback backup directory missing'):
+            installer.rollback(root, backup)
+
 
 if __name__ == '__main__':
     unittest.main()

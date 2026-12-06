@@ -356,7 +356,7 @@ def stage_sources(stage: Path, profile: str) -> dict:
             "root_inputs": root_inputs}
 
 
-def manifest_files(root: Path) -> dict[str, dict]:
+def manifest_files(root: Path, *, ignore_backup_marker: bool = False) -> dict[str, dict]:
     files = {}
     for directory, names, filenames in os.walk(root, followlinks=False):
         names[:] = sorted(name for name in names if name not in {'target', '.git', 'node_modules', '__pycache__'})
@@ -368,6 +368,8 @@ def manifest_files(root: Path) -> dict[str, dict]:
             path = Path(directory) / name
             if path == root / MANIFEST:
                 continue
+            if ignore_backup_marker and path == root / ".man-backup.marker":
+                continue
             files[path.relative_to(root).as_posix()] = {
                 "bytes": path.stat().st_size,
                 "sha256": sha256(path),
@@ -375,7 +377,7 @@ def manifest_files(root: Path) -> dict[str, dict]:
     return files
 
 
-def verify(root: Path, expected_profile: str | None = None) -> dict:
+def verify(root: Path, expected_profile: str | None = None, *, ignore_backup_marker: bool = False) -> dict:
     path = root / MANIFEST
     if not path.is_file():
         raise RuntimeError(f"missing {MANIFEST}: {root}")
@@ -387,7 +389,7 @@ def verify(root: Path, expected_profile: str | None = None) -> dict:
         raise RuntimeError(f"unsupported install profile: {profile!r}")
     if expected_profile and profile != expected_profile:
         raise RuntimeError(f"profile mismatch: {profile} != {expected_profile}")
-    actual = manifest_files(root)
+    actual = manifest_files(root, ignore_backup_marker=ignore_backup_marker)
     expected = doc["files"]
     if actual != expected:
         missing = sorted(set(expected) - set(actual))
@@ -485,16 +487,65 @@ def recover_stale_staging(root: Path) -> None:
                   file=sys.stderr)
 
 
-def install(profile: str, install_root: Path, fail_point: str | None, skip_build: bool) -> dict:
+def load_candidate_bundle(candidate_dir: Path) -> dict:
+    import re
+    manifest_path = candidate_dir / "ace-candidate.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"missing ace-candidate.json in {candidate_dir}")
+    try:
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"invalid ace-candidate.json: {exc}") from exc
+    if not isinstance(doc, dict) or doc.get("format") != 1:
+        raise RuntimeError(f"unsupported ace-candidate.json format: {doc.get('format') if isinstance(doc, dict) else None!r}")
+    artifacts = doc.get("artifacts")
+    if not isinstance(artifacts, dict):
+        raise RuntimeError("ace-candidate.json missing artifacts map")
+    for required in (exe("auto"), exe("auto-ui-tool")):
+        digest = artifacts.get(required)
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise RuntimeError(f"ace-candidate.json missing valid digest for {required}")
+        bin_path = candidate_dir / required
+        if not bin_path.is_file() or bin_path.stat().st_size == 0:
+            raise RuntimeError(f"candidate binary missing or empty: {bin_path}")
+    for name, digest in artifacts.items():
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise RuntimeError(f"ace-candidate.json invalid digest for {name}")
+        art_path = candidate_dir / name
+        if not art_path.is_file():
+            raise RuntimeError(f"candidate artifact missing: {art_path}")
+    return {
+        "manifest_sha256": sha256(manifest_path),
+        "plan": doc.get("plan"),
+        "artifacts": artifacts,
+    }
+
+
+def install(
+    profile: str,
+    install_root: Path,
+    fail_point: str | None,
+    skip_build: bool,
+    candidate_dir: Path | None = None,
+    ac_runtime_dir: Path | None = None,
+) -> dict:
+    if candidate_dir is not None and profile != "ace-candidate":
+        raise RuntimeError("--candidate-dir is only supported with --profile ace-candidate")
+    if ac_runtime_dir is not None and profile != "ace-candidate":
+        raise RuntimeError("--ac-runtime-dir is only supported with --profile ace-candidate")
+
     def prepare(stage):
-        if not skip_build:
+        candidate_meta = None
+        if candidate_dir is not None:
+            candidate_meta = load_candidate_bundle(candidate_dir)
+        elif not skip_build:
             if profile == "core":
                 run(["cargo", "build", "--locked", "--manifest-path", "core/Cargo.toml",
                      "-p", "auto", "--no-default-features", "--features", "core"], MAN)
             elif profile == "ace-candidate":
-                run(["cargo", "build", "-p", "auto", "--bin", "auto",
+                run(["cargo", "build", "--locked", "-p", "auto", "--bin", "auto",
                      "--features", "ace-candidate"], MAN)
-                run(["cargo", "build", "-p", "auto-ui-tools", "--bin", "auto-ui-tool",
+                run(["cargo", "build", "--locked", "-p", "auto-ui-tools", "--bin", "auto-ui-tool",
                      "--features", "ace-vue"], UI)
             else:
                 run(["cargo", "build", "--locked", "-p", "auto"], MAN)
@@ -505,20 +556,38 @@ def install(profile: str, install_root: Path, fail_point: str | None, skip_build
         source_receipt = stage_sources(stage, profile)
         if any(p['source_repo'] == 'auto-web' for p in source_receipt['packages']):
             sources['auto-web'] = head(WEB)
-        binary_root = MAN / "core/target/debug" if profile == "core" else MAN / "target/debug"
-        auto_bin = binary_root / exe("auto")
+        if candidate_dir is not None:
+            auto_bin = candidate_dir / exe("auto")
+            ui_bin = candidate_dir / exe("auto-ui-tool")
+            desktop_bin = candidate_dir / exe("ui-desktop")
+        else:
+            binary_root = MAN / "core/target/debug" if profile == "core" else MAN / "target/debug"
+            auto_bin = binary_root / exe("auto")
+            ui_bin = UI / "target/debug" / exe("auto-ui-tool")
+            desktop_bin = None
         if profile == "ace-candidate":
             # Verify prebuilt binaries carry the required candidate/lane markers
-            # even when `--skip-build` is passed so non-candidate binaries cannot
-            # be stamped as `ace-candidate`.
+            # even when `--skip-build` or `--candidate-dir` is passed so
+            # non-candidate binaries cannot be stamped as `ace-candidate`.
             if b"ace.exec/unsupported-command" not in auto_bin.read_bytes():
                 raise RuntimeError(f"{auto_bin} was not built with --features ace-candidate")
-            ui_bin = UI / "target/debug" / exe("auto-ui-tool")
             if b"ace.vue-lane-unsupported" not in ui_bin.read_bytes():
                 raise RuntimeError(f"{ui_bin} was not built with --features ace-vue")
         shutil.copy2(auto_bin, stage / exe("auto"))
         if profile in ("full", "ace-candidate"):
-            shutil.copy2(UI / "target/debug" / exe("auto-ui-tool"), stage / exe("auto-ui-tool"))
+            shutil.copy2(ui_bin, stage / exe("auto-ui-tool"))
+            if desktop_bin is not None and desktop_bin.is_file():
+                shutil.copy2(desktop_bin, stage / exe("ui-desktop"))
+        ac_runtimes = {}
+        if ac_runtime_dir is not None:
+            rt_dst = stage / "sdk" / "runtimes" / "ac"
+            rt_dst.mkdir(parents=True, exist_ok=True)
+            for lib_name in ("ac_text_runtime.lib", "ace_collections_runtime.lib"):
+                src_lib = ac_runtime_dir / lib_name
+                if not src_lib.is_file() or src_lib.stat().st_size == 0:
+                    raise RuntimeError(f"missing or empty AC runtime library: {src_lib}")
+                shutil.copy2(src_lib, rt_dst / lib_name)
+                ac_runtimes[lib_name] = sha256(rt_dst / lib_name)
         files = manifest_files(stage)
         doc = {
             "schema": "man-install/1", "profile": profile, "sources": sources,
@@ -526,15 +595,73 @@ def install(profile: str, install_root: Path, fail_point: str | None, skip_build
             "files": files,
         }
         if profile == "ace-candidate":
-            doc["ace_candidate"] = {
+            cand_block = {
                 "auto_features": ["ace-candidate"],
                 "ui_tool_features": ["ace-vue"],
                 "auto_sha256": files[exe("auto")]["sha256"],
                 "auto_ui_tool_sha256": files[exe("auto-ui-tool")]["sha256"],
+                "supported_targets": ["av", "ac", "a2r", "a2py", "a2c-emit", "vue-ts"],
+                "deferred_targets": ["godot", "tscn", "jet", "ark"],
+                "build_tools": ["cargo", "rustc", "rust-lld", "cmake", "ninja"],
+                "runtime_dependencies": [
+                    "msvc-crt",
+                    "python3 (optional: a2py)",
+                    "ac_text_runtime.lib + ace_collections_runtime.lib (ac source-build)",
+                ],
             }
+            if exe("ui-desktop") in files:
+                cand_block["ui_desktop_sha256"] = files[exe("ui-desktop")]["sha256"]
+            if candidate_meta is not None:
+                cand_block["candidate_manifest_sha256"] = candidate_meta["manifest_sha256"]
+                cand_block["candidate_plan"] = candidate_meta["plan"]
+                cand_block["candidate_artifacts_blake3"] = candidate_meta["artifacts"]
+            if ac_runtimes:
+                cand_block["ac_runtimes_sha256"] = ac_runtimes
+            doc["ace_candidate"] = cand_block
         (stage / MANIFEST).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return install_payload(install_root, prepare, lambda path: verify(path, profile), fail_point,
                            verify_existing=verify)
+
+
+def rollback(install_root: Path, backup_root: Path | None = None) -> dict:
+    root = install_root.resolve()
+    if backup_root is not None:
+        backup = backup_root.resolve()
+    else:
+        backups = sorted(
+            (p for p in root.parent.glob(f".{root.name}.man-backup-*") if p.is_dir()),
+            key=lambda p: p.stat().st_mtime_ns,
+            reverse=True,
+        )
+        if not backups:
+            raise RuntimeError(f"no backup available for rollback: {root}")
+        backup = backups[0]
+    if not backup.is_dir():
+        raise RuntimeError(f"rollback backup directory missing: {backup}")
+    # Verify backup integrity BEFORE touching the current installation.
+    verify(backup, ignore_backup_marker=True)
+    prev = None
+    swapped = False
+    try:
+        if root.exists():
+            prev = unique_sibling(root, "rollback-prev")
+            os.replace(root, prev)
+        os.replace(backup, root)
+        swapped = True
+        (root / ".man-backup.marker").unlink(missing_ok=True)
+        result = verify(root)
+        result.update({
+            "install_root": str(root),
+            "restored_from": str(backup),
+            "previous_root": str(prev) if prev else None,
+        })
+        return result
+    except Exception:
+        if swapped and root.exists() and not backup.exists():
+            os.replace(root, backup)
+        if prev and prev.exists() and not root.exists():
+            os.replace(prev, root)
+        raise
 
 
 def install_payload(install_root: Path, prepare, verify_payload, fail_point=None, *, verify_existing=None) -> dict:
@@ -597,13 +724,30 @@ def main(argv=None) -> int:
     install_parser.add_argument("--install-root", type=Path, required=True)
     install_parser.add_argument("--fail-point", choices=("prepare", "verify", "swap"))
     install_parser.add_argument("--skip-build", action="store_true")
+    install_parser.add_argument("--candidate-dir", type=Path)
+    install_parser.add_argument("--ac-runtime-dir", type=Path)
+    rollback_parser = sub.add_parser("rollback")
+    rollback_parser.add_argument("--install-root", type=Path, required=True)
+    rollback_parser.add_argument("--backup-root", type=Path)
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--install-root", type=Path, required=True)
     verify_parser.add_argument("--profile", choices=("core", "full", "ace-candidate"))
     args = parser.parse_args(argv)
     try:
         if args.command == "install":
-            result = install(args.profile, args.install_root, args.fail_point, args.skip_build)
+            result = install(
+                args.profile,
+                args.install_root,
+                args.fail_point,
+                args.skip_build,
+                args.candidate_dir.resolve() if args.candidate_dir else None,
+                args.ac_runtime_dir.resolve() if args.ac_runtime_dir else None,
+            )
+        elif args.command == "rollback":
+            result = rollback(
+                args.install_root,
+                args.backup_root.resolve() if args.backup_root else None,
+            )
         else:
             result = verify(args.install_root.resolve(), args.profile)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
