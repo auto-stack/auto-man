@@ -628,6 +628,7 @@ impl InstallService {
             if provider.desired_met(&snapshot, &observed) {
                 task.failure = None;
                 self.event(task, TaskState::Succeeded, Some("recovered from actual state".into()));
+                Self::claim_managed(task);
             } else {
                 let failure = Failure {
                     code: Code::Interrupted,
@@ -719,6 +720,7 @@ impl InstallService {
         let task = &mut file.tasks[index].task;
         if exit_ok && provider.desired_met(&snapshot, &observed) {
             self.settle(task, TaskState::Succeeded, None, None);
+            Self::claim_managed(task);
         } else {
             let exit = snapshot.outcome.as_ref().and_then(|o| o.exit_code);
             self.settle(
@@ -737,7 +739,21 @@ impl InstallService {
         }
     }
 
-    /// The request a retry must be planned from: the same intent, a fresh
+    /// The host manager cannot tell who installed an entry, so a read-back says
+/// `external`. A task that succeeded is this core's own record, so its stored
+/// snapshot says `managed` the way the inventory does.
+fn claim_managed(task: &mut Task) {
+    if task.op == Op::Uninstall {
+        return;
+    }
+    if let Some(after) = task.after.as_mut() {
+        if after.ownership == Ownership::External && after.package.scope == Scope::User {
+            after.ownership = Ownership::Managed;
+        }
+    }
+}
+
+/// The request a retry must be planned from: the same intent, a fresh
     /// preview. An old operation is never replayed blindly.
     pub fn retry_request(&self, task_id: &str) -> Result<PlanRequest> {
         let task = self.task(task_id)?;

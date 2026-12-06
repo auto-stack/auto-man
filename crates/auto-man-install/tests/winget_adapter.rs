@@ -102,6 +102,8 @@ fn winget_lifecycle_install_update_uninstall_with_receipt_identity() {
     assert!(task.outcome.as_ref().unwrap().argv.contains(&"--scope".to_string()));
     assert!(task.outcome.as_ref().unwrap().argv.contains(&"user".to_string()));
     assert_eq!(task.after.as_ref().unwrap().version.as_deref(), Some("2.0.0"));
+    // The task document and the catalog must not disagree about who owns it.
+    assert_eq!(task.after.as_ref().unwrap().ownership, Ownership::Managed, "the task's own success is the record");
 
     // Only now is the item writable, with its version read from the registry.
     let view = s.svc.catalog_view("jq").unwrap();
@@ -118,6 +120,7 @@ fn winget_lifecycle_install_update_uninstall_with_receipt_identity() {
     let task = run(&s.svc, Op::Update, "pinned").unwrap();
     assert_eq!(task.state, TaskState::Succeeded, "{:?}", task.failure);
     assert_eq!(task.after.as_ref().unwrap().version.as_deref(), Some("3.0.0"));
+    assert_eq!(task.after.as_ref().unwrap().ownership, Ownership::Managed);
 
     let task = run(&s.svc, Op::Uninstall, "jq").unwrap();
     assert_eq!(task.state, TaskState::Succeeded, "{:?}", task.failure);
