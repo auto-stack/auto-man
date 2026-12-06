@@ -235,6 +235,11 @@ T-01 结论：AutoOS PLAN-088 仍为 drafting 0/9，目录 schema 与测试镜�
 
 保留的失败记录：`v08_submission_survives_a_busy_worker`（用外部线程抢锁来构造“提交后 worker 忙”）两次得到 `Succeeded`——`drive` 在释放锁的同一瞬间的首次 `try_lock` 总是先于外部线程，竞态无法稳定构造；该用例删除，改为上面的 `settle_created` 单元测试 + 确定性的 `drive` 用例。`run_exit_code` 单元测试前两次失败为用例自身写法（缺 `target` 字段；“之后”列表里被测任务仍是 queued），修正后通过。这是自审，不替代 T-08 的独立复审；T-09 合入未做。T-01（Nix 代际机制）、T-03 真实验证、T-05、T-06 仍受阻于 AutoOS PLAN-088。
 
+
+2026-12-06 stage:review / revision:6 / outcome:pass（阶段，`review_scope: phase`）/ next:PLAN-008 T-02 真实样本；006 继续 T-01（等 AutoOS PLAN-088）。用户授权“现在做范围受限的复审并合入”。T-08 最终复审与 T-09 归档不因此关闭，状态仍 2/9。
+
+先合入 master `59f8edd`（`eb3bc6f`，仅 `Cargo.lock` 自动合并），回归 nextest 24/24、tcore 34 通过/1 跳过。独立只读复审（与实现分离的上下文）第 1 轮结论 needs_fix：中 1（状态目录建不出来时 `expect` panic，`service.rs` `with_providers`）、低 2（`invalid_argument` 不在 `Code` 枚举与规范清单；`winget.rs` 重复文档注释）。写路径/锁/原子写/幂等/输出上限/退出码六项确认成立。修复 `c8c4398` + 缩进 `840952e`，nextest 25/25、tcore 35 通过/1 跳过、Full `cargo check -p auto` 通过；第 2 轮复核 pass。分支 rebase 到 master 成线性历史，树哈希与 `840952e` 相同，证据沿用。正式报告：[PLAN-006 阶段报告](../reports/PLAN-006-install-cli-and-nix-provider.md)。未处理的非阻塞备注（结构性用法分支无契约文档、真实注册表测试依赖本机、`tasks.tmp` 无清理、`catalog_view` 单适配器假设、幂等键指向缺失计划返回 `Existing`）及归属见报告。
+
 ## 10. 待澄清事项
 
 AutoOS PLAN-088 的清单/测试目标尚未交付；Nix实际版本与事务/查询格式由T-01关闭。重大机制无法满足既定oracle则needs_replan，不靠关闭失败用例过门。007 在 T-02/T-04 交付公共接口和任务能力后接入写安装，当前不声称可用。
