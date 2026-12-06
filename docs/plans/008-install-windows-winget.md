@@ -7,7 +7,7 @@ created_at: 2026-12-02
 updated_at: 2026-12-06
 plan_revision: 4
 depends_on: [] # 可独立调查；集成消费 006 的公共契约与 007 的共享组件
-current_step: 1
+current_step: 2
 total_steps: 7
 supersedes_spec_components: []
 new_spec_components: [docs/specs/software/install-windows.md]
@@ -80,7 +80,7 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
 
 - [x] T-01 选定 Windows 样本及可核实的接口（owner_stage: work；AC-01/02）
   - 记录两个可用版本、scope、来源、操作和回读命令，先做真实探测；可独立于 088/062 开始。
-- [ ] T-02 接入 WinGet 和任务恢复（owner_stage: work；AC-01/02/04）
+- [x] T-02 接入 WinGet 和任务恢复（owner_stage: work；AC-01/02/04）
   - 依赖 T-01 及 006 的 T-02/T-04 公共交付；接入 WinGet，先用 `auto install <样本ID>` 跑通真实安装、更新、卸载和状态回读，再进入 T-03 的原生联验。
 - [ ] T-03 交付 Windows 双入口（owner_stage: work；AC-03）
   - 消费 007 同版组件与 T-02 后台，交付独立启动与已授权嵌入入口，验证用户确认和焦点恢复。
@@ -119,6 +119,27 @@ T-02 已实现（`provider/winget.rs`、`provider/registry_win.rs`）并用替�
 | winget_real_registry_is_readable_on_this_machine | 本机真实注册表经 Win32 API 可读、机器级非空 | 0.10–0.15 | pass |
 
 保留的失败记录：真实注册表用例在 `reg.exe` 实现下实测 2.8 s / 5.1 s / 37.96 s（后者超过 10 s，发生在其他代理编译期间），并有两次 `reg.exe` 挂起 30 s 以上被超时终止；据此改为 Win32 API，之后 0.10 s。V-01～V-04 均 NOT_RUN。
+
+2026-12-06 stage:work / revision:4 / outcome:pass / next:T-03（依赖 007，受阻于 AutoOS PLAN-062）。用户授权在当前账户运行真实样本并接受包协议/源协议。T-02 的门“用 `auto install <样本ID>` 跑通真实安装、更新、卸载和状态回读”已执行，T-02 勾选，状态 2/7。实施树仍为 `D:/autostack/.wt/man-006/auto-man`，分支 `codex/plan-008-install-winget`（自 master `349bfb7` 起）。
+
+环境：Windows 10.0.26200，winget 1.29.380.0（`%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`），Core 构建 `core/target/debug/auto.exe`（对应 master `349bfb7` 的树）。目录 `plan-artifacts/plan-008/auto-man/catalog.json`（`jq` → `jqlang.jq`，user 范围，钉 1.8.1），状态目录 `plan-artifacts/plan-008/auto-man/state`。运行前只读探测：`jq` 未安装，源上有 1.8.1 / 1.8.2（最新 1.8.2）。驱动脚本 `plan-artifacts/plan-008/auto-man/lifecycle.sh`，逐步日志 `lifecycle-*.log`。
+
+第一轮（修复前二进制）完整通过，每步之后用 `winget list --id jqlang.jq -e --scope user`、HKCU 卸载注册表和 `winget-receipts.json` 独立核对：
+
+| 步骤 | 命令 | 结果 | 实测秒 |
+|---|---|---|---|
+| 安装 | `auto install jq --op install --scope user --yes` | succeeded，1.8.1；argv 含 `--scope user --version 1.8.1 --accept-package-agreements --accept-source-agreements --disable-interactivity`；winget 列出 1.8.1（可用 1.8.2），注册表项 `jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe` = 1.8.1，凭据记 `arp_key` + `target_version` | 17.1 |
+| 回读 | `catalog` / `inventory` | `installed.version` 1.8.1、`managed`，动作 `update`/`uninstall` | ≤ 0.12 |
+| 更新 | `auto install jq --op update --scope user --yes` | succeeded，1.8.1 → 1.8.2；凭据记 `target_version` 1.8.2、`previous_version` 1.8.1 | 16.1 |
+| 卸载 | `auto install jq --op uninstall --scope user --yes` | succeeded；winget 退出 -1978335212（未安装），注册表项与包目录不存在，凭据清空 | 2.65 |
+
+此后三轮给出真实的失败负例（GitHub 下载 `InternetOpenUrl() failed` `0x80072efd`）：安装失败两次、更新失败一次，winget 退出 `-2147012867`。三次均 `failed` + `provider_failed`（`retryable: true`），保留宿主退出码；更新失败后 `before`/`after` 都是 1.8.1，旧版本保持可用；安装失败后回读未装、不写凭据、目录仍只给 `install`。未出现误报成功。最终机器恢复原状（`jq` 未安装）。
+
+T-02 发现并修复的缺陷（`33ef746` 及其后续提交）：提供方回读一律报 `external`，核心只在 `inventory`/`catalog` 里依成功任务记录升为 `managed`，于是自己刚装成功的包在 `auto install task`/`tasks` 里是 `external`，与目录视图矛盾。任务成功或恢复时对其读回快照做同样的升格（要求回读包与任务目标是同一包）。修复后二进制的真机结果：安装成功 1.8.1、任务文档 `after.ownership` = `managed`（116.997 s，下载慢），卸载成功（2.653 s）。
+
+保留的限度：修复后二进制的真机更新成功未重新演示（三次尝试中更新一次因网络失败，另两次止于安装失败），更新路径的归属由假宿主用例 `winget_lifecycle_install_update_uninstall_with_receipt_identity` 覆盖；恢复路径的升格无专门用例（`tests/core.rs` 的 FakeProvider 本就报 `managed`）。实测备注：已在最新版本时目录仍给出 `update` 动作，`plan` 才以 `unsupported_action` 拒绝；`before` 快照保留原始 `external`（它是本次成功之前的观测）。
+
+测试（`33ef746` 加缩进与身份校验之后；test profile；机器空闲时运行）：`cargo nextest run -p auto-man-install --no-fail-fast` 25/25（0.55 s）；`cargo tcore --no-fail-fast` 35 通过/1 跳过（1.78 s）；Full `cargo check -p auto` 通过。新增断言在修复前的提交 `349bfb7` 上会失败。独立只读复核对 `33ef746` 的结论为 pass。
 
 ## 10. 待澄清事项
 
