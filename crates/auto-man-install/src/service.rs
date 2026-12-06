@@ -740,20 +740,21 @@ impl InstallService {
     }
 
     /// The host manager cannot tell who installed an entry, so a read-back says
-/// `external`. A task that succeeded is this core's own record, so its stored
-/// snapshot says `managed` the way the inventory does.
-fn claim_managed(task: &mut Task) {
-    if task.op == Op::Uninstall {
-        return;
-    }
-    if let Some(after) = task.after.as_mut() {
-        if after.ownership == Ownership::External && after.package.scope == Scope::User {
-            after.ownership = Ownership::Managed;
+    /// `external`. A task that succeeded is this core's own record, so its stored
+    /// snapshot says `managed` the way the inventory does.
+    fn claim_managed(task: &mut Task) {
+        if task.op == Op::Uninstall {
+            return;
+        }
+        if let Some(after) = task.after.as_mut() {
+            let same_package = after.package.provider == task.target.provider && after.package.package_id == task.target.package_id;
+            if after.ownership == Ownership::External && after.package.scope == Scope::User && same_package {
+                after.ownership = Ownership::Managed;
+            }
         }
     }
-}
 
-/// The request a retry must be planned from: the same intent, a fresh
+    /// The request a retry must be planned from: the same intent, a fresh
     /// preview. An old operation is never replayed blindly.
     pub fn retry_request(&self, task_id: &str) -> Result<PlanRequest> {
         let task = self.task(task_id)?;
