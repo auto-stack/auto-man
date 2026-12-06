@@ -53,6 +53,45 @@ pub struct InstallService {
     pub lock_timeout: Duration,
 }
 
+/// The answer to a submission that asked to be run: the task's state once
+/// the worker is done. Another worker still holding the profile is not a
+/// failure of this submission: the task is stored and that worker runs it.
+fn settle_created(created: SubmitReceipt, driven: Result<TaskList>) -> Result<SubmitReceipt> {
+    let state = match driven {
+        Ok(tasks) => tasks.tasks.iter().find(|t| t.task_id == created.task_id).map(|t| t.state),
+        Err(e) if e.code == Code::ProfileBusy => Some(TaskState::Queued),
+        Err(e) => return Err(e),
+    };
+    Ok(SubmitReceipt { state, ..created })
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    fn receipt() -> SubmitReceipt {
+        SubmitReceipt {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            task_id: "job_1".to_string(),
+            status: SubmitStatus::Created,
+            state: Some(TaskState::Queued),
+        }
+    }
+
+    #[test]
+    fn a_busy_worker_leaves_the_submission_stored_and_queued() {
+        let busy = InstallError::new(Code::ProfileBusy, "held");
+        let r = settle_created(receipt(), Err(busy)).unwrap();
+        assert_eq!(r.status, SubmitStatus::Created);
+        assert_eq!(r.state, Some(TaskState::Queued));
+        assert_eq!(r.task_id, "job_1");
+
+        let broken = settle_created(receipt(), Err(InstallError::new(Code::CorruptState, "damaged")));
+        assert_eq!(broken.unwrap_err().code, Code::CorruptState, "a damaged store is not reported as queued");
+    }
+}
+
 impl InstallService {
     /// Production constructor for this target.
     pub fn open(state_dir: impl Into<PathBuf>, catalog_path: impl Into<PathBuf>) -> Result<Self> {
@@ -401,6 +440,9 @@ impl InstallService {
             self.store.prune_plans(self.plan_ttl_ms);
             let mut file = self.store.load()?;
             let key = idempotency_key.filter(|k| !k.is_empty());
+            // The preview is one-shot, so a repeat with the same key names a
+            // fresh plan; what must match is the operation it describes.
+            let requested = self.store.peek_plan(plan_id)?.map(|p| (p.op, p.id.clone()));
             if let Some(existing_id) = key.and_then(|k| file.idempotency.get(k).cloned()) {
                 let task = file.tasks.iter().map(|r| &r.task).find(|t| t.task_id == existing_id).ok_or_else(|| {
                     InstallError::new(
@@ -408,21 +450,21 @@ impl InstallService {
                         format!("idempotency key `{existing_id}` points at a missing task"),
                     )
                 })?;
-                if task.plan_id != plan_id {
+                if requested.as_ref().is_some_and(|(op, id)| (task.op, &task.id) != (*op, id)) {
                     return Err(InstallError::new(
                         Code::IdempotencyConflict,
-                        format!("idempotency key was already used by plan {}", task.plan_id),
+                        format!("idempotency key was already used by {} `{}`", task.op.as_str(), task.id),
                     ));
                 }
-                return Ok(SubmitReceipt {
+                SubmitReceipt {
                     schema_version: SCHEMA_VERSION,
                     interface: Interface,
                     task_id: task.task_id.clone(),
                     status: SubmitStatus::Existing,
                     state: Some(task.state),
-                });
-            }
-            let plan = self
+                }
+            } else {
+                let plan = self
                 .store
                 .take_plan(plan_id)?
                 .ok_or_else(|| InstallError::new(Code::PlanUnknown, format!("no preview `{plan_id}`; run plan again")))?;
@@ -491,11 +533,10 @@ impl InstallService {
                 status: SubmitStatus::Created,
                 state: Some(TaskState::Queued),
             }
+            }
         };
         if drive {
-            let tasks = self.drive()?;
-            let state = tasks.tasks.iter().find(|t| t.task_id == created.task_id).map(|t| t.state);
-            return Ok(SubmitReceipt { state, ..created });
+            return settle_created(created, self.drive());
         }
         Ok(created)
     }

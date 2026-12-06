@@ -539,3 +539,56 @@ fn v03_uninstall_keeps_unrelated_entries_and_never_elevates() {
     eprintln!("v03 {} ms", t.elapsed().as_millis());
 }
 
+/// A preview is one-shot, so a retry makes a fresh one; the key still names
+/// the first task, and only for the same operation.
+#[test]
+fn v08_same_key_across_fresh_previews_names_the_first_task() {
+    let t = Instant::now();
+    let mut f = fixture(CATALOG);
+    linux(&mut f.svc);
+    let first = install(&f.svc, "helix").unwrap();
+    let a = f.svc.submit(&first.plan_id, Some("retry-1"), false).unwrap();
+    assert_eq!(a.status, SubmitStatus::Created);
+
+    // Nothing ran yet, so the same request previews again.
+    let again = install(&f.svc, "helix").unwrap();
+    assert_ne!(again.plan_id, first.plan_id);
+    let b = f.svc.submit(&again.plan_id, Some("retry-1"), true).unwrap();
+    assert_eq!(b.status, SubmitStatus::Existing);
+    assert_eq!(b.task_id, a.task_id, "the key still names the first task");
+    assert_eq!(b.state, Some(TaskState::Succeeded), "and the repeat drove it");
+    assert_eq!(f.svc.tasks().unwrap().tasks.len(), 1, "the repeat made no second task");
+
+    // The same key for another operation is a conflict, and nothing ran.
+    let other = f.svc.plan(&PlanRequest { op: Op::Uninstall, id: "helix".to_string(), scope: None }).unwrap();
+    assert_eq!(
+        f.svc.submit(&other.plan_id, Some("retry-1"), true).unwrap_err().code,
+        Code::IdempotencyConflict
+    );
+    assert_eq!(f.svc.tasks().unwrap().tasks.len(), 1);
+    assert!(f.svc.catalog_view("helix").unwrap().entries[0].installed.is_some(), "the refused repeat uninstalled nothing");
+    eprintln!("v08_same_key {} ms", t.elapsed().as_millis());
+}
+
+/// A worker that cannot take the profile reports that and only that; the
+/// stored task waits for the next worker. (The submission's own answer when
+/// its worker is busy is `settle_created`, unit-tested in `service.rs`.)
+#[test]
+fn v08_a_busy_worker_leaves_the_stored_task_waiting() {
+    let t = Instant::now();
+    let mut f = fixture(CATALOG);
+    linux(&mut f.svc);
+    let plan = install(&f.svc, "helix").unwrap();
+    let receipt = f.svc.submit(&plan.plan_id, None, false).unwrap();
+
+    let holder = f.svc.store.lock().unwrap();
+    f.svc.lock_timeout = Duration::from_millis(50);
+    assert_eq!(f.svc.drive().unwrap_err().code, Code::ProfileBusy);
+    drop(holder);
+    assert_eq!(f.svc.task(&receipt.task_id).unwrap().state, TaskState::Queued);
+
+    f.svc.lock_timeout = Duration::from_secs(5);
+    let list = f.svc.drive().unwrap();
+    assert_eq!(list.tasks[0].state, TaskState::Succeeded, "the next worker runs it");
+    eprintln!("v08_busy_worker {} ms", t.elapsed().as_millis());
+}

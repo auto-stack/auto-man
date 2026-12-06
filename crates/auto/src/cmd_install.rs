@@ -228,17 +228,24 @@ pub fn run(action: InstallAction, format: Option<crate::OutputFormat>) -> i32 {
             }
             Err(e) => fail(e),
         },
-        InstallAction::Run => match service().drive() {
-            Ok(list) => {
-                let failed = list.tasks.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Interrupted));
-                emit(&list, format);
-                if failed {
-                    EXIT_FAILED
-                } else {
-                    EXIT_OK
+        InstallAction::Run => {
+            // Only what was waiting for this run decides the exit code; an
+            // old settled failure is history, not this run's outcome.
+            // Only what was waiting for this run decides the exit code; an
+            // old settled failure is history, not this run's outcome.
+            let before = service().tasks().ok();
+            match service().drive() {
+                Ok(list) => {
+                    let failed = run_failed(before.as_ref().map(|b| b.tasks.as_slice()), &list.tasks);
+                    emit(&list, format);
+                    if failed {
+                        EXIT_FAILED
+                    } else {
+                        EXIT_OK
+                    }
                 }
+                Err(e) => fail(e),
             }
-            Err(e) => fail(e),
         }
     }
 }
@@ -277,7 +284,7 @@ pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Op
         }
         eprint!("proceed? [y/N] ");
         let mut answer = String::new();
-        if std::io::stdin().read_to_string(&mut answer).is_err() || !answer.trim().eq_ignore_ascii_case("y") {
+        if std::io::stdin().read_line(&mut answer).is_err() || !answer.trim().eq_ignore_ascii_case("y") {
             eprintln!("cancelled; nothing was changed");
             return EXIT_FAILED;
         }
@@ -293,6 +300,24 @@ pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Op
     let code = task_exit(&task);
     emit(&task, format);
     code
+}
+
+/// Whether a run failed: one of the tasks waiting for it ended failed or
+/// interrupted. Without the list from before the run, every task counts.
+fn run_failed(before: Option<&[Task]>, after: &[Task]) -> bool {
+    let waiting: Vec<&str> = match before {
+        Some(before) => before
+            .iter()
+            .filter(|t| matches!(t.state, TaskState::Queued | TaskState::Running))
+            .map(|t| t.task_id.as_str())
+            .collect(),
+        None => return after.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Interrupted)),
+    };
+    waiting.iter().any(|id| {
+        after
+            .iter()
+            .any(|t| t.task_id == *id && matches!(t.state, TaskState::Failed | TaskState::Interrupted))
+    })
 }
 
 fn usage(message: String) -> i32 {
@@ -325,6 +350,33 @@ mod tests {
             Commands::Install { action: None, app, op, yes, key, .. } => (app, op, yes, key),
             other => panic!("not the install shorthand: {other:?}"),
         }
+    }
+
+    fn task(id: &str, state: TaskState) -> Task {
+        let mut t: Task = serde_json::from_value(serde_json::json!({
+            "schema_version": SCHEMA_VERSION, "interface": INTERFACE, "task_id": id,
+            "idempotency_key": null, "plan_id": "p", "op": "install", "id": "helix", "title": "Helix",
+            "target": {"provider": "nix", "package_id": "helix", "scope": "user"},
+            "created_at_ms": 0, "updated_at_ms": 0, "attempts": 0, "state": "queued", "recovered": false, "events": []
+        }))
+        .unwrap();
+        t.state = state;
+        t
+    }
+
+    #[test]
+    fn run_exit_code_judges_only_what_waited_for_this_run() {
+        let t = Instant::now();
+        let old_failure = task("job_old", TaskState::Failed);
+        let ran = task("job_new", TaskState::Succeeded);
+        // An old failure is history once its task is settled.
+        assert!(!run_failed(Some(&[old_failure.clone()]), &[old_failure.clone(), ran]));
+        // What waited and failed decides the exit code.
+        let waiting = task("job_x", TaskState::Queued);
+        assert!(run_failed(Some(&[waiting.clone()]), &[task("job_x", TaskState::Failed), old_failure.clone()]));
+        // Without the earlier list every failure counts.
+        assert!(run_failed(None, &[old_failure]));
+        eprintln!("run_exit_code {} ms", t.elapsed().as_millis());
     }
 
     #[test]

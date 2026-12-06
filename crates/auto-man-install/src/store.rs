@@ -28,10 +28,12 @@ pub struct ProfileLock {
     _slot: MutexGuard<'static, ()>,
 }
 
-fn slot(path: &Path) -> Arc<Mutex<()>> {
-    static SLOTS: std::sync::OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
+/// One slot per lock path, for the life of the process. The map entry is
+/// leaked once per path; acquiring does not grow it.
+fn slot_ref(path: &Path) -> &'static Arc<Mutex<()>> {
+    static SLOTS: std::sync::OnceLock<Mutex<HashMap<PathBuf, &'static Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
     let mut slots = SLOTS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
-    slots.entry(path.to_path_buf()).or_default().clone()
+    slots.entry(path.to_path_buf()).or_insert_with(|| Box::leak(Box::new(Arc::new(Mutex::new(())))))
 }
 
 /// Poll `try_lock` until it succeeds or the deadline passes.
@@ -68,7 +70,7 @@ impl ProfileLock {
     pub fn acquire(path: &Path, timeout: Duration) -> Result<Self> {
         // One slot per lock path, kept for the life of the process so a
         // guard can be held without a self-referential struct.
-        let slot: &'static Arc<Mutex<()>> = Box::leak(Box::new(slot(path)));
+        let slot: &'static Arc<Mutex<()>> = slot_ref(path);
         let deadline = Instant::now() + timeout;
         let Some(held) = lock_slot(slot, deadline) else { return Err(busy(path)) };
         let file = OpenOptions::new()
@@ -203,8 +205,23 @@ impl TaskStore {
         write_atomic(&self.dir.join("plans").join(format!("{}.json", plan.plan_id)), text.as_bytes())
     }
 
+    /// Read a plan without consuming it.
+    pub fn peek_plan(&self, plan_id: &str) -> Result<Option<Plan>> {
+        self.read_plan(plan_id)
+    }
+
     /// Remove and return a plan. A plan can be submitted once.
     pub fn take_plan(&self, plan_id: &str) -> Result<Option<Plan>> {
+        let plan = self.read_plan(plan_id)?;
+        if plan.is_some() {
+            std::fs::remove_file(self.dir.join("plans").join(format!("{plan_id}.json"))).map_err(|e| {
+                InstallError::new(Code::ReadFailed, format!("cannot consume plan {plan_id}: {e}"))
+            })?;
+        }
+        Ok(plan)
+    }
+
+    fn read_plan(&self, plan_id: &str) -> Result<Option<Plan>> {
         if plan_id.is_empty() || !plan_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Ok(None);
         }
@@ -225,9 +242,6 @@ impl TaskStore {
         let mut plan = stored.public;
         plan.mapping = stored.mapping;
         plan.resolution = stored.resolution;
-        std::fs::remove_file(&path).map_err(|e| {
-            InstallError::new(Code::ReadFailed, format!("cannot consume plan {plan_id}: {e}"))
-        })?;
         Ok(Some(plan))
     }
 

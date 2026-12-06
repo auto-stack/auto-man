@@ -242,12 +242,15 @@ impl WingetProvider {
     fn observe_with(&self, arp: &Arp, receipts: &Receipts, mapping: &Mapping) -> Result<Observation> {
         if let Some(mut entry) = self.receipt_entry(arp, receipts, &mapping.package_id) {
             let receipt = &receipts.packages[&mapping.package_id];
-            let raw = arp.user.get(receipt.arp_key.trim_start_matches("HKCU\\")).expect("receipt key exists");
+            let raw = arp.user.get(receipt.arp_key.strip_prefix("HKCU\\").ok_or_else(|| {
+                InstallError::new(Code::CorruptState, format!("receipt of `{}` names no HKCU key", mapping.package_id))
+            })?);
             let token = digest(&[
                 "receipt",
                 &receipt.arp_key,
                 entry.version.as_deref().unwrap_or(""),
-                raw.uninstall_string.as_deref().unwrap_or(""),
+                // `receipt_entry` above read this same key, so the lookup cannot miss.
+            raw.unwrap().uninstall_string.as_deref().unwrap_or(""),
             ]);
             // A receipt entry is writable: its actions mark it as ours.
             entry.actions = mapping.support.actions();

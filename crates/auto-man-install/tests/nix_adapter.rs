@@ -4,6 +4,7 @@
 //! reconciliation rules only.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use auto_man_install::catalog::Target;
@@ -31,6 +32,9 @@ struct Setup {
     svc: InstallService,
     profile: PathBuf,
 }
+
+/// Two tests inject host faults through the process environment; one at a time.
+static ENV: Mutex<()> = Mutex::new(());
 
 fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
@@ -110,6 +114,7 @@ fn nix_system_and_same_name_other_scope_are_not_writable() {
 
 #[test]
 fn nix_unreadable_listing_is_a_read_failure_not_an_empty_profile() {
+    let _guard = ENV.lock().unwrap();
     let t = Instant::now();
     let s = setup();
     let plan = op(&s.svc, Op::Install, "helix").unwrap();
@@ -130,6 +135,7 @@ fn nix_unreadable_listing_is_a_read_failure_not_an_empty_profile() {
 /// worker settles the task from the real profile, replaying nothing.
 #[test]
 fn nix_committed_write_is_recovered_from_actual_state() {
+    let _guard = ENV.lock().unwrap();
     let t = Instant::now();
     let s = setup();
     let plan = op(&s.svc, Op::Install, "helix").unwrap();

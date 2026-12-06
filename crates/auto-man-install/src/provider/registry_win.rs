@@ -4,7 +4,7 @@
 //! and prints console-codepage text, which garbles non-ASCII names. The API
 //! returns UTF-16 and cannot block on a console.
 
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     KEY_READ, RRF_RT_REG_SZ, REG_EXPAND_SZ, REG_SZ,
@@ -92,11 +92,10 @@ impl Key {
                     std::ptr::null_mut(),
                 )
             };
-            if status == ERROR_NO_MORE_ITEMS {
-                break;
-            }
+            // `index` does not advance on an error, so anything but success
+            // must end the loop or it never ends.
             if status != ERROR_SUCCESS || len == 0 {
-                continue;
+                break;
             }
             let name = &name[..len as usize];
             let entry = self.child(name);

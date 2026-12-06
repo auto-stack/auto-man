@@ -124,20 +124,28 @@ impl NixProvider {
         if !self.profile.exists() {
             return Ok(Vec::new());
         }
-        let out = self.nix_with(process::READ_TIMEOUT, &[
+        // The listing grows with the profile; an outcome keeps only a tail,
+        // so the whole stream is read here.
+        let argv: Vec<String> = vec![
+            "profile".to_string(),
             "list".to_string(),
             "--profile".to_string(),
             self.profile_arg(),
             "--json".to_string(),
-        ])?;
-        if out.exit_code != Some(0) {
+        ];
+        let (exit_code, stdout, stderr) = process::run_capture(&self.nix, &argv, process::READ_TIMEOUT)?;
+        if exit_code != Some(0) {
             return Err(InstallError::new(
                 Code::ReadFailed,
                 format!("`nix profile list` failed for {}", self.profile.display()),
             )
-            .with_detail(serde_json::to_value(&out).unwrap_or(Value::Null)));
+            .with_detail(serde_json::json!({
+                "exit_code": exit_code,
+                "stdout_tail": process::tail(&stdout),
+                "stderr_tail": process::tail(&stderr),
+            })));
         }
-        let text = out.stdout_tail.clone().unwrap_or_default();
+        let text = String::from_utf8_lossy(&stdout).trim().to_string();
         parse_elements(&text).map_err(|e| e.with_detail(serde_json::json!({ "stdout_tail": text })))
     }
 

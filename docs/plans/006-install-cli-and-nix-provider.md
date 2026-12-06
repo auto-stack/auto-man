@@ -192,7 +192,7 @@ T-01 结论：AutoOS PLAN-088 仍为 drafting 0/9，目录 schema 与测试镜�
 | nix_adapter::nix_lifecycle_install_update_uninstall_through_structured_argv | 结构化 argv 形状；按确切转义 store 路径卸载；版本回读 1.0.0→2.0.0→移除 | 0.426 | pass |
 | nix_adapter::nix_system_and_same_name_other_scope_are_not_writable | 系统项卸载/安装→not_managed，profile 未被创建 | 0.053 | pass |
 | nix_adapter::nix_unreadable_listing_is_a_read_failure_not_an_empty_profile | 输出不可解析→read_failed；恢复后同一请求可预览 | 0.258 | pass |
-| nix_adapter::nix_failed_write_keeps_the_previous_state_and_reports_the_exit | 宿主退出 3→failed，保留退出结果，无 profile | 0.134 | pass |
+| nix_adapter::nix_failed_write_keeps_the_previous_state_and_reports_the_exit（后并入 `core::v05_provider_failure_is_not_reported_as_success`） | 宿主退出 3→failed，保留退出结果，无 profile | 0.134 | pass |
 | nix_adapter::nix_committed_write_is_recovered_from_actual_state | 宿主已改而进程异常→failed；下一 worker 从实际状态结清为 succeeded(recovered) | 0.230 | pass |
 | nix_adapter::nix_unavailable_binary_disables_writes_with_a_reason | 无 nix 二进制→provider_unavailable，全部禁写 | 0.113 | pass |
 | auto::cmd_install::tests（2） | 路由解析；op/scope 闭集 | 0.173 / 0.241 | pass |
@@ -205,7 +205,35 @@ T-01 结论：AutoOS PLAN-088 仍为 drafting 0/9，目录 schema 与测试镜�
 未执行：V-02（真 Nix 安装/运行/代际/PATH）、V-05 的真实宿主退出故障注入、V-06 的合成项目/设置保留、V-07 的“无 SDK 目标机预编译产物”均 NOT_RUN。Full 形态的 `cargo check -p auto` 结果见下一条记录。
 
 2026-12-06 stage:work / revision:6。Full 形态 `cargo check -p auto` 通过（2 m 30 s，确认 `ape` 门控未破坏默认构建）。008 的 WinGet 适配接入本计划的 provider 接缝（提交 `a7d3ed3`），并据此修订本计划：目录视图改为适配可批量回读（`catalog_state`），映射增加可选 `version`，宿主读取加 30 s 超时（实测 `reg.exe` 会卡住）。`cargo nextest run -p auto-man-install` 在 `a7d3ed3` 上 21/21 通过（总 wall 5.2 s），新增 winget_adapter 5 例见 PLAN-008 §9。Core 统一门 `cargo tcore` 最近一次完整通过在 `72b1c82`（33 通过/1 跳过）；`a7d3ed3` 之后的重跑因机器被其他计划的长任务占用而未执行：多轮有界等待（555 s、577 s、587 s、585 s、574 s、583 s、588 s，每 20 s 复查一次，合计约 68 分钟）结束时 auto-lang PLAN-1251 的 `cargo nextest run --archive-file …` 作业（08:00 起）仍在运行，按测试纪律不抢跑、不停止他方进程。属**待补的门**，不以 crate 级结果代替。
-2026-12-06 stage:work / revision:6 补记。机器空闲后（另两轮等待 40 分钟、150 分钟结束，复查时外部编译/测试进程为 0）在 `a538dea` 上执行 `cargo tcore --no-fail-fast`：exit 0，33 通过/1 跳过，编译 10.6 s、执行 2.23 s，日志 `plan-artifacts/plan-006/auto-man/tcore-run-122130.log`。该门已在含 WinGet 适配的最新提交上关闭；此前“待补的门”条目作废。T-08 复审与 T-09 合入仍未做。T-01（Nix 代际机制）、T-03 真实验证、T-05、T-06 仍受阻于 AutoOS PLAN-088。
+2026-12-06 stage:work / revision:6 补记。机器空闲后（另两轮等待 40 分钟、150 分钟结束，复查时外部编译/测试进程为 0）在 `a538dea` 上执行 `cargo tcore --no-fail-fast`：exit 0，33 通过/1 跳过，编译 10.6 s、执行 2.23 s，日志 `plan-artifacts/plan-006/auto-man/tcore-run-122130.log`。该门已在含 WinGet 适配的最新提交上关闭；此前“待补的门”条目作废。T-08 复审与 T-09 合入仍未做。
+2026-12-06 stage:work / revision:6 自审与修复。T-08 之前做了一次只读复审（相对 `2078b81` 的全部改动），确认并修复以下缺陷，均为本计划交付面内的实现问题：
+
+| # | 位置 | 缺陷 | 修复 |
+|---|---|---|---|
+| 1 | `process.rs` `run_capture` | 宿主退出后读管道的 `join` 无上限；安装器派生子进程握着写端时 20 分钟写入上限不起作用，可无限挂起 | 退出后最多再排空 2 s（`DRAIN_GRACE`），单流读入上限 64 MiB；被弃的读线程随管道关闭结束 |
+| 2 | `provider/nix.rs` `elements` | 只解析 4 KB 尾巴，profile 约装到 15–25 个包后所有读取 `read_failed` | 读完整输出，尾巴只进错误详情 |
+| 3 | `provider/registry_win.rs` | 枚举出错时 `continue` 而索引不前进，可能死循环 | 非 `ERROR_SUCCESS` 即结束枚举 |
+| 4 | `provider/winget.rs` `observe_with` | 凭据键以 `trim_start_matches` 处理，损坏的凭据文件会 panic | 与守卫同一 `strip_prefix`，不可解则 `corrupt_state` |
+| 5 | `service.rs` `submit` | 幂等键绑定一次性 `plan_id`：同操作重新预览后带同键提交得 `idempotency_conflict`，与帮助文本相悖 | 比较操作（op + id）；同操作返回原任务，异操作仍冲突 |
+| 6 | `service.rs` `submit` | 命中已有任务时在 drive 之前返回，带 drive 的提交不推进排队任务 | 已有任务同样进入 drive |
+| 7 | `service.rs` `submit` | 任务已入库但抢锁超时 → CLI 退出 1 且丢失任务 id（`settle_created`） | worker 忙时返回收据与 `queued`；其他 drive 错误照常上报 |
+| 8 | `cmd_install.rs` `run` | 退出码看全部任务，任何历史失败使其永远退出 1（`run_failed`） | 只看本次等待执行的任务 |
+| 9 | `cmd_install.rs` `run_app` | `read_to_string` 等到 EOF，输入 `y` 回车无反应 | `read_line` |
+| 10 | `store.rs` `slot` | 每次加锁泄漏一个分配（`tasks` 轮询每次都加锁） | 每路径泄漏一次（`slot_ref`） |
+| 11 | `tests/nix_adapter.rs` | 两个故障注入测试改进程级环境而无互斥 | 加 `ENV` 互斥 |
+
+未改、留待契约负责人判断：`auto install` 的用法错误仍输出 `Code` 枚举之外的 `invalid_argument`（枚举无对应码）；`winget_real_registry_is_readable_on_this_machine` 依赖本机有机器级已装项。复审确认无问题的面：全部宿主调用为结构化 argv、无 shell；写入必经 plan → submit → 已存任务；Nix 卸载只删预览时记录的确切转义 store 路径；`tasks.json` 临时文件 + `sync_all` + rename；状态令牌为摘要；`--yes` 真实拦截；`ape` 门控不改变 Full 默认构建。
+
+测试（修复后，test profile；日志 `plan-artifacts/plan-006/auto-man/tcore-run-140652.log`）：`cargo nextest run -p auto-man-install --no-fail-fast` 24/24 通过（总 wall 0.60 s）；`cargo tcore --no-fail-fast` exit 0，34 通过/1 跳过（执行 1.82 s）；Full `cargo check -p auto` 通过（54.6 s）。
+
+| 新 case | 行为与判据 | 实测秒 | 结果 |
+|---|---|---|---|
+| core::v08_same_key_across_fresh_previews_names_the_first_task | 新预览同键→Existing、同任务并被推进；仅一个任务；异操作同键→idempotency_conflict 且未卸载 | 0.04 | pass |
+| core::v08_a_busy_worker_leaves_the_stored_task_waiting | 持锁时 `drive`→profile_busy，任务仍 queued；释放后下一 worker 执行成功 | 0.05 | pass |
+| service::settle_tests::a_busy_worker_leaves_the_submission_stored_and_queued | worker 忙→Created + queued；store 损坏不报成 queued | <0.01 | pass |
+| auto::cmd_install::tests::run_exit_code_judges_only_what_waited_for_this_run | 历史失败不算；本次等待且失败才算；无先前列表时全算 | 0.12 | pass |
+
+保留的失败记录：`v08_submission_survives_a_busy_worker`（用外部线程抢锁来构造“提交后 worker 忙”）两次得到 `Succeeded`——`drive` 在释放锁的同一瞬间的首次 `try_lock` 总是先于外部线程，竞态无法稳定构造；该用例删除，改为上面的 `settle_created` 单元测试 + 确定性的 `drive` 用例。`run_exit_code` 单元测试前两次失败为用例自身写法（缺 `target` 字段；“之后”列表里被测任务仍是 queued），修正后通过。这是自审，不替代 T-08 的独立复审；T-09 合入未做。T-01（Nix 代际机制）、T-03 真实验证、T-05、T-06 仍受阻于 AutoOS PLAN-088。
 
 ## 10. 待澄清事项
 
