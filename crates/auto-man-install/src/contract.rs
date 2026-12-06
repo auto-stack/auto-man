@@ -132,6 +132,9 @@ impl TaskState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
+    /// The request itself is malformed (an unknown op or scope, a bad
+    /// argument). Nothing was read or written.
+    InvalidArgument,
     /// The catalog id is not present in the trusted catalog.
     UnknownId,
     /// A document does not carry the expected schema identity or shape.

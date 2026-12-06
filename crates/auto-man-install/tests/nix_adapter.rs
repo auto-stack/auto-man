@@ -50,7 +50,7 @@ fn setup() -> Setup {
         dir.path().join("state"),
         dir.path().join("catalog.json"),
         vec![Box::new(nix)],
-    );
+).unwrap();
     svc.target = Target::from_env("linux", "x86_64", Some("autonix"));
     svc.lock_timeout = std::time::Duration::from_secs(5);
     Setup { _dir: dir, svc, profile }

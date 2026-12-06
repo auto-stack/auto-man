@@ -276,7 +276,6 @@ impl WingetProvider {
 
 /// The real uninstall registry. Windows reads it through the Win32 API;
 /// elsewhere there is nothing to read.
-/// Read the real uninstall registry.
 pub fn read_registry() -> Result<Arp> {
     #[cfg(windows)]
     {

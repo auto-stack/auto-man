@@ -263,3 +263,22 @@ fn v07_env_install_keeps_the_configuration_file_route() {
     }
     eprintln!("v07d {} ms", t.elapsed().as_millis());
 }
+
+/// A malformed request and an unusable state directory both answer with a
+/// contract document; neither is a panic.
+#[test]
+fn v08_bad_arguments_and_unusable_state_dir_answer_in_contract() {
+    let t = Instant::now();
+    let s = sandbox();
+    let (code, _, _, stderr) = s.run(&["install", "plan", "--op", "rm", "--id", "helix"], &[]);
+    let err: Value = serde_json::from_str(stderr.trim()).unwrap_or_else(|e| panic!("stderr is not a document: {e}: {stderr}"));
+    assert_eq!((code, err["error"]["code"].as_str()), (2, Some("invalid_argument")));
+
+    let blocker = s.dir.join("blocker");
+    std::fs::write(&blocker, b"").unwrap();
+    let (code, _, _, stderr) = s.run(&["install", "tasks"], &[("AUTO_INSTALL_STATE_DIR", &blocker.join("state").display().to_string())]);
+    let err: Value = serde_json::from_str(stderr.trim()).unwrap_or_else(|e| panic!("stderr is not a document: {e}: {stderr}"));
+    assert_eq!((code, err["error"]["code"].as_str()), (1, Some("read_failed")));
+    assert!(!stderr.contains("panicked"), "no panic: {stderr}");
+    eprintln!("v08_contract_errors {} ms", t.elapsed().as_millis());
+}

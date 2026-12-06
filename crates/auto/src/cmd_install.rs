@@ -324,7 +324,7 @@ fn usage(message: String) -> i32 {
         serde_json::json!({
             "schema_version": SCHEMA_VERSION,
             "interface": INTERFACE,
-            "error": { "code": "invalid_argument", "message": message }
+            "error": { "code": Code::InvalidArgument, "message": message }
         })
     );
     EXIT_USAGE

@@ -177,7 +177,7 @@ fn fixture(catalog: &str) -> Fixture {
     let catalog_path = dir.path().join("catalog.json");
     std::fs::write(&catalog_path, catalog).unwrap();
     let fake = FakeProvider::new();
-    let svc = InstallService::with_providers(dir.path().join("state"), catalog_path, vec![Box::new(FakeProvider(fake.clone()))]);
+    let svc = InstallService::with_providers(dir.path().join("state"), catalog_path, vec![Box::new(FakeProvider(fake.clone()))]).unwrap();
     Fixture { _dir: dir, svc, fake }
 }
 
@@ -479,13 +479,15 @@ fn v04_profile_lock_serializes_writers_across_threads() {
         f.svc.store.dir.clone(),
         f.svc.catalog_path.clone(),
         vec![Box::new(FakeProvider(f.fake.clone()))],
-    );
+    )
+    .unwrap();
     s2.lock_timeout = Duration::from_secs(5);
     let s1 = InstallService::with_providers(
         f.svc.store.dir.clone(),
         f.svc.catalog_path.clone(),
         vec![Box::new(FakeProvider(f.fake.clone()))],
-    );
+    )
+    .unwrap();
     let h1 = std::thread::spawn(move || s1.submit(&a, Some("same"), false));
     let h2 = std::thread::spawn(move || s2.submit(&b, Some("same"), false));
     let (r1, r2) = (h1.join().unwrap(), h2.join().unwrap());

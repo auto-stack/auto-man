@@ -80,6 +80,17 @@ mod settle_tests {
     }
 
     #[test]
+    fn an_uncreatable_state_dir_is_an_error_not_a_panic() {
+        let t = std::time::Instant::now();
+        let parent = tempfile::tempdir().unwrap();
+        let blocker = parent.path().join("blocker");
+        std::fs::write(&blocker, b"").unwrap();
+        let opened = InstallService::with_providers(blocker.join("state"), parent.path().join("catalog.json"), vec![]);
+        assert_eq!(opened.err().map(|e| e.code), Some(Code::ReadFailed), "a path that cannot hold the state dir is reported");
+        eprintln!("uncreatable_state_dir {} ms", t.elapsed().as_millis());
+    }
+
+    #[test]
     fn a_busy_worker_leaves_the_submission_stored_and_queued() {
         let busy = InstallError::new(Code::ProfileBusy, "held");
         let r = settle_created(receipt(), Err(busy)).unwrap();
@@ -95,16 +106,18 @@ mod settle_tests {
 impl InstallService {
     /// Production constructor for this target.
     pub fn open(state_dir: impl Into<PathBuf>, catalog_path: impl Into<PathBuf>) -> Result<Self> {
-        Ok(Self::with_providers(state_dir, catalog_path, provider::default_providers()))
+        Self::with_providers(state_dir, catalog_path, provider::default_providers())
     }
 
-    /// Constructor with explicit providers (tests, embedded hosts).
+    /// Constructor with explicit providers (tests, embedded hosts). The
+    /// state directory is created here, so this can fail like any other
+    /// write to it.
     pub fn with_providers(
         state_dir: impl Into<PathBuf>,
         catalog_path: impl Into<PathBuf>,
         providers: Vec<Box<dyn InstallProvider>>,
-    ) -> Self {
-        Self::new(TaskStore::open(state_dir).expect("state dir is creatable"), catalog_path.into(), providers)
+    ) -> Result<Self> {
+        Ok(Self::new(TaskStore::open(state_dir)?, catalog_path.into(), providers))
     }
 
     pub fn new(store: TaskStore, catalog_path: PathBuf, mut providers: Vec<Box<dyn InstallProvider>>) -> Self {

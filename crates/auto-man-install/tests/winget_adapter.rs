@@ -69,7 +69,7 @@ fn setup(extra: &[(&str, &str)]) -> Setup {
         dir.path().join("state"),
         dir.path().join("catalog.json"),
         vec![Box::new(provider)],
-    );
+).unwrap();
     svc.target = Target::from_env("windows", "x86_64", None);
     svc.lock_timeout = Duration::from_secs(5);
     // The scripted host answers `list` from the same registry file.

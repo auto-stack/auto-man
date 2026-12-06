@@ -42,7 +42,7 @@ JSON，`--format text` 为人类摘要。
 只在各自适配内解释；计划里的 provider 私有事实不入客户端文档。
 
 出错时 stderr 输出 `{schema_version, interface, error:{code,message,detail?}}`，
-退出 1。`code` 是稳定枚举：`unknown_id`、`invalid_schema`、
+退出 1。`code` 是稳定枚举：`invalid_argument`（仅参数错误，退出 2）、`unknown_id`、`invalid_schema`、
 `unsupported_scope`、`provider_unavailable`、`provider_mismatch`、
 `platform_unsupported`、`unsupported_action`、`not_managed`、`state_changed`、
 `plan_expired`、`plan_unknown`、`idempotency_conflict`、`profile_busy`、
