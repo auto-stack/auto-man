@@ -231,8 +231,6 @@ pub fn run(action: InstallAction, format: Option<crate::OutputFormat>) -> i32 {
         InstallAction::Run => {
             // Only what was waiting for this run decides the exit code; an
             // old settled failure is history, not this run's outcome.
-            // Only what was waiting for this run decides the exit code; an
-            // old settled failure is history, not this run's outcome.
             let before = service().tasks().ok();
             match service().drive() {
                 Ok(list) => {

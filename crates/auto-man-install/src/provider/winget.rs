@@ -250,7 +250,7 @@ impl WingetProvider {
                 &receipt.arp_key,
                 entry.version.as_deref().unwrap_or(""),
                 // `receipt_entry` above read this same key, so the lookup cannot miss.
-            raw.unwrap().uninstall_string.as_deref().unwrap_or(""),
+                raw.unwrap().uninstall_string.as_deref().unwrap_or(""),
             ]);
             // A receipt entry is writable: its actions mark it as ours.
             entry.actions = mapping.support.actions();

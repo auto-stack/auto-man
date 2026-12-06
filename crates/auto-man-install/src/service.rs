@@ -465,74 +465,74 @@ impl InstallService {
                 }
             } else {
                 let plan = self
-                .store
-                .take_plan(plan_id)?
-                .ok_or_else(|| InstallError::new(Code::PlanUnknown, format!("no preview `{plan_id}`; run plan again")))?;
-            if now_ms() > plan.expires_at_ms {
-                return Err(InstallError::new(
-                    Code::PlanExpired,
-                    format!("preview `{plan_id}` expired; run plan again"),
-                ));
-            }
-            let provider = self.provider_for(&plan.mapping)?;
-            let observed = provider.observe(&plan.mapping)?;
-            // Bind the re-check to the catalog the plan was made from.
-            let catalog = self.catalog()?;
-            if catalog.revision != plan.catalog_revision {
-                return Err(InstallError::new(
-                    Code::StateChanged,
-                    format!("the catalog changed since preview `{plan_id}`; run plan again"),
-                ));
-            }
-            let token = self.state_token(
-                provider.id(),
-                &plan.mapping.package_id,
-                plan.mapping.scope,
-                &observed.state_token,
-                Some(&catalog),
-            );
-            if token != plan.state_token {
-                return Err(InstallError::new(
-                    Code::StateChanged,
-                    format!("the state of `{}` changed since preview `{plan_id}`; run plan again", plan.id),
-                ));
-            }
-            let now = now_ms();
-            let task_id = new_id("job");
-            let task = Task {
-                schema_version: SCHEMA_VERSION,
-                interface: Interface,
-                task_id: task_id.clone(),
-                idempotency_key: key.map(str::to_string),
-                plan_id: plan.plan_id.clone(),
-                op: plan.op,
-                id: plan.id.clone(),
-                title: plan.title.clone(),
-                target: plan.target.clone(),
-                state: TaskState::Queued,
-                created_at_ms: now,
-                updated_at_ms: now,
-                attempts: 0,
-                state_token: Some(plan.state_token.clone()),
-                before: None,
-                after: None,
-                outcome: None,
-                failure: None,
-                recovered: false,
-                events: vec![TaskEvent { at_ms: now, state: TaskState::Queued, note: None }],
-            };
-            if let Some(k) = key {
-                file.idempotency.insert(k.to_string(), task_id.clone());
-            }
-            file.tasks.push(TaskRecord { task, mapping: plan.mapping.clone(), resolution: plan.resolution.clone() });
-            self.store.save(&file)?;
-            SubmitReceipt {
-                schema_version: SCHEMA_VERSION,
-                interface: Interface,
-                task_id,
-                status: SubmitStatus::Created,
-                state: Some(TaskState::Queued),
-            }
+                    .store
+                    .take_plan(plan_id)?
+                    .ok_or_else(|| InstallError::new(Code::PlanUnknown, format!("no preview `{plan_id}`; run plan again")))?;
+                if now_ms() > plan.expires_at_ms {
+                    return Err(InstallError::new(
+                        Code::PlanExpired,
+                        format!("preview `{plan_id}` expired; run plan again"),
+                    ));
+                }
+                let provider = self.provider_for(&plan.mapping)?;
+                let observed = provider.observe(&plan.mapping)?;
+                // Bind the re-check to the catalog the plan was made from.
+                let catalog = self.catalog()?;
+                if catalog.revision != plan.catalog_revision {
+                    return Err(InstallError::new(
+                        Code::StateChanged,
+                        format!("the catalog changed since preview `{plan_id}`; run plan again"),
+                    ));
+                }
+                let token = self.state_token(
+                    provider.id(),
+                    &plan.mapping.package_id,
+                    plan.mapping.scope,
+                    &observed.state_token,
+                    Some(&catalog),
+                );
+                if token != plan.state_token {
+                    return Err(InstallError::new(
+                        Code::StateChanged,
+                        format!("the state of `{}` changed since preview `{plan_id}`; run plan again", plan.id),
+                    ));
+                }
+                let now = now_ms();
+                let task_id = new_id("job");
+                let task = Task {
+                    schema_version: SCHEMA_VERSION,
+                    interface: Interface,
+                    task_id: task_id.clone(),
+                    idempotency_key: key.map(str::to_string),
+                    plan_id: plan.plan_id.clone(),
+                    op: plan.op,
+                    id: plan.id.clone(),
+                    title: plan.title.clone(),
+                    target: plan.target.clone(),
+                    state: TaskState::Queued,
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                    attempts: 0,
+                    state_token: Some(plan.state_token.clone()),
+                    before: None,
+                    after: None,
+                    outcome: None,
+                    failure: None,
+                    recovered: false,
+                    events: vec![TaskEvent { at_ms: now, state: TaskState::Queued, note: None }],
+                };
+                if let Some(k) = key {
+                    file.idempotency.insert(k.to_string(), task_id.clone());
+                }
+                file.tasks.push(TaskRecord { task, mapping: plan.mapping.clone(), resolution: plan.resolution.clone() });
+                self.store.save(&file)?;
+                SubmitReceipt {
+                    schema_version: SCHEMA_VERSION,
+                    interface: Interface,
+                    task_id,
+                    status: SubmitStatus::Created,
+                    state: Some(TaskState::Queued),
+                }
             }
         };
         if drive {
