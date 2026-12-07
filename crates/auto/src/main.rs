@@ -114,6 +114,7 @@ fn resolve_candidate_ui_render(
     let classify = |s: &str| match s.trim().to_ascii_lowercase().as_str() {
         "vue" => Some("vue"),
         "iced" => Some("iced"),
+        "vm" => Some("vm"),
         _ => None,
     };
     if let Some(r) = render {
@@ -141,9 +142,31 @@ fn resolve_candidate_ui_render(
 /// opposing lane variable so inherited shell env never leaks across targets.
 /// Suppresses human banner output under `--ai` / `--format json`.
 #[cfg(feature = "ace-candidate")]
-fn propagate_candidate_ui_lane(ai_mode: bool, dir: Option<&str>, render: Option<&str>) {
-    if !crate::ace_candidate::selected() {
-        return;
+fn propagate_candidate_ui_lane(
+    ai_mode: bool,
+    dir: Option<&str>,
+    render: Option<&str>,
+) -> miette::Result<()> {
+    if crate::ace_candidate::legacy_explicitly_requested() {
+        return Err(miette::miette!(
+            "ace.engine/legacy-retired: explicit AUTO_ACE_CANDIDATE=0/legacy is retired on Windows (PLAN-1275)"
+        ));
+    }
+    if let Some(unknown) = crate::ace_candidate::unknown_explicitly_requested() {
+        return Err(miette::miette!(
+            "ace.engine/unknown-engine: unknown AUTO_ACE_CANDIDATE `{unknown}` (expected `1`, `true`, `ace`, or `av`)"
+        ));
+    }
+    if let Ok(raw) = std::env::var("AUTO_UI_ACE_VUE") {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if matches!(trimmed.as_str(), "0" | "false" | "no" | "legacy" | "vm") {
+            return Err(miette::miette!(
+                "ace.vue/legacy-retired: AUTO_UI_ACE_VUE={raw} is retired on Windows; omit it or set `1`"
+            ));
+        }
+    }
+    if !crate::ace_candidate::selected() && !cfg!(windows) {
+        return Ok(());
     }
     match resolve_candidate_ui_render(dir, render) {
         Ok(Some("vue")) => {
@@ -160,8 +183,14 @@ fn propagate_candidate_ui_lane(ai_mode: bool, dir: Option<&str>, render: Option<
                 println!("  ACE iced lane: AUTO_UI_ENGINE=a2r (A2R via auto-ui-tool)");
             }
         }
+        Ok(Some("vm")) if cfg!(windows) => {
+            return Err(miette::miette!(
+                "ace.ui/vm-retired: renderer `vm` is retired on Windows; use `av`, `iced`, or `vue`"
+            ));
+        }
         _ => {}
     }
+    Ok(())
 }
 
 /// 候选腿未实现、必须具名拒绝的 run 家族子命令（`None` = 走既有分派）。
@@ -364,7 +393,7 @@ fn real_main(cli: Cli) -> Result<()> {
             lenient,
         }) => {
             #[cfg(feature = "ace-candidate")]
-            propagate_candidate_ui_lane(ai_mode, dir.as_deref(), render.as_deref());
+            propagate_candidate_ui_lane(ai_mode, dir.as_deref(), render.as_deref())?;
             cmd_build::run(
                 ai_mode,
                 cmd_build::Args {
@@ -499,7 +528,7 @@ fn real_main(cli: Cli) -> Result<()> {
             // auto-ui-tool（Vue ⇒ `AUTO_UI_ACE_VUE=1`；Iced ⇒ `AUTO_UI_ENGINE=a2r`）。
             // 车道缺席时工具必须具名拒绝，不静默落 legacy。
             #[cfg(feature = "ace-candidate")]
-            propagate_candidate_ui_lane(ai_mode, dir.as_deref(), render.as_deref());
+            propagate_candidate_ui_lane(ai_mode, dir.as_deref(), render.as_deref())?;
             cmd_run::run_project(
                 ai_mode,
                 cmd_run::ProjectArgs {
@@ -831,7 +860,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 println_logo();
             }
             #[cfg(feature = "ace-candidate")]
-            propagate_candidate_ui_lane(ai_mode, dir.as_deref(), render.as_deref());
+            propagate_candidate_ui_lane(ai_mode, dir.as_deref(), render.as_deref())?;
             let dir_str = dir.unwrap_or_else(|| ".".to_string());
             let config = load_am_config().unwrap_or_default();
             let mut am = auto_man_runtime::Automan::new(&dir_str, config).map_err(|e| {

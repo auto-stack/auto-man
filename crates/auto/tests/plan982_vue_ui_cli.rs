@@ -435,3 +435,49 @@ fn p982_vue_cli_bad_source_preserves_old_artifacts_and_recovers() {
     );
     assert!(rec_ok, "recovery vue build --gen-only failed:\n{rec_log}");
 }
+
+#[cfg(windows)]
+#[test]
+fn p1275_windows_vue_retired_knobs_refused() {
+    let root = stage_examples("p1275-neg", &["005-login"]);
+    let proj = root.join("examples/ui/005-login");
+
+    let out_vue_0 = Command::new(env!("CARGO_BIN_EXE_auto"))
+        .args(["build", "-r", "vue"])
+        .current_dir(&proj)
+        .env("AUTO_UI_ACE_VUE", "0")
+        .env_remove("AUTO_ACE_CANDIDATE")
+        .output()
+        .expect("spawn auto build");
+    assert!(!out_vue_0.status.success(), "AUTO_UI_ACE_VUE=0 must fail");
+    let log_vue_0 = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out_vue_0.stdout),
+        String::from_utf8_lossy(&out_vue_0.stderr)
+    );
+    assert!(
+        log_vue_0.contains("ace.vue/legacy-retired"),
+        "expected ace.vue/legacy-retired, got:\n{log_vue_0}"
+    );
+
+    let out_cand_0 = Command::new(env!("CARGO_BIN_EXE_auto"))
+        .args(["build", "-r", "vue"])
+        .current_dir(&proj)
+        .env("AUTO_ACE_CANDIDATE", "0")
+        .env_remove("AUTO_UI_ACE_VUE")
+        .output()
+        .expect("spawn auto build");
+    assert!(
+        !out_cand_0.status.success(),
+        "AUTO_ACE_CANDIDATE=0 must fail"
+    );
+    let log_cand_0 = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out_cand_0.stdout),
+        String::from_utf8_lossy(&out_cand_0.stderr)
+    );
+    assert!(
+        log_cand_0.contains("ace.engine/legacy-retired"),
+        "expected ace.engine/legacy-retired, got:\n{log_cand_0}"
+    );
+}

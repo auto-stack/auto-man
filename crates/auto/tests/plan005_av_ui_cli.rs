@@ -613,8 +613,8 @@ fn p005_v02_backend_demo_merged_reads_real_backend() {
     let _ = std::fs::remove_dir_all(&root73);
 }
 
-/// V-03 control: with a clean environment `-r vm` still runs the legacy dynamic
-/// UI path — no ACE entry trace is written and no AV banner is printed.
+/// V-03 control: on Windows `-r vm` is retired (`ace.ui/vm-retired`, PLAN-1275);
+/// on non-Windows it still runs the legacy dynamic UI path.
 #[test]
 fn p005_v03_vm_control_is_legacy_vm_not_av() {
     let started = Instant::now();
@@ -622,6 +622,33 @@ fn p005_v03_vm_control_is_legacy_vm_not_av() {
     let root = stage_counter("v03-vm");
     let trace = root.join("trace.jsonl");
     let proj = root.join("examples/ui/002-counter");
+    if cfg!(windows) {
+        let out = run_cli(
+            &proj,
+            &["run", "-r", "vm"],
+            &[
+                ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+                ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+            ],
+            None,
+        );
+        report("p005_v03_vm_control_is_legacy_vm_not_av", started.elapsed());
+        assert!(
+            !out.success,
+            "`auto run -r vm` must be refused on Windows:\n{}",
+            out.log
+        );
+        assert!(
+            out.log.contains("ace.ui/vm-retired"),
+            "expected ace.ui/vm-retired refusal:\n{}",
+            out.log
+        );
+        assert!(
+            !trace.exists(),
+            "no ACE entry trace may be written when `-r vm` is refused"
+        );
+        return;
+    }
     let out = run_cli(
         &proj,
         &["run", "-r", "vm"],

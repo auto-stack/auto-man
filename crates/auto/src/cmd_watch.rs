@@ -285,8 +285,15 @@ fn rebuild_front_file(
     cache: &mut WatchCache,
 ) -> Result<bool, String> {
     #[cfg(feature = "ace-candidate")]
-    if crate::ace_candidate::selected() {
-        let path_key = at_path.to_string_lossy().to_string();
+    {
+        if crate::ace_candidate::legacy_explicitly_requested() {
+            return Err(
+                "ace.engine/legacy-retired: explicit AUTO_ACE_CANDIDATE=0/legacy is retired on Windows (PLAN-1275)"
+                    .into(),
+            );
+        }
+        if crate::ace_candidate::selected() || cfg!(windows) {
+            let path_key = at_path.to_string_lossy().to_string();
         let content = std::fs::read_to_string(at_path)
             .map_err(|e| format!("Failed to read {}: {}", at_path.display(), e))?;
         let content_hash = hash_string(&content);
@@ -316,6 +323,7 @@ fn rebuild_front_file(
             elapsed.as_secs_f64() * 1000.0
         );
         return Ok(true);
+        }
     }
     let _ = project_dir;
     rebuild_single_file(at_path, output_dir, cache)

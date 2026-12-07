@@ -104,20 +104,38 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
         #[cfg(feature = "ui-extra")]
         if let Ok(code) = std::fs::read_to_string(&path) {
             if auto_ui_runtime::has_ui_keywords(&code) {
-                auto_lang_core::set_script_args(script_args.clone());
-                let result =
-                    auto_ui_runtime::run_file_dynamic_ui(&code, Some(&path)).map_err(|e| {
-                        if ai_mode {
-                            eprintln!("{}", format_error_json(&e));
-                            std::process::exit(1);
-                        }
-                        to_miette_err(e)
-                    })?;
-                output_success(ai_mode, &result);
-                if !ai_mode {
-                    println!();
+                #[cfg(windows)]
+                {
+                    let _ = script_args;
+                    return Err(miette::miette!(
+                        "ace.ui/vm-retired: legacy dynamic UI interpreter is retired on Windows; run a UI project with `auto run -r av`, `auto run -r iced`, or `auto run -r vue`"
+                    ));
                 }
-                return Ok(true);
+                #[cfg(not(windows))]
+                {
+                    if matches!(
+                        std::env::var("AUTO_UI_ENGINE").ok().as_deref(),
+                        Some("vm" | "legacy")
+                    ) {
+                        return Err(miette::miette!(
+                            "ace.ui/vm-retired: AUTO_UI_ENGINE=vm/legacy is retired on Windows"
+                        ));
+                    }
+                    auto_lang_core::set_script_args(script_args.clone());
+                    let result =
+                        auto_ui_runtime::run_file_dynamic_ui(&code, Some(&path)).map_err(|e| {
+                            if ai_mode {
+                                eprintln!("{}", format_error_json(&e));
+                                std::process::exit(1);
+                            }
+                            to_miette_err(e)
+                        })?;
+                    output_success(ai_mode, &result);
+                    if !ai_mode {
+                        println!();
+                    }
+                    return Ok(true);
+                }
             }
         }
         let result = auto_lang_core::run_file_with_args(&path, script_args).map_err(|e| {
