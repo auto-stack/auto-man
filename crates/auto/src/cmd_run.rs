@@ -47,6 +47,12 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
         ));
     }
     #[cfg(feature = "ace-candidate")]
+    if let Some(unknown) = crate::ace_candidate::unknown_explicitly_requested() {
+        return Err(miette::miette!(
+            "ace.engine/unknown-engine: unknown AUTO_ACE_CANDIDATE `{unknown}` (expected `1`, `true`, `ace`, or `av`)"
+        ));
+    }
+    #[cfg(feature = "ace-candidate")]
     if crate::ace_candidate::script_face_selected() {
         if let Some(path) = file.as_ref() {
             #[cfg(feature = "ui-extra")]

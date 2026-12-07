@@ -94,6 +94,22 @@ pub(crate) fn legacy_explicitly_requested() -> bool {
         .unwrap_or(false)
 }
 
+/// PLAN-1274 (CLI-01): returns the unknown `AUTO_ACE_CANDIDATE` value if set to an
+/// unrecognized non-empty string (never silently falls back to legacy).
+pub(crate) fn unknown_explicitly_requested() -> Option<String> {
+    let raw = std::env::var(SELECT_ENV).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "1" | "true" | "yes" | "ace" | "av" | "0" | "false" | "no" | "legacy" | "vm") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// PLAN-982（Q-982-2 车道裁定 (a) 第二步收官，round 199 默认切换收尾刀）：
 /// **脚本面**（`auto <file.at>`）的默认执行入口在 Windows（本 feature 构建内、
 /// `AUTO_ACE_CANDIDATE` 未设）翻转为 ACE **sys 车道**——round-198 完整兼容门

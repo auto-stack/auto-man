@@ -475,36 +475,31 @@ fn rebuild_backend_file(at_path: &Path, cache: &mut WatchCache) -> Result<(), St
 
     // Transpile .at → Rust: validate explicit engine env and route through ACE A2R.
     auto_man_runtime::rust_engine::validate_choice()?;
-    let path_str = at_path.to_string_lossy().to_string();
     let rust_code = {
         #[cfg(feature = "ace-candidate")]
         {
-            if crate::ace_candidate::selected() {
-                let module = at_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("back");
-                let files = auto_man_runtime::rust_engine::render_files(&content, module, "d_main")
-                    .map_err(|(code, msg)| {
-                        format!("ace.watch/a2r {}: {code}: {msg}", at_path.display())
-                    })?;
-                files
-                    .into_iter()
-                    .find(|(name, _)| name.ends_with(".rs"))
-                    .map(|(_, body)| body)
-                    .ok_or_else(|| {
-                        format!(
-                            "ace.watch/a2r {}: renderer emitted no .rs output",
-                            at_path.display()
-                        )
-                    })?
-            } else {
-                auto_lang_core::trans_rust(&path_str)
-                    .map_err(|e| format!("Failed to transpile {}: {}", at_path.display(), e))?
-            }
+            let module = at_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("back");
+            let files = auto_man_runtime::rust_engine::render_files(&content, module, "d_main")
+                .map_err(|(code, msg)| {
+                    format!("ace.watch/a2r {}: {code}: {msg}", at_path.display())
+                })?;
+            files
+                .into_iter()
+                .find(|(name, _)| name.ends_with(".rs"))
+                .map(|(_, body)| body)
+                .ok_or_else(|| {
+                    format!(
+                        "ace.watch/a2r {}: renderer emitted no .rs output",
+                        at_path.display()
+                    )
+                })?
         }
         #[cfg(not(feature = "ace-candidate"))]
         {
+            let path_str = at_path.to_string_lossy().to_string();
             auto_lang_core::trans_rust(&path_str)
                 .map_err(|e| format!("Failed to transpile {}: {}", at_path.display(), e))?
         }
