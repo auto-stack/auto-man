@@ -227,6 +227,31 @@ pub(crate) fn gdscript(ai_mode: bool, path: String) -> miette::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "ace-candidate")]
+fn refuse_deferred_godot_if_ace(ai_mode: bool, target: &str) -> miette::Result<()> {
+    if crate::ace_candidate::selected() {
+        let code = "ace.target/deferred";
+        let message = format!(
+            "target `{target}` (Godot/GDScript/TSCN) is deferred past M2 per M2-TARGET-SCOPE-20261116; \
+             refusing instead of falling back to the legacy emitter"
+        );
+        if ai_mode {
+            eprintln!(
+                "{}",
+                serde_json::json!({"status": "error", "code": code, "message": message})
+            );
+            std::process::exit(1);
+        }
+        return Err(miette::miette!("{code}: {message}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "ace-candidate"))]
+fn refuse_deferred_godot_if_ace(_ai_mode: bool, _target: &str) -> miette::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette::Result<()> {
     match target {
         TransTarget::Ts { output } => {
@@ -333,6 +358,7 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             }
         }
         TransTarget::Gd { output } => {
+            refuse_deferred_godot_if_ace(ai_mode, "gd")?;
             let gd = auto_lang_core::trans_gdscript(path.as_str()).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&e));
@@ -348,6 +374,7 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             }
         }
         TransTarget::Tscn { output } => {
+            refuse_deferred_godot_if_ace(ai_mode, "tscn")?;
             let tscn = auto_lang_core::trans_tscn(path.as_str()).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&e));
@@ -364,6 +391,7 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             }
         }
         TransTarget::Godot { output: _ } => {
+            refuse_deferred_godot_if_ace(ai_mode, "godot")?;
             // trans_godot writes <base>.tscn and <base>.gd next to the source.
             let msg = auto_lang_core::trans_godot(path.as_str()).map_err(|e| {
                 if ai_mode {

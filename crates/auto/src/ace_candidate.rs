@@ -266,7 +266,11 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
         cancel: Some(cancel.as_ref()),
         ..AceRequest::simple(&source)
     };
-    let report = match read_piped_stdin().filter(|_| main_takes_single_str_param(&source)) {
+    let report = match if main_takes_single_str_param(&source) {
+        read_piped_stdin()
+    } else {
+        None
+    } {
         Some(input) => run_ace_text(AceEngineChoice::AceAV, &request, &[input.as_bytes()]),
         None => run_ace(AceEngineChoice::AceAV, &request),
     };
@@ -524,7 +528,11 @@ fn run_sys_script_lane(
     // pipe only when the entry is exactly-one-borrowed-`str` (mechanical scan,
     // `text_route_param` discipline); the RUNTIME is the authority — the door's
     // entry-unit check (`ac.runtime.text.v1` + all-StrView) names any mismatch.
-    let stdin_text = read_piped_stdin().filter(|_| main_takes_single_str_param(&source));
+    let stdin_text = if main_takes_single_str_param(&source) {
+        read_piped_stdin()
+    } else {
+        None
+    };
     let stdin_bytes = stdin_text.as_ref().map(|t| t.len()).unwrap_or(0);
 
     let request = AceRequest {
