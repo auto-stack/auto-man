@@ -80,7 +80,10 @@ pub fn serve_project_with_api(
     api: Option<&Path>,
 ) -> Result<i32, String> {
     match server {
-        "vm" => serve_vm(project_dir, config),
+        "vm" => Err(
+            "ace.service/vm-retired: `--server vm` is retired on Windows; use `--server av`, `av-direct`, or `rust`"
+                .to_string(),
+        ),
         "rust" => serve_rust(project_dir, config),
         // PLAN-983 C0（用户裁定）：`av` 轨=**auto-web AV 服务宿主**，同一份
         // `#[api]` AV 源经文件通道引擎执行；`--api` 可显式指定源。
@@ -1156,6 +1159,7 @@ fn render_ace_value(value: &auto_lang_core::AceValue) -> String {
 // VM 轨：进程内 VM 网络服务
 // ============================================================================
 
+#[allow(dead_code)]
 fn serve_vm(project_dir: &Path, config: HttpServiceConfig) -> Result<i32, String> {
     let api_path = auto_lang_core::config::resolve_back_api(project_dir).ok_or_else(|| {
         format!(

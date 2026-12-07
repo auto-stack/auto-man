@@ -281,6 +281,8 @@ def stage_sources(stage: Path, profile: str) -> dict:
     clean_tree(LANG / "vendor/autodown-test-parser", sdk / "vendor/autodown-test-parser")
     if profile == "ace-candidate":
         clean_tree(LANG / "experimental/ace", sdk / "experimental/ace")
+        for rel in sorted({p["installed_path"] for p in packages if p["installed_path"].startswith("experimental/") and not p["installed_path"].startswith("experimental/ace/")}):
+            clean_tree(LANG / rel, sdk / rel)
         for patch_name in ("iced_widget", "iced_wgpu"):
             src_patch = UI / "crates/patches" / patch_name
             dst_patch = sdk / "crates/patches" / patch_name

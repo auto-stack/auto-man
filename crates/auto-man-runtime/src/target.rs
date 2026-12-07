@@ -65,7 +65,8 @@ impl TargetEffects for Target {
         // PLAN-982 / PLAN-1188：项目构建面遵守显式引擎选择，按受控工程根保留层级
         // 模块身份（`<dir>/<file>.at` → `<dir>.<file>`、`<dir>/mod.at` → `<dir>`），
         // 原子发布 `rust/src/` 并在失败时保留前一版；绝不静默回退旧转译。
-        if self.lang.as_str() == "rust" && crate::rust_engine::ace_a2r_selected() {
+        if self.lang.as_str() == "rust" {
+            crate::rust_engine::validate_choice()?;
             crate::rust_engine::note_ace_a2r_dispatch();
             crate::rust_engine::write_proof_if_requested();
             if self.autos.len() > 1 {

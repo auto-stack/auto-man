@@ -173,22 +173,8 @@ fn rust_via_a2r(ai_mode: bool, _path: String) -> miette::Result<()> {
     Err(miette::miette!("ace.rust/executor-unavailable: {message}"))
 }
 pub(crate) fn rust(ai_mode: bool, path: String) -> miette::Result<()> {
-    // PLAN-982 982/RUST：显式引擎选择。A2R 选中时走宿主驱动（无缓存、确定性
-    // FileSet），并把**真实派发**记进观测；未选中时行为与旧路径完全一致。
-    if auto_man_runtime::rust_engine::ace_a2r_selected() {
-        return rust_via_a2r(ai_mode, path);
-    }
-    auto_man_runtime::rust_engine::note_legacy_dispatch();
-    auto_man_runtime::rust_engine::write_proof_if_requested();
-    let r = auto_lang_core::trans_rust(path.as_str()).map_err(|e| {
-        if ai_mode {
-            eprintln!("{}", format_error_json(&e));
-            std::process::exit(1);
-        }
-        to_miette_err(e)
-    })?;
-    output_success(ai_mode, &r);
-    Ok(())
+    auto_man_runtime::rust_engine::validate_choice().map_err(|e| miette::miette!("{e}"))?;
+    rust_via_a2r(ai_mode, path)
 }
 
 pub(crate) fn python(ai_mode: bool, path: String) -> miette::Result<()> {
@@ -286,46 +272,11 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             }
         }
         TransTarget::Rust { output, merge } => {
-            // 同一回执面：这条路径也把真实派发记下来（旧路径不静默）。
-            if !auto_man_runtime::rust_engine::ace_a2r_selected() {
-                auto_man_runtime::rust_engine::note_legacy_dispatch();
-                auto_man_runtime::rust_engine::write_proof_if_requested();
-            }
+            auto_man_runtime::rust_engine::validate_choice().map_err(|e| miette::miette!("{e}"))?;
             if merge {
-                // PLAN-982 982/RUST：A2R 的 merge 面 = 三件套**模块内联**成单个 .rs
-                //（生成文本一字不改；只过滤 wrapper 的模块声明与 use）。
-                if auto_man_runtime::rust_engine::ace_a2r_selected() {
-                    return rust_merged_via_a2r(ai_mode, path.as_str(), output.as_deref());
-                }
-                let merged = auto_lang_core::trans_rust_merged(path.as_str()).map_err(|e| {
-                    if ai_mode {
-                        eprintln!("{}", format_error_json(&e));
-                        std::process::exit(1);
-                    }
-                    to_miette_err(e)
-                })?;
-                let content = String::from_utf8_lossy(&merged);
-                if let Some(out) = output {
-                    std::fs::write(&out, &*merged)
-                        .map_err(|e| miette::miette!("Failed to write: {}", e))?;
-                    println!("[trans] {} -> {} (merged)", path, out);
-                } else {
-                    output_success(ai_mode, &content);
-                }
-            } else {
-                let r = auto_lang_core::trans_rust(path.as_str()).map_err(|e| {
-                    if ai_mode {
-                        eprintln!("{}", format_error_json(&e));
-                        std::process::exit(1);
-                    }
-                    to_miette_err(e)
-                })?;
-                if let Some(_out) = output {
-                    println!("{}", r);
-                } else {
-                    output_success(ai_mode, &r);
-                }
+                return rust_merged_via_a2r(ai_mode, path.as_str(), output.as_deref());
             }
+            return rust_via_a2r(ai_mode, path);
         }
         TransTarget::Python { output } => {
             let py = auto_lang_core::trans_python(path.as_str()).map_err(|e| {

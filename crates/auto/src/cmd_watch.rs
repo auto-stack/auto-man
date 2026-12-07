@@ -473,8 +473,8 @@ fn rebuild_backend_file(at_path: &Path, cache: &mut WatchCache) -> Result<(), St
 
     let start = std::time::Instant::now();
 
-    // Transpile .at → Rust: under `ace-candidate`, route through the ACE A2R
-    // renderer (zero legacy `trans_rust` fallback); otherwise keep legacy path.
+    // Transpile .at → Rust: validate explicit engine env and route through ACE A2R.
+    auto_man_runtime::rust_engine::validate_choice()?;
     let path_str = at_path.to_string_lossy().to_string();
     let rust_code = {
         #[cfg(feature = "ace-candidate")]

@@ -340,19 +340,23 @@ fn p982_a_bad_config_refuses_before_any_write() {
 fn p982_a_candidate_never_falls_back_to_legacy() {
     let script = fixture("proj-a/main.at");
 
-    // Arm 1 — the LEGACY engine runs this exact command (argv pass-through is
-    // its documented behaviour). This arm is the oracle: the command is
-    // runnable, so a refusal under the candidate cannot be blamed on the input.
+    // Arm 1 — Explicit legacy selection (`AUTO_ACE_CANDIDATE=0`) is retired on
+    // Windows (PLAN-1274 CLI-01) and must refuse by name with zero dispatch.
     let legacy = run(&script, false, &["p982-extra"], &[]);
     assert!(
-        legacy.output.status.success(),
-        "the legacy arm must run the same command.\nstdout:\n{}\nstderr:\n{}",
+        !legacy.output.status.success(),
+        "explicit legacy selection must be retired and fail non-zero.\nstdout:\n{}\nstderr:\n{}",
         legacy.stdout(),
         legacy.stderr()
     );
     assert!(
-        legacy.stdout().contains("42"),
-        "the legacy arm observes the script output: {}",
+        legacy.all().contains("ace.engine/legacy-retired"),
+        "expected ace.engine/legacy-retired, got: {}",
+        legacy.all()
+    );
+    assert!(
+        !legacy.stdout().contains("42"),
+        "retired legacy arm must not execute the script: {}",
         legacy.stdout()
     );
 
@@ -391,17 +395,17 @@ fn p982_a_candidate_never_falls_back_to_legacy() {
         dump.stdout()
     );
 
-    // The legacy arm keeps the inspection surface working when the candidate
-    // is not selected (the gate must not regress the default behaviour).
+    // Explicit `AUTO_ACE_CANDIDATE=0` is retired even when `--dump-lowered` is passed.
     let legacy_dump = run(&script, false, &["--dump-lowered"], &[]);
     assert!(
-        legacy_dump.output.status.success(),
-        "the legacy dump-lowered surface still works: {}",
+        !legacy_dump.output.status.success(),
+        "retired legacy arm must refuse even with --dump-lowered: {}",
         legacy_dump.all()
     );
     assert!(
-        !legacy_dump.stdout().trim().is_empty(),
-        "the legacy dump-lowered surface still prints lowering"
+        legacy_dump.all().contains("ace.engine/legacy-retired"),
+        "expected ace.engine/legacy-retired, got: {}",
+        legacy_dump.all()
     );
 }
 

@@ -87,6 +87,13 @@ pub(crate) fn explicitly_selected() -> bool {
         .unwrap_or(false)
 }
 
+/// PLAN-1274 (CLI-01): whether `AUTO_ACE_CANDIDATE` explicitly requests legacy VM.
+pub(crate) fn legacy_explicitly_requested() -> bool {
+    std::env::var(SELECT_ENV)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "legacy" | "vm"))
+        .unwrap_or(false)
+}
+
 /// PLAN-982（Q-982-2 车道裁定 (a) 第二步收官，round 199 默认切换收尾刀）：
 /// **脚本面**（`auto <file.at>`）的默认执行入口在 Windows（本 feature 构建内、
 /// `AUTO_ACE_CANDIDATE` 未设）翻转为 ACE **sys 车道**——round-198 完整兼容门

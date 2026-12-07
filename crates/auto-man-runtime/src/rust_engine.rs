@@ -509,13 +509,58 @@ static LEGACY_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// 环境变量名（显式选择/对照）。
 pub const RUST_ENGINE_ENV: &str = "AUTO_ACE_RUST";
 
+/// 校验后的 Rust 转译引擎选择（显式 `legacy`/`vm` 或未知取值均具名拒绝，无静默回退）。
+pub fn validate_choice() -> Result<RustEngineChoice, String> {
+    if let Ok(v) = std::env::var(RUST_ENGINE_ENV) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return match trimmed {
+                "1" | "true" | "yes" | "ace" | "a2r" | "ace-a2r" => Ok(RustEngineChoice::AceA2r),
+                "legacy" | "0" | "false" | "vm" => Err(format!(
+                    "ace.rust/legacy-retired: {RUST_ENGINE_ENV}={trimmed} is retired on Windows; use `ace` or `a2r`"
+                )),
+                other => Err(format!(
+                    "ace.rust/unknown-engine: unknown {RUST_ENGINE_ENV} `{other}` (expected `ace`, `a2r`, or `ace-a2r`)"
+                )),
+            };
+        }
+    }
+    if let Ok(v) = std::env::var("AUTO_RUST_ENGINE") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return match trimmed {
+                "1" | "true" | "yes" | "ace" | "a2r" | "ace-a2r" => Ok(RustEngineChoice::AceA2r),
+                "legacy" | "0" | "false" | "vm" => Err(format!(
+                    "ace.rust/legacy-retired: AUTO_RUST_ENGINE={trimmed} is retired on Windows; use `ace` or `a2r`"
+                )),
+                other => Err(format!(
+                    "ace.rust/unknown-engine: unknown AUTO_RUST_ENGINE `{other}` (expected `ace`, `a2r`, or `ace-a2r`)"
+                )),
+            };
+        }
+    }
+    if renderer_installed() {
+        Ok(RustEngineChoice::AceA2r)
+    } else {
+        Err("ace.rust/renderer-unregistered: no ACE A2R renderer is installed in this build".into())
+    }
+}
+
 /// 当前选择。
 pub fn choice() -> RustEngineChoice {
     match std::env::var(RUST_ENGINE_ENV).as_deref() {
-        Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2r") => RustEngineChoice::AceA2r,
+        Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2r") | Ok("ace-a2r") => {
+            RustEngineChoice::AceA2r
+        }
         Ok("legacy") | Ok("0") | Ok("false") | Ok("vm") => RustEngineChoice::Legacy,
-        // 未设置或未知取值：保持现状（旧路径），绝不静默切到 A2R。
-        _ => RustEngineChoice::Legacy,
+        // PLAN-1274 (CLI-04): 默认在已安装 A2R 渲染器时走 ACE A2R；隔离 lib 测试未装渲染器时保持 Legacy。
+        _ => {
+            if renderer_installed() {
+                RustEngineChoice::AceA2r
+            } else {
+                RustEngineChoice::Legacy
+            }
+        }
     }
 }
 
@@ -698,9 +743,15 @@ mod tests {
         let (ace, legacy, name) = observation();
         assert_eq!((ace, legacy, name), (1, 1, "a2r"));
 
-        // 未知取值：保持现状（旧路径），不静默切 A2R。
+        // 未知取值：validate_choice 具名拒绝，choice() 在无渲染器时保持现状。
         std::env::set_var(RUST_ENGINE_ENV, "not-an-engine");
-        assert_eq!(choice(), RustEngineChoice::Legacy);
+        assert!(validate_choice()
+            .unwrap_err()
+            .contains("ace.rust/unknown-engine"));
+        std::env::set_var(RUST_ENGINE_ENV, "legacy");
+        assert!(validate_choice()
+            .unwrap_err()
+            .contains("ace.rust/legacy-retired"));
         std::env::remove_var(RUST_ENGINE_ENV);
     }
 

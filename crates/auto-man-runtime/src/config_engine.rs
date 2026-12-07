@@ -25,43 +25,35 @@ static OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static ACE_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 static LEGACY_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 
-/// 本进程这一跑用哪个引擎（显式覆盖 → 环境 → 桥是否已装）。
-pub fn choice() -> ConfigEngineChoice {
+/// 校验后的配置引擎选择（显式 `legacy`/`vm` 或未知取值均具名拒绝，无静默回退）。
+pub fn validated_choice() -> AutoResult<ConfigEngineChoice> {
     match OVERRIDE.load(Ordering::Relaxed) {
-        1 => return ConfigEngineChoice::AceAv,
-        2 => return ConfigEngineChoice::LegacyVm,
+        1 => return Ok(ConfigEngineChoice::AceAv),
+        2 => return Ok(ConfigEngineChoice::LegacyVm),
         _ => {}
     }
     if let Ok(v) = std::env::var("AUTO_CONFIG_ENGINE") {
-        match v.as_str() {
-            "legacy" | "vm" => return ConfigEngineChoice::LegacyVm,
-            // 显式 ACE：即使本构建没装桥也走 ACE（失败具名），不静默回退。
-            "av" | "ace" => return ConfigEngineChoice::AceAv,
-            _ => {}
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return match trimmed {
+                "legacy" | "vm" => Err(format!(
+                    "ace.config/legacy-retired: AUTO_CONFIG_ENGINE={trimmed} is retired on Windows; use `av`"
+                )
+                .into()),
+                "av" | "ace" => Ok(ConfigEngineChoice::AceAv),
+                other => Err(format!(
+                    "ace.config/unknown-engine: unknown AUTO_CONFIG_ENGINE `{other}` (expected `av` or `ace`)"
+                )
+                .into()),
+            };
         }
     }
-    if auto_lang_core::ace_executor_installed() {
-        ConfigEngineChoice::AceAv
-    } else {
-        // 没有执行桥的宿主（例如只链接 SDK 的库、或未开 `ace-candidate` 的
-        // 默认 `auto` 构建）：legacy 是**环境事实**，不是语义回退——桥装上后
-        // 同一路径立即走 ACE。这条选择必须**可观测**（B-CONFIG-R F-982B-03）：
-        // 每次进程只提示一次，避免每份 pac 都刷屏。
-        note_legacy_fallback_once();
-        ConfigEngineChoice::LegacyVm
-    }
+    Ok(ConfigEngineChoice::AceAv)
 }
 
-/// 无桥 ⇒ legacy 的一次性提示（stderr；不改变控制流、不静默）。
-fn note_legacy_fallback_once() {
-    static NOTICE: std::sync::Once = std::sync::Once::new();
-    NOTICE.call_once(|| {
-        eprintln!(
-            "auto.config/engine: no ACE configuration executor is installed in this build; \
-             the legacy configuration engine serves pac documents (named boundary, \
-             AUTO_CONFIG_ENGINE=av refuses instead of falling back)"
-        );
-    });
+/// 本进程这一跑用哪个引擎（显式覆盖 → 环境 → 默认 `AceAv`）。
+pub fn choice() -> ConfigEngineChoice {
+    validated_choice().unwrap_or(ConfigEngineChoice::AceAv)
 }
 
 /// 当前选择的引擎名（`av` / `legacy`），收据与日志用。
@@ -119,16 +111,16 @@ fn note(choice: ConfigEngineChoice) {
     }
 }
 
-/// 读一份 pac 文档（`pac.at`）——引擎按 [`choice`]，不静默回退。
+/// 读一份 pac 文档（`pac.at`）——引擎按 [`validated_choice`]，不静默回退。
 pub fn parse_file(path: &Path, args: &Obj) -> AutoResult<AutoConfig> {
-    let engine = choice();
+    let engine = validated_choice()?;
     note(engine);
     AutoConfig::from_file_with_engine(path, args, engine)
 }
 
-/// 读一段配置源码——引擎按 [`choice`]，不静默回退。
+/// 读一段配置源码——引擎按 [`validated_choice`]，不静默回退。
 pub fn parse_code(code: impl Into<String>, args: &Obj) -> AutoResult<AutoConfig> {
-    let engine = choice();
+    let engine = validated_choice()?;
     note(engine);
     AutoConfig::from_code_with_engine(code, args, engine)
 }
@@ -149,8 +141,8 @@ mod tests {
         set_choice_for_test(Some(ConfigEngineChoice::LegacyVm));
         assert_eq!(engine_name(), "legacy");
         set_choice_for_test(None);
-        // 无桥宿主 ⇒ legacy（本测试进程没装 ACE 执行桥）。
-        assert_eq!(engine_name(), "legacy");
+        // 默认选择 ACE AV（不再静默回退 legacy）。
+        assert_eq!(engine_name(), "av");
     }
 
     #[test]
@@ -189,7 +181,11 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_choice_for_test(None);
         std::env::set_var("AUTO_CONFIG_ENGINE", "legacy");
-        assert_eq!(engine_name(), "legacy");
+        let err = validated_choice().expect_err("legacy must be retired");
+        assert!(format!("{err}").contains("ace.config/legacy-retired"));
+        std::env::set_var("AUTO_CONFIG_ENGINE", "vm");
+        let err_vm = validated_choice().expect_err("vm must be retired");
+        assert!(format!("{err_vm}").contains("ace.config/legacy-retired"));
         std::env::set_var("AUTO_CONFIG_ENGINE", "av");
         assert_eq!(
             engine_name(),
@@ -197,8 +193,8 @@ mod tests {
             "an explicit ACE selection must not be downgraded to legacy"
         );
         std::env::set_var("AUTO_CONFIG_ENGINE", "not-an-engine");
-        // 未知取值：回到环境事实（本测试进程无桥 ⇒ legacy），但绝不静默改成 av。
-        assert_eq!(engine_name(), "legacy");
+        let err_unk = validated_choice().expect_err("unknown engine must fail");
+        assert!(format!("{err_unk}").contains("ace.config/unknown-engine"));
         std::env::remove_var("AUTO_CONFIG_ENGINE");
     }
 }

@@ -71,10 +71,6 @@ fn run(
     child.wait_with_output().expect("wait auto")
 }
 
-fn stdout_of(out: &Output) -> Vec<u8> {
-    out.stdout.clone()
-}
-
 const ZERO: &str = "fn main() int { return 42 }\n";
 const PRINT_ONLY: &str = "fn main() int { print(42)\n    return 7 }\n";
 const BAD: &str = "fn main( int { return 1 }\n";
@@ -97,29 +93,25 @@ fn p982_default_switch_byte_parity_with_legacy() {
             None,
         );
         eprintln!(
-            "p982 parity {name}: default={:?} legacy={:?}",
+            "p982 parity {name}: default={:?} legacy_retired={}",
             String::from_utf8_lossy(&default.stdout),
-            String::from_utf8_lossy(&legacy.stdout)
+            !legacy.status.success()
         );
-        assert!(
-            default.status.success() && legacy.status.success(),
-            "both legs succeed on {name}"
-        );
-        assert_eq!(
-            stdout_of(&default),
-            stdout_of(&legacy),
-            "byte parity on {name}: default(sys) must match legacy exactly"
-        );
+        assert!(default.status.success(), "default succeeds on {name}");
         assert!(
             !String::from_utf8_lossy(&default.stdout).contains("ACE sys lane"),
             "the DEFAULT path adds no lane marker line ({}): {}",
             name,
             String::from_utf8_lossy(&default.stdout)
         );
+        assert!(
+            !legacy.status.success()
+                && String::from_utf8_lossy(&legacy.stderr).contains("ace.engine/legacy-retired"),
+            "explicit AUTO_ACE_CANDIDATE=0 is retired on {name}: {}",
+            String::from_utf8_lossy(&legacy.stderr)
+        );
     }
 
-    // 编译失败：两腿都非零退出（诊断文本不同——legacy 语法码 vs ACE 具名码；
-    // 对拍口径=退出码族）。
     let default_bad = run(&dir, "bad.at", BAD, &[], &[], None);
     let legacy_bad = run(
         &dir,
@@ -180,9 +172,8 @@ fn p982_default_switch_is_sys_lane_with_receipt() {
     assert_eq!(receipt["execution"]["argv_count"], 2, "argv recorded");
 }
 
-/// (3) 回退钮：`AUTO_ACE_CANDIDATE=0` 恢复 legacy——零参脚本照跑；`use
-/// std.process.args` 拼写（sys 车道 stdlib 面）在 legacy 不可解析 ⇒ 非零——
-/// 两形合证回退钮真的回到了 legacy 引擎。
+/// (3) 退役钮：`AUTO_ACE_CANDIDATE=0` 在 Windows 已退役，必须在读项目/执行前
+/// 以 `ace.engine/legacy-retired` 具名拒绝（零 legacy 执行）。
 #[test]
 fn p982_rollback_knob_restores_legacy() {
     let dir = scratch("rollback");
@@ -196,11 +187,9 @@ fn p982_rollback_knob_restores_legacy() {
         None,
     );
     assert!(
-        zero.status.success()
-            && String::from_utf8_lossy(&zero.stdout)
-                .trim_end()
-                .ends_with("42"),
-        "the rollback knob runs legacy: {}",
+        !zero.status.success()
+            && String::from_utf8_lossy(&zero.stderr).contains("ace.engine/legacy-retired"),
+        "retired rollback knob must fail with ace.engine/legacy-retired: {}",
         String::from_utf8_lossy(&zero.stderr)
     );
 
@@ -212,19 +201,11 @@ fn p982_rollback_knob_restores_legacy() {
         &["a", "b"],
         None,
     );
-    eprintln!(
-        "p982 rollback use-args: ok={} err={:?}",
-        stdlib_args.status.success(),
+    assert!(
+        !stdlib_args.status.success()
+            && String::from_utf8_lossy(&stdlib_args.stderr).contains("ace.engine/legacy-retired"),
+        "retired rollback knob must fail before parse/exec: {}",
         String::from_utf8_lossy(&stdlib_args.stderr)
-    );
-    assert!(
-        !stdlib_args.status.success(),
-        "legacy cannot parse the stdlib args spelling (the sys lane's face)"
-    );
-    let err = String::from_utf8_lossy(&stdlib_args.stderr);
-    assert!(
-        err.contains("Module not found") || err.contains("not found"),
-        "the legacy diagnostic names the missing module: {err}"
     );
 }
 

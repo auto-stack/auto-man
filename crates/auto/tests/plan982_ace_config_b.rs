@@ -110,35 +110,29 @@ fn p982_b_product_config_engine_is_ace_with_zero_legacy_dispatch() {
 fn p982_b_retire_legacy_requires_an_explicit_selection() {
     let script = fixtures_dir().join("proj-a").join("main.at");
 
-    // 显式 legacy：允许、具名、值仍正确（对照轴仍可用）。
+    // 显式 legacy：PLAN-1274 (CLI-02) 起具名拒绝，不读/写业务产物。
     let explicit = run(&script, Some("legacy"));
-    let receipt = explicit
-        .receipt
-        .expect("the explicit-legacy run records a receipt");
-    assert_eq!(
-        receipt["config"]["engine"], "legacy",
-        "an explicit legacy selection is visible, never silent: {receipt}"
+    assert!(
+        !explicit.output.status.success(),
+        "explicit legacy config engine must fail non-zero: {}",
+        explicit.all()
     );
-    assert_eq!(receipt["config"]["values"]["name"], "p982-a");
-    assert_eq!(
-        receipt["config"]["legacy_dispatch"], 1,
-        "the explicit legacy run records exactly one legacy dispatch: {receipt}"
+    assert!(
+        explicit.all().contains("ace.config/legacy-retired"),
+        "expected ace.config/legacy-retired, got: {}",
+        explicit.all()
     );
 
-    // 未知取值：不静默降级（仍是默认 ACE，legacy 派发为 0）。
+    // 未知取值：具名拒绝，不静默降级到 legacy。
     let unknown = run(&script, Some("not-an-engine"));
-    let receipt = unknown
-        .receipt
-        .clone()
-        .expect("the unknown-engine run records a receipt");
-    assert_eq!(
-        receipt["config"]["engine"], "av",
-        "an unknown engine name never silently selects legacy: {receipt}"
-    );
-    assert_eq!(receipt["config"]["legacy_dispatch"], 0);
     assert!(
-        unknown.output.status.success(),
-        "the run still succeeds on the default engine: {}",
+        !unknown.output.status.success(),
+        "unknown config engine must fail non-zero: {}",
+        unknown.all()
+    );
+    assert!(
+        unknown.all().contains("ace.config/unknown-engine"),
+        "expected ace.config/unknown-engine, got: {}",
         unknown.all()
     );
 }

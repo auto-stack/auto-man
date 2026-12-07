@@ -41,6 +41,12 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
     // `--dump-lowered` 是 legacy 审查面：默认下保持 legacy 审查路径，显式候选
     // 仍具名拒（A 切片无回退合同不变）。
     #[cfg(feature = "ace-candidate")]
+    if crate::ace_candidate::legacy_explicitly_requested() {
+        return Err(miette::miette!(
+            "ace.engine/legacy-retired: explicit AUTO_ACE_CANDIDATE=0/legacy is retired on Windows (PLAN-1274)"
+        ));
+    }
+    #[cfg(feature = "ace-candidate")]
     if crate::ace_candidate::script_face_selected() {
         if let Some(path) = file.as_ref() {
             #[cfg(feature = "ui-extra")]
