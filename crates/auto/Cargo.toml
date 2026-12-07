@@ -63,7 +63,7 @@ auto-lang-ace-host = { path = "../../../auto-lang/crates/auto-lang-ace-host", op
 # `cargo build -p auto` 产出即含真渲染，`auto run -r vm` 不再静默降级
 # textarea。autodown 依赖 UI runtime（VM 真渲染 natives）——Core 形态
 # 不可开（诚实 textarea=旧无 autodown 行为）。
-default = ["ui-extra", "python", "autodown", "ape"]
+default = ["ui-extra", "python", "autodown", "ape", "ace-candidate"]
 # 纯 Core profile（薄 CLI/无 UI 形态）：`--no-default-features --features core`。
 # 闭包无 UI 实现（compiler/runtime/tools/dialect）、无旧 auto-lang 兼容
 # 大包；UI 命令具名失败（工具发现缺失/形态缺面）。显式空别名。

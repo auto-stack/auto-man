@@ -12,12 +12,13 @@
 /// 环境变量名。
 pub const TEMPLATE_ENGINE_ENV: &str = "AUTO_ACE_TEMPLATE";
 
-/// 是否用 ACE 求值配置模板。
+/// 是否用 ACE 求值配置模板（默认在已安装 ACE 执行桥时开启；显式 `legacy`/`0`/`false`/`no` 退出）。
 pub fn ace_template_selected() -> bool {
-    matches!(
-        std::env::var(TEMPLATE_ENGINE_ENV).as_deref(),
-        Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2r")
-    )
+    match std::env::var(TEMPLATE_ENGINE_ENV).as_deref() {
+        Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2r") => true,
+        Ok("0") | Ok("false") | Ok("no") | Ok("legacy") => false,
+        _ => auto_lang_core::ace_executor_installed(),
+    }
 }
 
 /// 引擎名（诊断/回执用）。
@@ -36,14 +37,15 @@ mod tests {
     #[test]
     fn p982_template_engine_env_is_explicit() {
         std::env::remove_var(TEMPLATE_ENGINE_ENV);
-        assert!(!ace_template_selected());
-        assert_eq!(engine_name(), "legacy");
+        let default_expected = auto_lang_core::ace_executor_installed();
+        assert_eq!(ace_template_selected(), default_expected);
         std::env::set_var(TEMPLATE_ENGINE_ENV, "ace");
         assert!(ace_template_selected());
         assert_eq!(engine_name(), "ace");
-        // 未知取值：保持旧路径（不静默切 ACE）。
-        std::env::set_var(TEMPLATE_ENGINE_ENV, "nope");
+        // 显式退出：legacy。
+        std::env::set_var(TEMPLATE_ENGINE_ENV, "legacy");
         assert!(!ace_template_selected());
+        assert_eq!(engine_name(), "legacy");
         std::env::remove_var(TEMPLATE_ENGINE_ENV);
     }
 }

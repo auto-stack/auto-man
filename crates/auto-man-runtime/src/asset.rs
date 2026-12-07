@@ -1,6 +1,6 @@
 use crate::util::split_last;
 use crate::{AutoError, AutoResult};
-use auto_lang_core::interpreter::AutoInterpreter;
+// PLAN-987 (A-11): `AutoInterpreter` retired from template materialization.
 use auto_man_assets::{plan_template_family, GhsAssets, IarAssets, TemplateAssets};
 use auto_val::AutoStr;
 use auto_val::Value;
@@ -183,6 +183,7 @@ impl Templates {
                 let code = String::from_utf8_lossy(&std::fs::read(&src)?).to_string();
                 let text = if out_rel.ends_with("pac.at")
                     && crate::template_engine::ace_template_selected()
+                    && auto_lang_core::ace_executor_installed()
                 {
                     let mut args = auto_val::Obj::new();
                     args.set("name", Value::from(pac_name));
@@ -192,13 +193,7 @@ impl Templates {
                         .repr()
                         .to_string()
                 } else {
-                    let mut interp = AutoInterpreter::new();
-                    interp.set_global("name", Value::from(pac_name));
-                    interp
-                        .eval_template("", &code)
-                        .map_err(|e| format!("user template `{out_rel}`: {e:?}"))?
-                        .repr()
-                        .to_string()
+                    render_scaffold_template(&code, pac_name)
                 };
                 rendered.push((dest.join(out_rel), text));
             }
@@ -225,6 +220,7 @@ impl Templates {
             // 其余文件仍按旧模板内插（它们不是配置文档）。
             let code = if sub_path.ends_with("pac.at")
                 && crate::template_engine::ace_template_selected()
+                && auto_lang_core::ace_executor_installed()
             {
                 let mut args = auto_val::Obj::new();
                 args.set("name", Value::from(pac_name));
@@ -234,14 +230,8 @@ impl Templates {
                     .repr()
                     .to_string()
             } else {
-                // 替换模板中的 ${name} 为 pac_name（旧模板内插）
-                let mut interp = AutoInterpreter::new();
-                interp.set_global("name", Value::from(pac_name));
-                interp
-                    .eval_template("", &code)
-                    .map_err(|e| format!("template `{sub_path}`: {e:?}"))?
-                    .repr()
-                    .to_string()
+                // 替换模板中的 ${name} 为 pac_name（中性模板替换，无 AutoInterpreter/AutoVM）
+                render_scaffold_template(&code, pac_name)
             };
             rendered.push((sub_path, code));
         }
@@ -253,6 +243,10 @@ impl Templates {
             .collect();
         materialize_transactional(planned)
     }
+}
+
+fn render_scaffold_template(code: &str, pac_name: &str) -> String {
+    code.replace("${name}", pac_name).replace("$name", pac_name)
 }
 
 // inherent get/iter/compressed：旧 derive 除 trait impl 外还生成同名

@@ -229,7 +229,7 @@ pub(crate) fn gdscript(ai_mode: bool, path: String) -> miette::Result<()> {
 
 #[cfg(feature = "ace-candidate")]
 fn refuse_deferred_godot_if_ace(ai_mode: bool, target: &str) -> miette::Result<()> {
-    if crate::ace_candidate::selected() {
+    if crate::ace_candidate::script_face_selected() {
         let code = "ace.target/deferred";
         let message = format!(
             "target `{target}` (Godot/GDScript/TSCN) is deferred past M2 per M2-TARGET-SCOPE-20261116; \
