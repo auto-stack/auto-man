@@ -340,6 +340,68 @@ fn p005_av_refuses_flags_beyond_av_support_before_any_tool() {
 }
 
 #[test]
+fn p005_av_allows_pac_rust_api_with_auto_back_and_refuses_rust_only_back() {
+    let root = scratch("rust-api-gate");
+    let missing = root.join("no-such-tool.exe");
+    let missing = missing.to_str().unwrap();
+
+    // Case A: pac.at has api: "rust" AND src/back/api.at exists -> reaches tool discovery
+    let auto_back = root.join("with-auto-back");
+    std::fs::create_dir_all(auto_back.join("src/front")).unwrap();
+    std::fs::create_dir_all(auto_back.join("src/back")).unwrap();
+    std::fs::write(
+        auto_back.join("pac.at"),
+        "name: \"demo\"\nversion: \"0.1.0\"\nscene: \"ui\"\nrender: \"vue\"\napi: \"rust\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        auto_back.join("src/front/app.at"),
+        "widget App { view { text \"ok\" } }\n",
+    )
+    .unwrap();
+    std::fs::write(auto_back.join("src/back/api.at"), "pub fn ping() str { return \"ok\" }\n").unwrap();
+    let out = run_cli(
+        &root,
+        &["run", "-d", auto_back.to_str().unwrap(), "-r", "av"],
+        &[("AUTO_UI_TOOL_BIN", missing)],
+        None,
+    );
+    assert!(
+        !out.log.contains("不支持 Rust 后端"),
+        "pac.at api:rust with src/back/api.at must not be refused:\n{}",
+        out.log
+    );
+
+    // Case B: pac.at has api: "rust" AND src/back/Cargo.toml without api.at -> refused
+    let rust_only = root.join("rust-only-back");
+    std::fs::create_dir_all(rust_only.join("src/front")).unwrap();
+    std::fs::create_dir_all(rust_only.join("src/back")).unwrap();
+    std::fs::write(
+        rust_only.join("pac.at"),
+        "name: \"demo\"\nversion: \"0.1.0\"\nscene: \"ui\"\nrender: \"vue\"\napi: \"rust\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rust_only.join("src/front/app.at"),
+        "widget App { view { text \"ok\" } }\n",
+    )
+    .unwrap();
+    std::fs::write(rust_only.join("src/back/Cargo.toml"), "[package]\nname=\"back\"\n").unwrap();
+    let out = run_cli(
+        &root,
+        &["run", "-d", rust_only.to_str().unwrap(), "-r", "av"],
+        &[("AUTO_UI_TOOL_BIN", missing)],
+        None,
+    );
+    assert!(!out.success);
+    assert!(
+        out.log.contains("Rust 后端"),
+        "rust-only backend must be refused:\n{}",
+        out.log
+    );
+}
+
+#[test]
 fn p005_av_missing_tool_is_named_refusal() {
     let started = Instant::now();
     let root = scratch("missing");

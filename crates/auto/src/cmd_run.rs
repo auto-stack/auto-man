@@ -266,19 +266,23 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     }
     let pac_api = am.pac_api();
     let is_rust_api = pac_api.as_deref() == Some("rust");
-    let server = server.or_else(|| {
-        if is_rust_api {
-            Some("rust".to_string())
-        } else {
-            None
-        }
-    });
+    let explicit_rust_server = server.as_deref() == Some("rust");
     // PLAN-005：`-r av`/`--render av` = 显式受检 AV 桌面入口。受检 AV 只有
     // 进程内会话（merged）与受检 back proxy（split）两种后端拓扑——请求
     // 超出现有 AV 支持的运行参数在派发前具名拒绝，不静默落旧 VM 车道。
     let av_run = render
         .as_deref()
         .is_some_and(auto_man_runtime::automan::is_av_render);
+    let project_path = std::path::Path::new(&dir);
+    let has_auto_back = project_path.join("src/back/api.at").is_file();
+    let has_rust_only_back = project_path.join("src/back/Cargo.toml").is_file() && !has_auto_back;
+    let server = server.or_else(|| {
+        if is_rust_api && !av_run {
+            Some("rust".to_string())
+        } else {
+            None
+        }
+    });
     let av_fail = |ai_mode: bool, msg: String| -> miette::Result<()> {
         if ai_mode {
             eprintln!("{}", format_error_json(&AutoError::Msg(msg.clone())));
@@ -300,10 +304,10 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
                 "`-r av` 不支持 --server=vm：受检 AV 的后端在进程内会话（merged）或受检 back proxy（split）执行，不启动 AutoVM HTTP 服务进程".into(),
             );
         }
-        if server.as_deref() == Some("rust") || is_rust_api {
+        if explicit_rust_server || (is_rust_api && has_rust_only_back) {
             return av_fail(
                 ai_mode,
-                "`-r av` 不支持 Rust 后端（--server rust / pac.at `api: \"rust\"`）：受检 AV 需要 Auto 源 `src/back/api.at`".into(),
+                "`-r av` 不支持 Rust 后端（--server rust / 纯 Rust `src/back/Cargo.toml`）：受检 AV 需要 Auto 源 `src/back/api.at`".into(),
             );
         }
     }
