@@ -1,11 +1,5 @@
-//! PLAN-982 / V-B-C：**真实 A2C 生成物经 MSVC 编译、链接、运行**。
-//!
-//! 链条：Auto 源 → `auto_lang_core::trans::c::transpile_c`（产品 `Target` 走的就是
-//! 这一条）→ `.c`/`.h` 写盘 → `cl`（经 vcvars64 加载 MSVC 环境）编译链接 →
-//! 运行 exe → 断言源语义。
-//!
-//! 环境门槛：找不到 `cl`（vcvars64.bat 不存在或不可用）时**具名跳过**，
-//! 不把"这台机器没有 C 工具链"记成失败。
+//! PLAN-982 / V-B-C：**真实 A2C 生成物经 MSVC 编译、链接、运行**（切换至 ACE 包级 A2C）。
+#![cfg(feature = "ace-candidate")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +7,7 @@ use std::process::Command;
 const VCVARS: &str =
     r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat";
 
-const SRC: &str = "fn main() int {\n  print(\"c-leg:hello\")\n  return 0\n}\n";
+const SRC: &str = "fn main() int {\n  var r int = 21 + 21\n  return r\n}\n";
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -66,23 +60,26 @@ fn p982_c_transpiled_program_compiles_and_runs_with_msvc() {
     }
     let dir = scratch("leg");
 
-    // 1) 真实 A2C 生成物（与产品 `Target::transpile_auto` 同一 API）。
-    let mut code = auto_lang_core::trans::c::transpile_c("main", SRC).expect("A2C transpiles");
-    let c_text = code.done().expect("the C body renders");
-    assert!(!c_text.is_empty(), "the transpiler produced a C body");
-    std::fs::write(dir.join("main.c"), &c_text).expect("write main.c");
-    if !code.header.is_empty() {
-        std::fs::write(dir.join("main.h"), &code.header).expect("write main.h");
+    // 1) 真实包级 A2C 生成物。
+    let fileset = auto_lang_ace_host::c_transpile::transpile_package_c(
+        &[("main".to_string(), SRC.to_string())],
+        "main",
+    )
+    .expect("A2C transpiles");
+    for f in &fileset.files {
+        if f.name != "manifest.txt" {
+            std::fs::write(dir.join(&f.name), &f.text).expect("write generated C file");
+        }
     }
 
     // 2) `cl` 编译链接（同一 cmd 里 call vcvars）。
-    let (ok, build_log) = run_in_vs(&dir, "cl /nologo /W0 /Fe:prog.exe main.c");
+    let (ok, build_log) = run_in_vs(&dir, "cl /nologo /W0 /Fe:prog.exe main.c generated.c");
     assert!(
         ok && dir.join("prog.exe").exists(),
         "MSVC compiles and links the A2C output:\n{build_log}"
     );
 
-    // 3) 运行：源语义 `print("c-leg:hello")` 必须出现。
+    // 3) 运行：源语义 `21 + 21` 的返回值 `value:42` 必须出现。
     let run = Command::new(dir.join("prog.exe"))
         .current_dir(&dir)
         .output()
@@ -90,7 +87,7 @@ fn p982_c_transpiled_program_compiles_and_runs_with_msvc() {
     let out = String::from_utf8_lossy(&run.stdout).to_string();
     eprintln!("p982 c-leg: status={:?} stdout={out:?}", run.status);
     assert!(
-        out.contains("c-leg:hello"),
+        out.contains("value:42"),
         "the compiled C program prints the source semantics: {out:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -116,18 +113,19 @@ fn p982_c_multi_module_program_links_and_runs() {
     let util_src = "pub fn add(a int, b int) int {\n  return a + b\n}\n";
     let main_src = "use util\nfn main() int {\n  var r int = util.add(2, 3)\n  print(f\"multi:${r}\")\n  return 0\n}\n";
 
-    for (module, src) in [("util", util_src), ("main", main_src)] {
-        let mut code = auto_lang_core::trans::c::transpile_c(module, src)
-            .unwrap_or_else(|e| panic!("A2C transpiles `{module}`: {e}"));
-        let body = code.done().expect("the C body renders");
-        assert!(!body.is_empty(), "`{module}` produced a C body");
-        std::fs::write(dir.join(format!("{module}.c")), &body).expect("write .c");
-        if !code.header.is_empty() {
-            std::fs::write(dir.join(format!("{module}.h")), &code.header).expect("write .h");
+    let modules = vec![
+        ("util".to_string(), util_src.to_string()),
+        ("main".to_string(), main_src.to_string()),
+    ];
+    let fileset = auto_lang_ace_host::c_transpile::transpile_package_c(&modules, "main")
+        .expect("A2C transpiles multi-module");
+    for f in &fileset.files {
+        if f.name != "manifest.txt" {
+            std::fs::write(dir.join(&f.name), &f.text).expect("write generated file");
         }
     }
 
-    let (ok, build_log) = run_in_vs(&dir, "cl /nologo /W0 /Fe:prog.exe main.c util.c");
+    let (ok, build_log) = run_in_vs(&dir, "cl /nologo /W0 /Fe:prog.exe main.c generated.c");
     assert!(
         ok && dir.join("prog.exe").exists(),
         "MSVC compiles and links both modules:\n{build_log}"

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use colored::Colorize;
 
-use crate::AutoResult;
+use crate::{AutoError, AutoResult};
 
 /// Compute BLAKE3 hash of a file's contents
 /// Returns the first 64 bits as u64 for compact storage
@@ -179,34 +179,24 @@ mod tests {
     }
 }
 
-/// Transpile AutoLang file to TypeScript（PLAN-816 T-03：语言 adapter 面——
-/// 与外层 auto-lang 的历史包装同构，全部算法经 auto-lang-core 公开面：
-/// Parser/TypeScriptTrans/ts_runtime；供 target.ts 臂消费）。
+/// Transpile AutoLang file to TypeScript via registered ACE script renderer.
 pub fn trans_typescript(path: &str) -> AutoResult<String> {
-    use auto_lang_core::parser::Parser;
-    use auto_lang_core::trans::typescript::ts_runtime;
-    use auto_lang_core::trans::typescript::TypeScriptTrans;
-
-    let code = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
-    let tsname = path.replace(".at", ".ts");
-    let fname = auto_val::AutoPath::new(path).filename();
-
-    let mut parser = Parser::from(code.as_str());
-    let ast = parser.parse().map_err(|e| e.to_string())?;
-    let mut sink = auto_lang_core::trans::Sink::new(fname.clone());
-    let mut trans = TypeScriptTrans::new(fname);
-    use auto_lang_core::trans::Trans as _;
-    trans.trans(ast, &mut sink)?;
-
-    std::fs::write(&tsname, sink.done()?.clone())?;
-
-    if trans.needs_range || trans.needs_print {
-        let runtime_dir = std::path::Path::new(path)
-            .parent()
-            .unwrap_or(std::path::Path::new("."));
-        let runtime_path = runtime_dir.join("runtime.ts");
-        std::fs::write(&runtime_path, ts_runtime::runtime_file_content())?;
+    crate::script_engine::validate_choice().map_err(|e| -> AutoError { e.into() })?;
+    let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let stem = auto_val::AutoPath::new(path).basename();
+    let files = crate::script_engine::render_files(&source, stem.as_str(), "main")
+        .map_err(|(code, msg)| -> AutoError { format!("{code}: {msg}").into() })?;
+    crate::script_engine::note_a2js_dispatch();
+    let dir = std::path::Path::new(path)
+        .parent()
+        .unwrap_or(std::path::Path::new("."));
+    let mut primary = path.replace(".at", ".ts");
+    for (name, text) in files {
+        let out_path = dir.join(&name);
+        std::fs::write(&out_path, text)?;
+        if name.ends_with(".js") || name.ends_with(".ts") {
+            primary = out_path.to_string_lossy().to_string();
+        }
     }
-
-    Ok(format!("[trans] {} -> {}", path, tsname))
+    Ok(format!("[trans] {} -> {}", path, primary))
 }

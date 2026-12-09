@@ -186,38 +186,67 @@ fn p982_c_cli_builds_and_runs_the_cross_module_sample_via_a2c() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 记账对照：同一工程不选 ACE ⇒ legacy 腿如实计数（两条路径各自记账）。
+/// 默认无环境变量即走 ACE A2C；显式 `AUTO_ACE_C=legacy` 具名拒绝（PLAN-1315）。
 #[test]
-fn p982_c_cli_legacy_lane_counts_its_own_dispatches() {
-    let dir = scratch("legacy");
+fn p982_c_cli_default_uses_ace_and_explicit_legacy_is_refused() {
+    let dir = scratch("default-ace");
     project(&dir);
     let proof = dir.join("c-proof.json");
 
     let (ok, log) = build_cli(&dir, false, &proof);
     eprintln!(
-        "p982 c-cli legacy: ok={ok} log-tail={}",
+        "p982 c-cli default-ace: ok={ok} log-tail={}",
         log.lines().rev().take(6).collect::<Vec<_>>().join(" | ")
     );
-    assert!(ok, "`auto build` on the legacy lane still succeeds: {log}");
+    assert!(ok, "`auto build` defaults to ACE A2C when AUTO_ACE_C is unset: {log}");
     assert!(
-        dir.join("util.c").is_file(),
-        "the legacy lane emits its per-file util.c"
+        dir.join("main.c").is_file() && dir.join("generated.c").is_file(),
+        "default build emits the A2C fileset"
+    );
+    assert!(
+        !dir.join("util.c").is_file(),
+        "legacy per-file util.c is no longer emitted"
     );
 
     let receipt = proof_json(&proof);
     assert_eq!(
-        receipt["engine"], "legacy",
-        "the engine is named: {receipt}"
+        receipt["engine"], "a2c",
+        "default engine is a2c: {receipt}"
     );
     assert_eq!(
-        receipt["a2c_dispatches"], 0,
-        "no A2C dispatch on the legacy lane: {receipt}"
+        receipt["a2c_dispatches"], 1,
+        "one A2C dispatch when unset: {receipt}"
+    );
+    assert_eq!(
+        receipt["legacy_dispatches"], 0,
+        "zero legacy dispatches: {receipt}"
+    );
+
+    let legacy_dir = scratch("legacy-refused");
+    project(&legacy_dir);
+    let legacy_proof = legacy_dir.join("c-proof.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_auto"))
+        .arg("build")
+        .current_dir(&legacy_dir)
+        .env("AUTO_ACE_C", "legacy")
+        .env("AUTO_ACE_C_PROOF", &legacy_proof)
+        .output()
+        .expect("run auto build with AUTO_ACE_C=legacy");
+    let legacy_log = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        receipt["legacy_dispatches"].as_u64().unwrap_or(0) >= 1,
-        "every legacy per-file dispatch is counted: {receipt}"
+        !out.status.success(),
+        "AUTO_ACE_C=legacy must fail (retired): {legacy_log}"
+    );
+    assert!(
+        legacy_log.contains("ace.engine/legacy-retired"),
+        "expected named legacy refusal: {legacy_log}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&legacy_dir);
 }
 
 /// 缺席具名失败：显式选 ACE 而渲染器缺席（本测试进程未安装任何 C 渲染器）
