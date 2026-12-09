@@ -27,8 +27,6 @@
 // 骨架）。
 
 use auto_ui_runtime::ui::desktop_protocol::broker::BROKER_PIPE;
-use auto_ui_runtime::ui::desktop_protocol::client_entry::{self, ClientOpts, ClientTarget};
-use auto_ui_runtime::ui::desktop_protocol::coverage::{self, RenderMode};
 
 /// Run 分支入口裁决：孵化标记在册 → 协议 client 循环（走完即返回）；
 /// `None` = ③ 独立形态，调用方继续现行 Run 流程。
@@ -48,21 +46,12 @@ pub fn run_if_client_entry(args: &[String]) -> Option<Result<(), String>> {
 /// → 出口落 stdout。PLAN-030：`--autodesk-shell` = 壳 outproc 客户端
 /// （双表面 + 投影下行 + DesktopBus 上行——broker 管道必填）。
 fn run_client_entry(args: &[String]) -> Result<(), String> {
-    let mut pipe: Option<String> = None;
-    let mut app_name: Option<String> = None;
     let mut broker_pipe = BROKER_PIPE.to_string();
-    let mut render_arg: Option<String> = None;
     let mut shell_entry = false;
     let mut launcher_entry = false;
     for arg in args {
-        if let Some(v) = arg.strip_prefix("--autodesk-client=") {
-            pipe = Some(v.to_string());
-        } else if let Some(v) = arg.strip_prefix("--app386=") {
-            app_name = Some(v.to_string());
-        } else if let Some(v) = arg.strip_prefix("--autodesk-broker=") {
+        if let Some(v) = arg.strip_prefix("--autodesk-broker=") {
             broker_pipe = v.to_string();
-        } else if let Some(v) = arg.strip_prefix("--autodesk-render=") {
-            render_arg = Some(v.to_string());
         } else if arg == "--autodesk-shell" {
             shell_entry = true;
         } else if arg == "--autodesk-launcher" {
@@ -70,24 +59,21 @@ fn run_client_entry(args: &[String]) -> Result<(), String> {
         }
     }
     if launcher_entry {
-        // launcher 单面 exe（broker 管道必填；源 = AUTO_LAUNCHER_ENTRY env
-        ///——宿主 spawn 注入，v1 解释装载）。
-        return auto_ui_runtime::ui::desktop_protocol::shell_client::run_launcher_outproc(
-            &broker_pipe,
+        return Err(
+            "ace.ui/vm-retired: `--autodesk-launcher` interpreted launcher entry is retired"
+                .to_string(),
         );
     }
     if shell_entry {
-        // PLAN-036 T-03（D4）：outproc child 缺省**编译轨**（auto.exe 链入
-        // shell-pack——省 boot 期 .at 解释装载；度量 ~25.7ms → ~0.8ms）。
-        // 显式 `AUTO_SHELL_PACK`（存在且为目录）= 开发态解释装载（027
-        // §5.1 D5 双轨开关语义——改 .at 重启即生效回路；宿主 spawn 仅显
-        // 式命中时注入本 env）。
+        // PLAN-036 T-03（D4）：outproc child 走 compiled shell-pack（AUTO_SHELL_PACK
+        // 解释装载已随 PLAN-1316 退役）。
         let interpreted = std::env::var_os("AUTO_SHELL_PACK")
             .map(|p| std::path::Path::new(&p).is_dir())
             .unwrap_or(false);
         if interpreted {
-            return auto_ui_runtime::ui::desktop_protocol::shell_client::run_shell_outproc(
-                &broker_pipe,
+            return Err(
+                "ace.ui/vm-retired: interpreted `AUTO_SHELL_PACK` shell entry is retired; use compiled shell-pack"
+                    .to_string(),
             );
         }
         return auto_ui_runtime::ui::desktop_protocol::shell_client::run_shell_outproc_with(
@@ -111,6 +97,7 @@ fn run_client_entry(args: &[String]) -> Result<(), String> {
                         g.viewport_w,
                         g.viewport_h,
                     ),
+                    ("dashboard", shell_face::DASHBOARD, g.viewport_w, g.viewport_h),
                 ] {
                     let face = shell_pack::mount_face(id, w, h)
                         .ok_or_else(|| format!("编译壳面（{id}）装载失败（覆盖门拒收）"))?;
@@ -124,90 +111,10 @@ fn run_client_entry(args: &[String]) -> Result<(), String> {
             },
         );
     }
-    let app_name = app_name
-        .ok_or("--app386=<name> 必填（孵化 App 名 = <app-root>/<name>）")?
-        .clone();
-
-    // App 源装载（AUTO_386_APP_ROOT > ./examples/ui > 组内兄弟
-    // auto-ui/examples/ui）。PLAN-007 T-03：教学语料 owner=auto-ui。
-    let root = std::env::var("AUTO_386_APP_ROOT").unwrap_or_else(|_| "examples/ui".to_string());
-    let mut app_dir = std::path::PathBuf::from(&root).join(&app_name);
-    let mut path = app_dir.join("src/front/app.at");
-    if !path.is_file() {
-        if let Ok(cwd) = std::env::current_dir() {
-            let sibling = cwd.ancestors().find_map(|a| {
-                let c = a.join("auto-ui").join("examples").join("ui");
-                if c.join(&app_name).join("src/front/app.at").is_file() {
-                    Some(c)
-                } else {
-                    None
-                }
-            });
-            if let Some(c) = sibling {
-                app_dir = c.join(&app_name);
-                path = app_dir.join("src/front/app.at");
-            }
-        }
-    }
-    let src =
-        std::fs::read_to_string(&path).map_err(|e| format!("装载 {}: {e}", path.display()))?;
-    let component = auto_ui_runtime::build_dynamic_component(&src, Some(&path.to_string_lossy()))
-        .map_err(|e| format!("编译 {}: {e}", path.display()))?;
-
-    // 三态裁决：spawn 参数 > pac.at desktop_render > auto 探测
-    //（与进程形态裁决 adjudicate() 正交——那条链定 Client/Broker/
-    // Standalone，本链定帧载荷形态）。
-    let manifest = read_manifest_render(&app_dir);
-    let mode = RenderMode::resolve(render_arg.as_deref(), manifest.as_deref());
-    if let Some(arg) = render_arg.as_deref() {
-        if RenderMode::parse(arg).is_none() {
-            eprintln!(
-                "[autodesk-client] 未知 --autodesk-render={arg}（auto|queue|independent|remote），回退裁决链"
-            );
-        }
-    }
-    let (frame_mode, downgrade) = coverage::effective_frame_mode(mode, &component);
-    if let Some(line) = &downgrade {
-        eprintln!("[autodesk-client] {line}");
-    }
-
-    // 端点：① spawn 注入直连（模式位随 Hello 协商缺省 Commands——直连
-    // 宿主为单 client 测试机件，v1.3 像素臂走 ② broker 孵化记录带模式）/
-    // ② broker 孵化（记录第三字段携带二态模式 + auto 降级标记）。
-    // Plan 020 T-02：此后的端点解析与帧二态分派在 client_entry（零行为差）。
-    let target = match pipe {
-        Some(p) => ClientTarget::Direct(p),
-        None => ClientTarget::Broker { broker_pipe },
-    };
-    let opts = ClientOpts {
-        app_name: app_name.clone(),
-        title: app_name,
-        width: 480.0,
-        height: 320.0,
-        frame_mode,
-        auto_downgraded: downgrade.is_some(),
-        // PLAN-683（remote 模式）：headless iced 宿主 + DisplayList v2
-        // 产线帧（386 child 臂同享分岔）。
-        remote: mode == RenderMode::Remote,
-    };
-    client_entry::run_dynamic_client(component, opts, target)
-}
-
-/// pac.at `desktop_render:` 声明读取（auto-man Pac 解析规则的最小本地
-/// 复刻——.at 顶层字符串 prop；auto-man 侧 Pac::desktop_render 为工程
-/// 装配面，child 进程不引 auto-man）。
-fn read_manifest_render(app_dir: &std::path::Path) -> Option<String> {
-    let pac = std::fs::read_to_string(app_dir.join("pac.at")).ok()?;
-    for line in pac.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("desktop_render:") {
-            let v = rest.trim().trim_matches('"').trim_matches('\'').trim();
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
+    Err(
+        "ace.ui/vm-retired: `--app386` interpreted AutoVM client is retired; use native a2r/ACE UI client"
+            .to_string(),
+    )
 }
 
 // ---------------------------------------------------------------------------

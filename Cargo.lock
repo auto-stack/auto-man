@@ -1062,13 +1062,17 @@ dependencies = [
 name = "auto-generation-core"
 version = "0.1.0"
 dependencies = [
+ "auto-bindgen",
  "auto-lang-core",
  "auto-project-model",
  "auto-val",
+ "lazy_static",
+ "miette",
  "regex",
  "semver 1.0.28",
  "serde_json",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "toml 0.8.23",
 ]
 
@@ -1559,7 +1563,6 @@ dependencies = [
  "auto-ui-compiler",
  "auto-ui-dialect",
  "auto-val",
- "auto-web",
  "autodown-core",
  "axum",
  "base64 0.22.1",
