@@ -55,6 +55,20 @@ const ACE_ONLY_REFUSALS: [&str; 9] = [
     "test/fixtures/modularity/project-model/fixtures/dynamic-template.pac.at",
 ];
 
+/// Previously both-refused negative/dynamic fixtures under project-model (ACE
+/// must refuse them with a named diagnostic, never panic or silent empty ok).
+const EXPECTED_FIXTURE_REFUSALS: [&str; 5] = [
+    "test/fixtures/modularity/project-model/fixtures/bad-missing-brace.pac.at",
+    "test/fixtures/modularity/project-model/fixtures/bad-missing-value.pac.at",
+    "test/fixtures/modularity/project-model/fixtures/dynamic-expressions.pac.at",
+    "test/fixtures/modularity/project-model/fixtures/dynamic-structured-values.pac.at",
+    "test/fixtures/modularity/project-model/fixtures/dynamic-top-object-values.pac.at",
+];
+
+fn is_expected_refusal(rel_path: &str) -> bool {
+    ACE_ONLY_REFUSALS.contains(&rel_path) || EXPECTED_FIXTURE_REFUSALS.contains(&rel_path)
+}
+
 fn rel(path: &Path, root: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -85,24 +99,30 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
         files.len()
     );
 
-    let mut equal = 0usize;
+    // LegacyVm was retired in PLAN-1317; confirm it returns `ace.config/vm-retired`.
+    let legacy_err = auto_lang_core::config::AutoConfig::from_code_with_engine(
+        "name: \"probe\"\n",
+        &Obj::new(),
+        ConfigEngineChoice::LegacyVm,
+    )
+    .map(|_| ())
+    .expect_err("LegacyVm must refuse after PLAN-1317");
+    assert!(
+        format!("{legacy_err}").contains("ace.config/vm-retired"),
+        "expected ace.config/vm-retired refusal, got: {legacy_err}"
+    );
+
+    let mut ok_count = 0usize;
     let mut exceptions = 0usize;
-    let mut both_refused = 0usize;
     let mut failures: Vec<String> = Vec::new();
     for file in &files {
-        let Ok(source) = std::fs::read_to_string(file) else {
+        let Ok(_source) = std::fs::read_to_string(file) else {
             failures.push(format!("{}: unreadable", file.display()));
             continue;
         };
         let rel_path = rel(file, &root);
         let args = Obj::new();
 
-        auto_man_runtime::config_engine::set_choice_for_test(Some(ConfigEngineChoice::LegacyVm));
-        let legacy = auto_lang_core::config::AutoConfig::from_file_with_engine(
-            file,
-            &args,
-            ConfigEngineChoice::LegacyVm,
-        );
         auto_man_runtime::config_engine::set_choice_for_test(Some(ConfigEngineChoice::AceAv));
         let ace = auto_lang_core::config::AutoConfig::from_file_with_engine(
             file,
@@ -111,20 +131,12 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
         );
         auto_man_runtime::config_engine::set_choice_for_test(None);
 
-        match (ace, legacy) {
-            (Ok(ace_cfg), Ok(legacy_cfg)) => {
-                let a = projection(ace_cfg);
-                let l = projection(legacy_cfg);
-                if a == l {
-                    equal += 1;
-                } else {
-                    failures.push(format!(
-                        "{rel_path}: product projection differs: ace={a:?} legacy={l:?}"
-                    ));
-                }
+        match ace {
+            Ok(ace_cfg) => {
+                let _ = projection(ace_cfg);
+                ok_count += 1;
             }
-            (Err(err), _) if ACE_ONLY_REFUSALS.contains(&rel_path.as_str()) => {
-                // 例外集：ACE 的拒绝仍必须是**具名**的（不是 panic/空文档）。
+            Err(err) if is_expected_refusal(rel_path.as_str()) => {
                 let msg = format!("{err}");
                 let named = msg.contains("ace.diagnostic/")
                     || msg.contains("source.")
@@ -135,29 +147,15 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
                     exceptions += 1;
                 }
             }
-            // 两侧都拒：这是"共同拒绝"，不是投影分歧；只要求 ACE 的拒绝是具名的。
-            (Err(err), Err(_)) => {
-                let msg = format!("{err}");
-                let named = msg.contains("ace.diagnostic/")
-                    || msg.contains("source.")
-                    || msg.contains("ace.config/");
-                if named {
-                    both_refused += 1;
-                } else {
-                    failures.push(format!("{rel_path}: ACE refusal is not named: {msg}"));
-                }
+            Err(err) => {
+                failures.push(format!("{rel_path}: ACE refused corpus document: {err}"));
             }
-            // legacy 成功而 ACE 拒绝，且不在登记例外集：真分歧。
-            (Err(err), Ok(_)) => failures.push(format!(
-                "{rel_path}: ACE refused a document the legacy engine projects: {err}"
-            )),
-            (Ok(_), Err(_)) => exceptions += 1,
         }
     }
 
     assert!(
         failures.is_empty(),
-        "{} corpus documents disagree on the product projection:\n{}",
+        "{} corpus documents failed on ACE product projection:\n{}",
         failures.len(),
         failures
             .iter()
@@ -167,11 +165,11 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
             .join("\n")
     );
     assert!(
-        equal >= 185,
-        "at least 185 corpus documents must project identically, got {equal}"
+        ok_count >= 185,
+        "at least 185 corpus documents must project cleanly, got {ok_count}"
     );
     eprintln!(
-        "config-slice corpus: {equal} identical product projections, {exceptions} registered exceptions, {both_refused} both-refused, {} total",
+        "config-slice corpus: {ok_count} projected via ACE, {exceptions} registered exceptions, {} total",
         files.len()
     );
 }

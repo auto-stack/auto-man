@@ -6,7 +6,7 @@
 //! auto_tool_execution，不造第二设施。
 use crate::cli_spec::{init_logger, println_logo};
 use crate::cmd_autodesk;
-use crate::diag::{format_error_json, output_success, to_miette_err};
+use crate::diag::{format_error_json, to_miette_err};
 use crate::load_am_config;
 use auto_lang_core::error::AutoError;
 use colored::Colorize;
@@ -84,44 +84,30 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
 
     if let Some(path) = &file.clone() {
         if dump_lowered {
-            let lowered = auto_lang_core::dump_lowered(path).map_err(to_miette_err)?;
-            println!("{}", lowered);
+            let source = std::fs::read_to_string(path)
+                .map_err(|e| to_miette_err(AutoError::Io(format!("Failed to read {path}: {e}"))))?;
+            let header = if path.ends_with(".as") {
+                "// syntax: script\n"
+            } else {
+                ""
+            };
+            let body = auto_lang_core::s2s::auto_s2s::lower_source(&source)
+                .map_err(to_miette_err)?;
+            println!("{header}{body}");
             return Ok(true);
         }
     }
 
-    // Execution: Run an Auto script directly via AutoVM
-    if let Some(path) = file {
-        if !ai_mode {
-            println!("----------------------");
-            println!("Running Auto {} ", path);
-            println!("----------------------");
+    if let Some(_path) = file {
+        let _ = script_args;
+        let err = AutoError::Msg(
+            "ace.run/vm-retired: legacy AutoVM script runner retired by PLAN-1317; run with ACE enabled (`AUTO_ACE_CANDIDATE=1`) or build a project".into(),
+        );
+        if ai_mode {
+            eprintln!("{}", format_error_json(&err));
+            std::process::exit(1);
         }
-        // Plan 524: CLI 透传（`auto <file> [args...]`）→ process.args() 表。
-        // PLAN-816 T-05：动态 UI 分岔（Plan 227）属宿主装配面——ui-extra
-        // 形态经 auto-ui-runtime 直跑（旧行为冻结）；Core 形态恒走纯语言
-        // 执行（等价旧无 ui-iced 构建）。
-        #[cfg(feature = "ui-extra")]
-        if let Ok(code) = std::fs::read_to_string(&path) {
-            if auto_ui_runtime::has_ui_keywords(&code) {
-                let _ = (script_args, ai_mode);
-                return Err(miette::miette!(
-                    "ace.ui/vm-retired: legacy dynamic UI interpreter is retired; run a UI project with `auto run -r av`, `auto run -r iced`, or `auto run -r vue`"
-                ));
-            }
-        }
-        let result = auto_lang_core::run_file_with_args(&path, script_args).map_err(|e| {
-            if ai_mode {
-                eprintln!("{}", format_error_json(&e));
-                std::process::exit(1);
-            }
-            to_miette_err(e)
-        })?;
-        output_success(ai_mode, &result);
-        if !ai_mode {
-            println!();
-        }
-        return Ok(true);
+        return Err(to_miette_err(err));
     }
     Ok(false)
 }

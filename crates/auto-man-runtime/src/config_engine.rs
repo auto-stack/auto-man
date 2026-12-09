@@ -150,8 +150,13 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_observation();
         set_choice_for_test(Some(ConfigEngineChoice::LegacyVm));
-        let cfg = parse_code("name: \"observed\"\n", &Obj::new()).expect("legacy serves it");
-        assert_eq!(cfg.root.get_prop("name").to_astr().as_str(), "observed");
+        let err = parse_code("name: \"observed\"\n", &Obj::new())
+            .map(|_| ())
+            .expect_err("legacy VM config engine is retired in PLAN-1317");
+        assert!(
+            format!("{err}").contains("ace.config/vm-retired"),
+            "expected ace.config/vm-retired, got {err}"
+        );
         let obs = observation();
         assert_eq!(obs.legacy_dispatches, 1, "a legacy dispatch is counted");
         assert_eq!(obs.ace_dispatches, 0, "no ACE dispatch was attempted");

@@ -299,9 +299,8 @@ fn real_main(cli: Cli) -> Result<()> {
         auto_lang_core::set_error_limit(limit);
     }
 
-    // Enable VM debug logging if requested
     if cli.debug {
-        auto_lang_core::set_vm_debug(true);
+        eprintln!("warning: legacy AutoVM --debug flag retired by PLAN-1317");
     }
 
     // Plan 555 T08 / Plan 524：裸脚本执行与 dump-lowered 审查面
@@ -989,30 +988,31 @@ fn real_main(cli: Cli) -> Result<()> {
 
         // ========== Legacy / Dev Tools ==========
         Some(Commands::Parse { code }) => {
-            if !ai_mode {
-                println!("Parsing Auto {} to JSON", code);
+            let _ = code;
+            let err = AutoError::Msg(
+                "ace.cli/vm-retired: legacy AutoVM parse-eval retired by PLAN-1317".into(),
+            );
+            if ai_mode {
+                eprintln!("{}", format_error_json(&err));
+                std::process::exit(1);
             }
-            let json = auto_lang_core::run(&code).map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&e));
-                    std::process::exit(1);
-                }
-                to_miette_err(e)
-            })?;
-            output_success(ai_mode, &json);
+            return Err(to_miette_err(err));
         }
-        Some(Commands::Eval { code }) => {
-            let result = auto_lang_core::run(&code).map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&e));
-                    std::process::exit(1);
-                }
-                to_miette_err(e)
-            })?;
-            output_success(ai_mode, &result);
+        Some(Commands::Eval { code: _ }) => {
+            let err = AutoError::Msg(
+                "ace.cli/vm-retired: legacy AutoVM expression evaluation retired by PLAN-1317"
+                    .into(),
+            );
+            if ai_mode {
+                eprintln!("{}", format_error_json(&err));
+                std::process::exit(1);
+            }
+            return Err(to_miette_err(err));
         }
         Some(Commands::OldRepl) => {
-            auto_lang_core::autovm_repl::main_loop().map_err(|e| miette::miette!("{}", e))?;
+            return Err(miette::miette!(
+                "ace.cli/vm-retired: legacy AutoVM REPL retired by PLAN-1317"
+            ));
         }
         Some(Commands::Config { path }) => {
             let code = std::fs::read_to_string(path.as_str()).map_err(|e| {
@@ -1216,11 +1216,10 @@ fn real_main(cli: Cli) -> Result<()> {
         // ========== Debug (Plan 199) ==========
         Some(Commands::Debug { file, agent }) => {
             if agent {
-                auto_lang_core::debug_file_agent(&file).map_err(to_miette_err)?;
+                return Err(miette::miette!(
+                    "ace.cli/vm-retired: legacy AutoVM agent debugger retired by PLAN-1317"
+                ));
             } else {
-                // PLAN-982（EXEC）：候选腿的 `auto debug` 分派——ACE 调试门
-                // （971 形状：入口断点 + continue 到终态）；非候选构建走既有
-                // 交互式 GDB 面。
                 #[cfg(feature = "ace-candidate")]
                 {
                     if crate::ace_candidate::selected() {
@@ -1228,16 +1227,17 @@ fn real_main(cli: Cli) -> Result<()> {
                         return Ok(());
                     }
                 }
-                println!("----------------------");
-                println!("Debugging Auto {}", file);
-                println!("----------------------");
-                auto_lang_core::debug_file(&file).map_err(to_miette_err)?;
+                let _ = file;
+                return Err(miette::miette!(
+                    "ace.cli/vm-retired: legacy AutoVM debugger retired by PLAN-1317"
+                ));
             }
         }
 
         None => {
-            // Default: Use BigVM REPL
-            auto_lang_core::autovm_repl::main_loop().map_err(|e| miette::miette!("{}", e))?;
+            return Err(miette::miette!(
+                "ace.cli/vm-retired: legacy AutoVM REPL retired by PLAN-1317; pass a subcommand or run `auto --help`"
+            ));
         }
     }
 

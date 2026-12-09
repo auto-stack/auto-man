@@ -483,7 +483,7 @@ fn rebuild_backend_file(at_path: &Path, cache: &mut WatchCache) -> Result<(), St
 
     // Transpile .at → Rust: validate explicit engine env and route through ACE A2R.
     auto_man_runtime::rust_engine::validate_choice()?;
-    let rust_code = {
+    let rust_code: String = {
         #[cfg(feature = "ace-candidate")]
         {
             let module = at_path
@@ -510,7 +510,7 @@ fn rebuild_backend_file(at_path: &Path, cache: &mut WatchCache) -> Result<(), St
             return Err(format!(
                 "ace.watch/renderer-unavailable: {} requires the `ace-candidate` feature",
                 at_path.display()
-            ));
+            ))
         }
     };
 

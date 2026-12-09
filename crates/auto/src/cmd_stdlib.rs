@@ -105,28 +105,10 @@ fn normalize_module(m: &str) -> String {
     m.strip_prefix("auto.").unwrap_or(m).to_string()
 }
 
-/// Production registration and inventory share the explicit stdlib root.
-fn production_surfaces() -> Result<
-    (
-        auto_lang_core::stdlib_assembly::model::StdlibInventory,
-        std::sync::MutexGuard<'static, auto_lang_core::vm::native_registry::AutoVMNativeRegistry>,
-        auto_lang_core::vm::native::NativeInterface,
-    ),
-    String,
-> {
+/// Production inventory surface from the explicit stdlib root.
+fn production_surfaces() -> Result<auto_lang_core::stdlib_assembly::model::StdlibInventory, String> {
     let stdlib_root = loader::repo_stdlib_root().map_err(|e| e.to_string())?;
-    auto_lang_core::vm::native_registry::register_builtin_natives();
-
-    let shims = auto_lang_core::vm::native::NativeInterface::production();
-
-    let inv = loader::scan_inventory(&stdlib_root);
-    Ok((
-        inv,
-        auto_lang_core::vm::native_registry::BIGVM_NATIVES
-            .lock()
-            .unwrap(),
-        shims,
-    ))
+    Ok(loader::scan_inventory(&stdlib_root))
 }
 
 /// 入口（测试消费）：返回 (退出码, JSON)。
@@ -151,7 +133,7 @@ pub fn inspect(
     }
 
     // ---- inventory 模式 ----
-    let (inv, registry, shims) = match production_surfaces() {
+    let inv = match production_surfaces() {
         Ok(x) => x,
         Err(e) => return error_value(EXIT_ERROR, &e),
     };
@@ -180,8 +162,7 @@ pub fn inspect(
         "diagnostics": inv.diagnostics,
     });
     if check {
-        let (code, mut value) =
-            check_core(module, target, environment, None, &inv, &registry, &shims);
+        let (code, mut value) = check_core(module, target, environment, None, &inv);
         // check 输出保留 inventory 分母信息（完整分母不漏项）
         value["files_total"] = json!(inv.files_total);
         value["inventory_diagnostics"] = json!(inv.diagnostics);
@@ -333,15 +314,13 @@ fn inspect_actual(
     (EXIT_OK, value)
 }
 
-/// 核心门：被请求核心闭包的 status 违规 + 按模块前缀分诊的 ID 冲突组。
+/// 核心门：被请求核心闭包的 status 违规（VM 目标已在 PLAN-1317 退役）。
 fn check_core(
     module: Option<&str>,
     target: AssemblyTarget,
     environment: Environment,
     requested: Option<&[&str]>,
     inv: &auto_lang_core::stdlib_assembly::model::StdlibInventory,
-    registry: &auto_lang_core::vm::native_registry::AutoVMNativeRegistry,
-    shims: &auto_lang_core::vm::native::NativeInterface,
 ) -> (i32, Value) {
     let module_filter: Option<Vec<String>> = module
         .map(|m| vec![normalize_module(m)])
@@ -350,35 +329,17 @@ fn check_core(
         .as_ref()
         .map(|v| v.iter().map(|s| s.as_str()).collect());
 
-    let validations = validate::validate_core_vm_bindings(inv, registry, shims, environment);
     let requested_modules = mods.as_deref().unwrap_or(validate::CORE_MODULES);
     let mut violations =
-        validate::requested_diagnostics(inv, target, environment, requested_modules, &validations);
+        validate::requested_diagnostics(inv, target, environment, requested_modules, &[]);
 
-    // ID 相撞分诊（T-04 遗留 b）：冲突组按 `auto.<module>.` 前缀归入受影响
-    // 模块；无 --module 时全量上报（全局注册面事实）。
-    for g in validate::id_alias_conflict_groups(registry)
-        .into_iter()
-        .filter(|_| target == AssemblyTarget::Vm)
-    {
-        let relevant = match &module_filter {
-            None => true,
-            Some(list) => g
-                .names
-                .iter()
-                .any(|n| list.iter().any(|m| n.starts_with(&format!("auto.{m}.")))),
-        };
-        if relevant {
-            violations.push(AssemblyDiagnostic {
-                code: validate::code::NATIVE_ID_CONFLICT.to_string(),
-                module: format!("id:{}", g.id),
-                file: None,
-                message: format!(
-                    "multiple unrelated names share native id {}: {:?}",
-                    g.id, g.names
-                ),
-            });
-        }
+    if target == AssemblyTarget::Vm {
+        violations.push(AssemblyDiagnostic {
+            code: "ace.stdlib/vm-retired".to_string(),
+            module: "vm".to_string(),
+            file: None,
+            message: "legacy AutoVM stdlib target check retired by PLAN-1317".to_string(),
+        });
     }
 
     let status = if violations.is_empty() {
@@ -496,15 +457,15 @@ mod tests {
             )
             .unwrap();
             std::fs::write(
-                tmp.path().join("proto.vm.at"),
-                "#[vm]\npub fn vm_only() int;\n",
+                tmp.path().join("proto.rs.at"),
+                "#[rs]\npub fn rust_only() int;\n",
             )
             .unwrap();
             let main_path = tmp.path().join("main.at");
 
             let (code, value) = inspect(
                 None,
-                "vm",
+                "rust",
                 "native",
                 Some(main_path.to_str().unwrap()),
                 false,
@@ -520,8 +481,8 @@ mod tests {
                 proto["context_file"]
                     .as_str()
                     .unwrap()
-                    .ends_with("proto.vm.at"),
-                "VM 目标应记录选定层: {proto}"
+                    .ends_with("proto.rs.at"),
+                "Rust 目标应记录选定层: {proto}"
             );
             assert!(
                 proto["public_fnv1a64"].as_u64().unwrap() != 0,
@@ -532,19 +493,16 @@ mod tests {
     }
 
     #[test]
-    fn check_sse_stub_is_nonzero() {
+    fn check_vm_target_reports_retired_diagnostic() {
         with_lock(|| {
             let (code, value) = inspect(Some("sse"), "vm", "native", None, true);
-            assert_eq!(
-                code, EXIT_CHECK_FAILED,
-                "sse parse_sse DeclaredStub 必须非零"
-            );
+            assert_eq!(code, EXIT_CHECK_FAILED);
             let violations = value["violations"].as_array().unwrap();
             assert!(
                 violations
                     .iter()
-                    .any(|v| v["code"] == validate::code::PROVIDER_CLAIM_NO_CALLEE),
-                "应有 stub 违规: {violations:?}"
+                    .any(|v| v["code"] == "ace.stdlib/vm-retired"),
+                "expected ace.stdlib/vm-retired violation: {violations:?}"
             );
         });
     }
@@ -581,67 +539,13 @@ mod tests {
                 "pub fn answer() int { return 42 }\n",
             )
             .unwrap();
-            let (code, value) = inspect(None, "vm", "native", Some(main.to_str().unwrap()), true);
+            let (code, value) = inspect(None, "rust", "native", Some(main.to_str().unwrap()), true);
             assert_eq!(code, EXIT_OK, "{value}");
             assert_eq!(value["checked_modules"], json!(["jsonx"]));
             let source = value["manifest"]["modules"][0]["public_file"]
                 .as_str()
                 .unwrap();
             assert!(!source.contains(tmp.path().to_str().unwrap()));
-        });
-    }
-
-    #[test]
-    fn check_browser_io_unsupported_nonzero() {
-        with_lock(|| {
-            let (code, value) = inspect(Some("io"), "vm", "browser", None, true);
-            assert_eq!(code, EXIT_CHECK_FAILED, "Browser io 全族 Unsupported 非零");
-            let violations = value["violations"].as_array().unwrap();
-            assert!(
-                violations
-                    .iter()
-                    .any(|v| v["code"] == validate::code::PROVIDER_UNSUPPORTED),
-                "应有 Unsupported 违规: {violations:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn check_http_reports_unverified_producers_without_id_collisions() {
-        with_lock(|| {
-            let (code, value) = inspect(Some("http"), "vm", "native", None, true);
-            assert_eq!(code, EXIT_CHECK_FAILED, "未验证的生产者必须非零");
-            let violations = value["violations"].as_array().unwrap();
-            assert!(
-                violations
-                    .iter()
-                    .any(|v| v["code"] == validate::code::SIGNATURE_DRIFT),
-                "http 必须报告缺独立签名: {violations:?}"
-            );
-            assert!(!violations
-                .iter()
-                .any(|v| v["code"] == validate::code::NATIVE_ID_CONFLICT));
-        });
-    }
-
-    #[test]
-    fn check_json_missing_signature_evidence_is_nonzero() {
-        with_lock(|| {
-            // Canonical names now resolve; missing independent producer
-            // signatures must still fail instead of becoming supported.
-            let (code, value) = inspect(Some("json"), "vm", "native", None, true);
-            assert_eq!(
-                code, EXIT_CHECK_FAILED,
-                "json 未验证的签名必须诚实非零: {}",
-                value
-            );
-            let violations = value["violations"].as_array().unwrap();
-            assert!(
-                violations
-                    .iter()
-                    .any(|v| v["code"] == validate::code::SIGNATURE_DRIFT),
-                "应有 Unverified(SIGNATURE_DRIFT) 违规: {violations:?}"
-            );
         });
     }
 

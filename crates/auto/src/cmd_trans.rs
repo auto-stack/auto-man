@@ -490,18 +490,13 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
 }
 
 pub(crate) fn r2a(ai_mode: bool, path: String, output: Option<String>) -> miette::Result<()> {
-    let r = auto_lang_core::transpile_r2a_file(path.as_str()).map_err(|e| {
-        if ai_mode {
-            eprintln!("{}", format_error_json(&e));
-            std::process::exit(1);
-        }
-        to_miette_err(e)
-    })?;
-    if let Some(out) = output {
-        std::fs::write(&out, &r).map_err(|e| miette::miette!("Failed to write: {}", e))?;
-        println!("[r2a] {} -> {}", path, out);
-    } else {
-        output_success(ai_mode, &r);
+    let _ = (path, output);
+    let err = auto_lang_core::error::AutoError::Msg(
+        "ace.trans/retired: legacy r2a transpiler retired by PLAN-1317".into(),
+    );
+    if ai_mode {
+        eprintln!("{}", format_error_json(&err));
+        std::process::exit(1);
     }
-    Ok(())
+    Err(to_miette_err(err))
 }
