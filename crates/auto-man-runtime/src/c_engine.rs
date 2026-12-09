@@ -3,23 +3,20 @@
 //! 与 `config_engine` 同族、同纪律：选择是**具名**的、被选择的那条路径会记账，
 //! 失败/未实现不静默落到另一条引擎。
 //!
-//! - `AUTO_ACE_RUST=1|true|ace` ⇒ A2C（`auto-lang-ace-host` 驱动，需
-//!   `ace-candidate` 特性）；未设置 ⇒ 旧 `transpile_c*`（现状不变）；
-//! - `AUTO_ACE_RUST=legacy|0|vm` ⇒ 显式旧路径（对照臂）；
-//! - 未知取值 ⇒ 保持默认（旧路径），**不**静默改成 A2C；
-//! - 每次派发都进计数器，`observation()` 给真实数字（测试与候选见证用）。
+//! PLAN-982 / PLAN-1315: C 转译引擎已切换为默认 ACE A2C（显式 `legacy`/`vm` 具名拒绝）。
 //!
 //! 记账是本模块唯一职责的一半：真正的渲染在 `crates/auto` 的 CLI 层或宿主
 //! 驱动里，本模块只决定"哪条腿"并计数。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 本次进程选择的 Rust 转译引擎。
+/// 本次进程选择的 C 转译引擎。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CEngineChoice {
-    /// 新 A2C（`ace-a2x-c`，经 `auto-lang-ace-host` 驱动）。
+    /// 新 A2C（`ace-a2x-c`，经 `auto-lang-ace-host` 驱动；默认）。
     AceA2c,
-    /// 旧 `auto_lang_core::trans_c*`（默认，未迁移前的行为）。
+    /// 已退役（仅作枚举兼容性占位；显式请求会具名拒绝）。
+    #[allow(dead_code)]
     Legacy,
 }
 
@@ -29,14 +26,28 @@ static LEGACY_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// 环境变量名（显式选择/对照）。
 pub const C_ENGINE_ENV: &str = "AUTO_ACE_C";
 
-/// 当前选择。
-pub fn choice() -> CEngineChoice {
-    match std::env::var(C_ENGINE_ENV).as_deref() {
-        Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2c") => CEngineChoice::AceA2c,
-        Ok("legacy") | Ok("0") | Ok("false") | Ok("vm") => CEngineChoice::Legacy,
-        // 未设置或未知取值：保持现状（旧路径），绝不静默切到 A2C。
-        _ => CEngineChoice::Legacy,
+/// 校验后的 C 转译引擎选择（默认 `AceA2c`；显式 `legacy`/`0`/`vm` 或未知值具名拒绝）。
+pub fn validate_choice() -> Result<CEngineChoice, String> {
+    if let Ok(v) = std::env::var(C_ENGINE_ENV) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return match trimmed {
+                "1" | "true" | "yes" | "ace" | "a2c" => Ok(CEngineChoice::AceA2c),
+                "legacy" | "0" | "false" | "vm" => Err(format!(
+                    "ace.engine/legacy-retired: {C_ENGINE_ENV}={trimmed} is retired (PLAN-1315); use `ace`/`a2c` or unset"
+                )),
+                other => Err(format!(
+                    "ace.engine/unknown-engine: unknown {C_ENGINE_ENV} `{other}` (expected `1`, `true`, `ace`, or `a2c`)"
+                )),
+            };
+        }
     }
+    Ok(CEngineChoice::AceA2c)
+}
+
+/// 当前选择（默认 `AceA2c`）。
+pub fn choice() -> CEngineChoice {
+    validate_choice().unwrap_or(CEngineChoice::AceA2c)
 }
 
 /// A2C 是否被显式选中。
@@ -167,20 +178,21 @@ mod tests {
     fn p982_c_engine_env_selects_and_counts() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_choice_for_test(None);
-        assert_eq!(choice(), CEngineChoice::Legacy);
-        assert_eq!(engine_name(), "legacy");
-        note_legacy_dispatch();
-        assert_eq!(observation().1, 1);
-
-        set_choice_for_test(Some(true));
         assert_eq!(choice(), CEngineChoice::AceA2c);
+        assert_eq!(validate_choice(), Ok(CEngineChoice::AceA2c));
+        assert_eq!(engine_name(), "a2c");
         note_ace_a2c_dispatch();
-        let (ace, legacy, name) = observation();
-        assert_eq!((ace, legacy, name), (1, 1, "a2c"));
+        assert_eq!(observation().0, 1);
 
-        // 未知取值：保持现状（旧路径），不静默切 A2C。
+        std::env::set_var(C_ENGINE_ENV, "legacy");
+        assert!(validate_choice()
+            .unwrap_err()
+            .contains("ace.engine/legacy-retired"));
+
         std::env::set_var(C_ENGINE_ENV, "not-an-engine");
-        assert_eq!(choice(), CEngineChoice::Legacy);
+        assert!(validate_choice()
+            .unwrap_err()
+            .contains("ace.engine/unknown-engine"));
         std::env::remove_var(C_ENGINE_ENV);
     }
 }

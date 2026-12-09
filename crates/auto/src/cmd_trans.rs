@@ -5,6 +5,130 @@
 use crate::cli_spec::TransTarget;
 use crate::diag::{format_error_json, output_success, to_miette_err};
 
+fn cli_err(ai_mode: bool, code: &str, message: &str) -> miette::Report {
+    if ai_mode {
+        eprintln!(
+            "{}",
+            serde_json::json!({"status": "error", "code": code, "message": message})
+        );
+        std::process::exit(1);
+    }
+    miette::miette!("{code}: {message}")
+}
+
+fn stem_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "main".to_string())
+}
+
+#[cfg(all(windows, feature = "ace-candidate"))]
+fn transpile_c_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+    let stem = stem_of(path);
+    let fileset = auto_lang_ace_host::c_transpile::transpile_package_c(&[(stem, source)], "main")
+        .map_err(|(code, msg)| auto_lang_core::AutoError::Msg(format!("{code}: {msg}")))?;
+    let mut out = String::new();
+    for f in &fileset.files {
+        if f.name.ends_with(".h") {
+            out.push_str(&format!("/* --- {} --- */\n{}\n", f.name, f.text));
+        }
+    }
+    for name in ["generated.c", "main.c"] {
+        if let Some(f) = fileset.files.iter().find(|item| item.name == name) {
+            out.push_str(&format!("/* --- {} --- */\n{}\n", f.name, f.text));
+        }
+    }
+    if out.is_empty() {
+        for f in &fileset.files {
+            if f.name != "manifest.txt" {
+                out.push_str(&f.text);
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(all(windows, feature = "ace-candidate")))]
+fn transpile_c_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
+    Err(auto_lang_core::AutoError::Msg(
+        "ace.c/renderer-unavailable: A2C renderer requires Windows and `ace-candidate` feature".into(),
+    ))
+}
+
+#[cfg(all(windows, feature = "ace-candidate"))]
+fn transpile_py_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+    let stem = stem_of(path);
+    let fileset = auto_lang_ace_host::python_transpile::transpile_scalar_source(&source, &stem, "main")
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
+    Ok(fileset
+        .files
+        .iter()
+        .filter(|f| f.name != "manifest.txt" && f.name.ends_with(".py"))
+        .map(|f| format!("# --- {} ---\n{}", f.name, f.text))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(not(all(windows, feature = "ace-candidate")))]
+fn transpile_py_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
+    Err(auto_lang_core::AutoError::Msg(
+        "ace.py/renderer-unavailable: Python ACE renderer requires Windows and `ace-candidate` feature".into(),
+    ))
+}
+
+#[cfg(all(windows, feature = "ace-candidate"))]
+fn transpile_js_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+    let stem = stem_of(path);
+    let fileset = auto_lang_ace_host::script_transpile::transpile_scalar_source(&source, &stem, "main")
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
+    Ok(fileset
+        .files
+        .iter()
+        .filter(|f| f.name != "manifest.txt" && f.name.ends_with(".js"))
+        .map(|f| format!("// --- {} ---\n{}", f.name, f.text))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(not(all(windows, feature = "ace-candidate")))]
+fn transpile_js_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
+    Err(auto_lang_core::AutoError::Msg(
+        "ace.js/renderer-unavailable: JS ACE renderer requires Windows and `ace-candidate` feature".into(),
+    ))
+}
+
+#[cfg(all(windows, feature = "ace-candidate"))]
+fn transpile_ts_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+    let stem = stem_of(path);
+    let fileset = auto_lang_ace_host::script_transpile::transpile_typescript_source(&source, &stem, "main")
+        .map_err(|e| auto_lang_core::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
+    Ok(fileset
+        .files
+        .iter()
+        .filter(|f| f.name != "manifest.txt" && f.name.ends_with(".ts"))
+        .map(|f| format!("// --- {} ---\n{}", f.name, f.text))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(not(all(windows, feature = "ace-candidate")))]
+fn transpile_ts_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
+    Err(auto_lang_core::AutoError::Msg(
+        "ace.ts/renderer-unavailable: TS ACE renderer requires Windows and `ace-candidate` feature".into(),
+    ))
+}
+
 pub(crate) fn c(ai_mode: bool, path: String, target: Option<String>) -> miette::Result<()> {
     if let Some(target_val) = target {
         // SAFETY: set_var is safe in single-threaded context during CLI startup
@@ -13,7 +137,9 @@ pub(crate) fn c(ai_mode: bool, path: String, target: Option<String>) -> miette::
             std::env::set_var("AUTO_TARGET", target_val);
         }
     }
-    let c = auto_lang_core::trans_c(path.as_str()).map_err(|e| {
+    auto_man_runtime::c_engine::validate_choice()
+        .map_err(|e| cli_err(ai_mode, "ace.engine/legacy-retired", &e))?;
+    let c = transpile_c_via_ace(path.as_str()).map_err(|e| {
         if ai_mode {
             eprintln!("{}", format_error_json(&e));
             std::process::exit(1);
@@ -178,7 +304,7 @@ pub(crate) fn rust(ai_mode: bool, path: String) -> miette::Result<()> {
 }
 
 pub(crate) fn python(ai_mode: bool, path: String) -> miette::Result<()> {
-    let py = auto_lang_core::trans_python(path.as_str()).map_err(|e| {
+    let py = transpile_py_via_ace(path.as_str()).map_err(|e| {
         if ai_mode {
             eprintln!("{}", format_error_json(&e));
             std::process::exit(1);
@@ -190,7 +316,9 @@ pub(crate) fn python(ai_mode: bool, path: String) -> miette::Result<()> {
 }
 
 pub(crate) fn javascript(ai_mode: bool, path: String) -> miette::Result<()> {
-    let js = auto_lang_core::trans_javascript(path.as_str()).map_err(|e| {
+    auto_man_runtime::script_engine::validate_choice()
+        .map_err(|e| cli_err(ai_mode, "ace.engine/legacy-retired", &e))?;
+    let js = transpile_js_via_ace(path.as_str()).map_err(|e| {
         if ai_mode {
             eprintln!("{}", format_error_json(&e));
             std::process::exit(1);
@@ -201,63 +329,44 @@ pub(crate) fn javascript(ai_mode: bool, path: String) -> miette::Result<()> {
     Ok(())
 }
 
-pub(crate) fn gdscript(ai_mode: bool, path: String) -> miette::Result<()> {
-    let gd = auto_lang_core::trans_gdscript(path.as_str()).map_err(|e| {
-        if ai_mode {
-            eprintln!("{}", format_error_json(&e));
-            std::process::exit(1);
-        }
-        to_miette_err(e)
-    })?;
-    output_success(ai_mode, &gd);
-    Ok(())
+pub(crate) fn gdscript(ai_mode: bool, _path: String) -> miette::Result<()> {
+    refuse_deferred_godot(ai_mode, "gd")
 }
 
-#[cfg(feature = "ace-candidate")]
-fn refuse_deferred_godot_if_ace(ai_mode: bool, target: &str) -> miette::Result<()> {
-    if crate::ace_candidate::script_face_selected() {
-        let code = "ace.target/deferred";
-        let message = format!(
-            "target `{target}` (Godot/GDScript/TSCN) is deferred past M2 per M2-TARGET-SCOPE-20261116; \
-             refusing instead of falling back to the legacy emitter"
-        );
-        if ai_mode {
-            eprintln!(
-                "{}",
-                serde_json::json!({"status": "error", "code": code, "message": message})
-            );
-            std::process::exit(1);
-        }
-        return Err(miette::miette!("{code}: {message}"));
-    }
-    Ok(())
-}
-
-#[cfg(not(feature = "ace-candidate"))]
-fn refuse_deferred_godot_if_ace(_ai_mode: bool, _target: &str) -> miette::Result<()> {
-    Ok(())
+fn refuse_deferred_godot(ai_mode: bool, target: &str) -> miette::Result<()> {
+    let code = "ace.target/deferred";
+    let message = format!(
+        "target `{target}` (Godot/GDScript/TSCN) is deferred past M2 and legacy emitter is retired (PLAN-1315)"
+    );
+    Err(cli_err(ai_mode, code, &message))
 }
 
 pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette::Result<()> {
     match target {
         TransTarget::Ts { output } => {
+            auto_man_runtime::script_engine::validate_choice()
+                .map_err(|e| cli_err(ai_mode, "ace.engine/legacy-retired", &e))?;
             let out_path = output.unwrap_or_else(|| {
                 std::path::Path::new(&path)
                     .with_extension("ts")
                     .to_string_lossy()
                     .into_owned()
             });
-            let msg = auto_lang_core::trans_typescript_to(&path, &out_path).map_err(|e| {
+            let ts = transpile_ts_via_ace(path.as_str()).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&e));
                     std::process::exit(1);
                 }
                 to_miette_err(e)
             })?;
-            println!("{}", msg);
+            std::fs::write(&out_path, &ts)
+                .map_err(|e| miette::miette!("Failed to write: {}", e))?;
+            println!("[trans] {} -> {}", path, out_path);
         }
         TransTarget::C { output } => {
-            let c = auto_lang_core::trans_c(path.as_str()).map_err(|e| {
+            auto_man_runtime::c_engine::validate_choice()
+                .map_err(|e| cli_err(ai_mode, "ace.engine/legacy-retired", &e))?;
+            let c = transpile_c_via_ace(path.as_str()).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&e));
                     std::process::exit(1);
@@ -279,7 +388,7 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             return rust_via_a2r(ai_mode, path);
         }
         TransTarget::Python { output } => {
-            let py = auto_lang_core::trans_python(path.as_str()).map_err(|e| {
+            let py = transpile_py_via_ace(path.as_str()).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&e));
                     std::process::exit(1);
@@ -294,7 +403,9 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             }
         }
         TransTarget::Js { output } => {
-            let js = auto_lang_core::trans_javascript(path.as_str()).map_err(|e| {
+            auto_man_runtime::script_engine::validate_choice()
+                .map_err(|e| cli_err(ai_mode, "ace.engine/legacy-retired", &e))?;
+            let js = transpile_js_via_ace(path.as_str()).map_err(|e| {
                 if ai_mode {
                     eprintln!("{}", format_error_json(&e));
                     std::process::exit(1);
@@ -308,50 +419,14 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
                 output_success(ai_mode, &js);
             }
         }
-        TransTarget::Gd { output } => {
-            refuse_deferred_godot_if_ace(ai_mode, "gd")?;
-            let gd = auto_lang_core::trans_gdscript(path.as_str()).map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&e));
-                    std::process::exit(1);
-                }
-                to_miette_err(e)
-            })?;
-            if let Some(out) = output {
-                std::fs::write(&out, &gd).map_err(|e| miette::miette!("Failed to write: {}", e))?;
-                println!("[trans] {} -> {}", path, out);
-            } else {
-                output_success(ai_mode, &gd);
-            }
+        TransTarget::Gd { output: _ } => {
+            return refuse_deferred_godot(ai_mode, "gd");
         }
-        TransTarget::Tscn { output } => {
-            refuse_deferred_godot_if_ace(ai_mode, "tscn")?;
-            let tscn = auto_lang_core::trans_tscn(path.as_str()).map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&e));
-                    std::process::exit(1);
-                }
-                to_miette_err(e)
-            })?;
-            if let Some(out) = output {
-                std::fs::write(&out, &tscn)
-                    .map_err(|e| miette::miette!("Failed to write: {}", e))?;
-                println!("[trans] {} -> {}", path, out);
-            } else {
-                output_success(ai_mode, &tscn);
-            }
+        TransTarget::Tscn { output: _ } => {
+            return refuse_deferred_godot(ai_mode, "tscn");
         }
         TransTarget::Godot { output: _ } => {
-            refuse_deferred_godot_if_ace(ai_mode, "godot")?;
-            // trans_godot writes <base>.tscn and <base>.gd next to the source.
-            let msg = auto_lang_core::trans_godot(path.as_str()).map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&e));
-                    std::process::exit(1);
-                }
-                to_miette_err(e)
-            })?;
-            output_success(ai_mode, &msg);
+            return refuse_deferred_godot(ai_mode, "godot");
         }
         // Plan 555 T07: Auto → Auto（s2s 改写器；W1 identity passthrough）
         // PLAN-982（982/REVERSE · round 202）：`--map` ⇒ 977 面——**ACE 规范
@@ -392,13 +467,16 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
                 );
                 return Ok(());
             }
-            let lowered = auto_lang_core::trans_auto_s2s(path.as_str()).map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&e));
-                    std::process::exit(1);
-                }
-                to_miette_err(e)
-            })?;
+            let src_text = std::fs::read_to_string(&path)
+                .map_err(|e| miette::miette!("Failed to read {}: {}", path, e))?;
+            let (lowered, _) =
+                auto_lang_core::s2s::auto_s2s::lower_source_for_ace(&src_text).map_err(|e| {
+                    if ai_mode {
+                        eprintln!("{}", format_error_json(&e));
+                        std::process::exit(1);
+                    }
+                    to_miette_err(e)
+                })?;
             if let Some(out) = output {
                 std::fs::write(&out, &lowered)
                     .map_err(|e| miette::miette!("Failed to write: {}", e))?;

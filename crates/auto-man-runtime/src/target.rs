@@ -10,15 +10,11 @@
 use crate::dir::Dir;
 use crate::git::check_changes;
 use crate::AutoResult;
-use auto_lang_core::trans::c::transpile_c;
 use auto_lang_core::util::*;
 use auto_val::{AutoPath, AutoStr};
 use log::*;
 use std::path::{Path, PathBuf};
 use tabled::Tabled;
-
-// Plan 082: AutoCache integration
-use auto_cache::CTranspilationCache;
 
 pub use auto_man_core::target::{
     get_root_dir, get_root_dir_with_probe, set_to_vec, Target, TargetKind, TargetOrigin,
@@ -118,13 +114,7 @@ impl TargetEffects for Target {
             return Ok(());
         }
 
-        // Multi-file Rust project: use transpile_rust_project() for cross-module support
-        if self.lang.as_str() == "rust" && self.autos.len() > 1 {
-            return transpile_rust_project_multi(self);
-        }
-
-        // PLAN-982（982/C）：包级 A2C 把整个工程**一次**编译成一个 fileset——
-        // 循环里第二个及以后的 `.at` 不再重复渲染。
+        // PLAN-982 (982/C): C/TS/Rust all execute exclusively through registered ACE renderers.
         let mut ace_c_package_done = false;
 
         // Create progress bar for transpilation
@@ -141,165 +131,75 @@ impl TargetEffects for Target {
             pb.set_message(format!("Transpiling {}", path.as_str()));
             info!("Transpiling {}", path.as_str());
 
-            // Read the Auto source file
-            let content = std::fs::read_to_string(path.as_str())
-                .map_err(|e| format!("Failed to read Auto file '{}': {}", path, e))?;
-
-            // Transpile based on target language
-            let fname = AutoPath::new(path).basename();
-
-            if self.lang.as_str() == "rust" {
-                let mut rust_code =
-                    auto_lang_core::trans::rust::transpile_rust(fname.clone(), &content)
-                        .map_err(|e| format!("Failed to transpile '{}' to rust: {}", path, e))?;
-
-                let rs_content = rust_code.done()?;
-                if !rs_content.is_empty() {
-                    // Output to rust/src/ directory
-                    // basename() returns file stem (e.g. "main" from "main.at"), so append ".rs"
-                    let rs_filename = format!("{}.rs", fname.as_str());
-                    let rs_dir = "rust/src";
-                    std::fs::create_dir_all(rs_dir)
-                        .map_err(|e| format!("Failed to create dir '{}': {}", rs_dir, e))?;
-                    let rs_path = format!("{}/{}", rs_dir, rs_filename);
-                    std::fs::write(Path::new(&rs_path), rs_content)
-                        .map_err(|e| format!("Failed to write Rust file '{}': {}", rs_path, e))?;
-                    self.srcs.insert(AutoStr::from(rs_path.clone()));
-                    info!("Generated {}", rs_path);
-                }
-            } else if self.lang.as_str() == "ts" || self.lang.as_str() == "typescript" {
-                // PLAN-982（982/WEBTARGET）：`ts` 目标也遵守显式引擎选择。单模块走
-                // 注册的 A2JS 渲染器（产物写进 `ts/src/`）；多模块与未装渲染器都
-                // **具名拒绝**，绝不静默回退到旧 `trans_typescript`。
-                // 回执在**分支入口**就写：未选中引擎时也留下 `engine:"legacy"` 与
-                // 真实 legacy 派发数（"零 a2js 派发"因此可被外部见证）。
+            if self.lang.as_str() == "ts" || self.lang.as_str() == "typescript" {
+                crate::script_engine::validate_choice()?;
                 crate::script_engine::write_proof_if_requested();
-                if crate::script_engine::ace_a2js_selected() {
-                    if self.autos.len() > 1 {
-                        return Err(format!(
-                            "ace.ts/project-multi-unsupported: the A2X script leg does not serve \
-                             multi-module projects yet ({} files to ts); unset AUTO_ACE_TS to use \
-                             the legacy transpiler",
-                            self.autos.len()
-                        )
-                        .into());
-                    }
-                    let source = std::fs::read_to_string(path.as_str()).map_err(|e| {
-                        format!("Failed to read Auto file '{}': {}", path.as_str(), e)
-                    })?;
-                    let module = AutoPath::new(path.as_str()).basename().as_str().to_string();
-                    let files = crate::script_engine::render_files(&source, &module, "main")
-                        .map_err(|(code, message)| format!("{code}: {message}"))?;
-                    std::fs::create_dir_all("ts/src")
-                        .map_err(|e| format!("Failed to create dir 'ts/src': {e}"))?;
-                    crate::script_engine::note_a2js_dispatch();
-                    for (name, text) in files {
-                        let target = format!("ts/src/{name}");
-                        std::fs::write(&target, text)
-                            .map_err(|e| format!("Failed to write '{target}': {e}"))?;
-                    }
-                    return Ok(());
+                if self.autos.len() > 1 {
+                    return Err(format!(
+                        "ace.ts/project-multi-unsupported: the A2X script leg does not serve \
+                         multi-module projects yet ({} files to ts)",
+                        self.autos.len()
+                    )
+                    .into());
                 }
-                // TypeScript transpilation via a2ts
-                let ts_path = path.as_str().replace(".at", ".ts");
-                crate::script_engine::note_legacy_dispatch();
-                let result = crate::trans_typescript(path.as_str());
-                match result {
-                    Ok(msg) => info!("{}", msg),
-                    Err(e) => {
-                        return Err(
-                            format!("Failed to transpile '{}' to typescript: {}", path, e).into(),
-                        )
-                    }
+                let source = std::fs::read_to_string(path.as_str()).map_err(|e| {
+                    format!("Failed to read Auto file '{}': {}", path.as_str(), e)
+                })?;
+                let module = AutoPath::new(path.as_str()).basename().as_str().to_string();
+                let files = crate::script_engine::render_files(&source, &module, "main")
+                    .map_err(|(code, message)| format!("{code}: {message}"))?;
+                std::fs::create_dir_all("ts/src")
+                    .map_err(|e| format!("Failed to create dir 'ts/src': {e}"))?;
+                crate::script_engine::note_a2js_dispatch();
+                for (name, text) in files {
+                    let target = format!("ts/src/{name}");
+                    std::fs::write(&target, text)
+                        .map_err(|e| format!("Failed to write '{target}': {e}"))?;
+                    self.srcs.insert(AutoStr::from(target));
                 }
-                self.srcs.insert(AutoStr::from(ts_path.clone()));
+                return Ok(());
             } else {
-                // PLAN-982（982/C）：C 目标走**哪条腿**必须可观测。
-                // - **显式选 ACE**（`AUTO_ACE_C=1`）⇒ 包级 A2C 渲染器把整个工程
-                //   （全部 `.at` 模块 + 冻结标准库）一次编译成 fileset；渲染器
-                //   缺席 ⇒ **具名失败**，绝不静默回退旧 `CTrans`；
-                // - 未选中 ⇒ legacy `CTrans` 每次派发都记账（`CTrans=0` 的验收
-                //   才不是自报）。
-                if crate::c_engine::ace_a2c_selected() {
-                    if !crate::c_engine::renderer_installed() {
-                        return Err(format!(
-                            "ace.c/renderer-unavailable: AUTO_ACE_C selects the A2C renderer, \
-                             but this build has none (build the auto CLI with the \
-                             ace-candidate feature); refusing instead of silently serving the \
-                             legacy CTrans"
-                        )
-                        .into());
+                crate::c_engine::validate_choice()?;
+                if !crate::c_engine::renderer_installed() {
+                    return Err("ace.c/renderer-unavailable: no A2C renderer is installed in this build (enable the ace-candidate feature)".into());
+                }
+                if !ace_c_package_done {
+                    let mut modules: Vec<(String, String)> = Vec::with_capacity(self.autos.len());
+                    for module_path in self.autos.iter() {
+                        let source = std::fs::read_to_string(module_path.as_str()).map_err(|e| {
+                            format!("Failed to read Auto file '{}': {}", module_path.as_str(), e)
+                        })?;
+                        let module = AutoPath::new(module_path.as_str())
+                            .basename()
+                            .as_str()
+                            .to_string();
+                        modules.push((module, source));
                     }
-                    if !ace_c_package_done {
-                        let mut modules: Vec<(String, String)> =
-                            Vec::with_capacity(self.autos.len());
-                        for module_path in self.autos.iter() {
-                            let source =
-                                std::fs::read_to_string(module_path.as_str()).map_err(|e| {
-                                    format!(
-                                        "Failed to read Auto file '{}': {}",
-                                        module_path.as_str(),
-                                        e
-                                    )
-                                })?;
-                            let module = AutoPath::new(module_path.as_str())
-                                .basename()
-                                .as_str()
-                                .to_string();
-                            modules.push((module, source));
-                        }
-                        let files = crate::c_engine::render_package_files(&modules, "main")
-                            .map_err(|(code, message)| format!("{code}: {message}"))?;
-                        crate::c_engine::note_ace_a2c_dispatch();
-                        let root = Path::new(path.as_str())
-                            .parent()
-                            .map(|d| d.to_path_buf())
-                            .unwrap_or_else(|| PathBuf::from("."));
-                        for (name, text) in &files {
-                            let out_path = root.join(name);
-                            std::fs::write(&out_path, text).map_err(|e| {
-                                format!("Failed to write '{}': {e}", out_path.display())
-                            })?;
+                    let files = crate::c_engine::render_package_files(&modules, "main")
+                        .map_err(|(code, message)| format!("{code}: {message}"))?;
+                    crate::c_engine::note_ace_a2c_dispatch();
+                    let root = Path::new(path.as_str())
+                        .parent()
+                        .map(|d| d.to_path_buf())
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    for (name, text) in &files {
+                        let out_path = root.join(name);
+                        std::fs::write(&out_path, text)
+                            .map_err(|e| format!("Failed to write '{}': {e}", out_path.display()))?;
+                        if name.ends_with(".h") {
+                            if let Some(d) = out_path.parent() {
+                                let d_str = d.to_string_lossy().to_string();
+                                if !d_str.is_empty() {
+                                    self.incs.insert(AutoStr::from(d_str));
+                                }
+                            }
+                        } else {
                             self.srcs
                                 .insert(AutoStr::from(out_path.to_string_lossy().to_string()));
                         }
-                        // 回执在派发后落盘：显式选中 ⇒ a2c_dispatches=1、
-                        // legacy_dispatches=0（外部可见证，不自报）。
-                        crate::c_engine::write_proof_if_requested();
-                        ace_c_package_done = true;
                     }
-                } else {
-                    crate::c_engine::note_legacy_dispatch();
-                    let mut c_code = transpile_c(fname, &content)
-                        .map_err(|e| format!("Failed to transpile '{}' to c: {}", path, e))?;
-
-                    // Generate output file paths
-                    let c_path = path.as_str().replace(".at", ".c");
-                    let h_path = path.as_str().replace(".at", ".h");
-
-                    // Write C file
-                    let c_content = c_code.done()?;
-                    if !c_content.is_empty() {
-                        std::fs::write(Path::new(c_path.as_str()), c_content)
-                            .map_err(|e| format!("Failed to write C file '{}': {}", c_path, e))?;
-                        self.srcs.insert(AutoStr::from(c_path.clone()));
-                        info!("Generated {}", c_path);
-                    }
-
-                    // Write header file
-                    if !c_code.header.is_empty() {
-                        std::fs::write(Path::new(h_path.as_str()), c_code.header).map_err(|e| {
-                            format!("Failed to write header file '{}': {}", h_path, e)
-                        })?;
-
-                        if let Some(d) = Path::new(h_path.as_str()).parent() {
-                            let d: AutoStr = d.to_str().unwrap().into();
-                            if !d.is_empty() {
-                                self.incs.insert(d);
-                            }
-                        }
-                        info!("Generated {}", h_path);
-                    }
+                    crate::c_engine::write_proof_if_requested();
+                    ace_c_package_done = true;
                 }
             }
 
@@ -328,165 +228,9 @@ impl TargetEffects for Target {
         Ok(())
     }
 
-    /// Transpile Auto files with AutoCache support (Plan 082)
-    ///
-    /// This method integrates with AutoCache to cache transpilation artifacts.
-    /// Cache is controlled by the AUTO_CACHE_ENABLED environment variable.
+    /// Transpile Auto files through ACE (legacy C-only cache path retired in PLAN-1315).
     fn transpile_auto_with_cache(&mut self) -> AutoResult<()> {
-        use indicatif::{ProgressBar, ProgressStyle};
-
-        if self.autos.is_empty() {
-            return Ok(());
-        }
-
-        // Check if caching is enabled (enabled by default, can be disabled with AUTO_CACHE_ENABLED=false)
-        let cache_enabled = std::env::var("AUTO_CACHE_ENABLED")
-            .ok()
-            .and_then(|v| v.parse::<bool>().ok())
-            .unwrap_or(true); // Default: enabled
-
-        if !cache_enabled {
-            // Fallback to non-cached transpilation
-            return self.transpile_auto();
-        }
-
-        // Initialize cache
-        let project_name = self.name.to_string();
-        let cache = CTranspilationCache::new(project_name)
-            .map_err(|e| format!("Failed to initialize cache: {}", e))?;
-
-        info!("AutoCache enabled for transpilation");
-
-        // Create progress bar for transpilation
-        let pb = ProgressBar::new(self.autos.len() as u64);
-        pb.set_message("Transpiling Auto files (with cache)");
-        pb.set_style(
-            ProgressStyle::default_bar()
-                .template("{spinner} {msg} [{elapsed_precise}] [{wide_bar:.cyan/blue}] {pos}/{len}")
-                .unwrap()
-                .progress_chars("=> "),
-        );
-
-        for path in self.autos.iter() {
-            pb.set_message(format!("Transpiling {}", path.as_str()));
-            info!("Transpiling {}", path.as_str());
-
-            // Read the Auto source file
-            let content = std::fs::read_to_string(path.as_str())
-                .map_err(|e| format!("Failed to read Auto file '{}': {}", path, e))?;
-
-            // Generate output file paths
-            let c_path_str = path.as_str().replace(".at", ".c");
-            let h_path_str = path.as_str().replace(".at", ".h");
-            let c_path = Path::new(&c_path_str);
-            let h_path = Path::new(&h_path_str);
-
-            // Generate module name from path
-            let module_name = path.as_str().replace("\\", "/").replace(".at", "");
-            let module_name = module_name.replace("/", ":");
-
-            // Check cache
-            let cached = cache.get_or_link(&module_name, &content, c_path, Some(h_path));
-
-            match cached {
-                Ok(true) => {
-                    // Cache hit - files already linked
-                    info!("[Cache Hit] {} -> {}", module_name, c_path_str);
-                    self.srcs.insert(AutoStr::from(c_path_str.clone()));
-
-                    // Add header directory to includes if header exists
-                    if h_path.exists() {
-                        if let Some(d) = h_path.parent() {
-                            let d: AutoStr = d.to_str().unwrap().into();
-                            if !d.is_empty() {
-                                self.incs.insert(d);
-                            }
-                        }
-                    }
-                }
-                Ok(false) => {
-                    // Cache miss - transpile normally
-                    info!("[Cache Miss] {}", module_name);
-
-                    let fname = AutoPath::new(path).basename();
-                    let mut c_code = transpile_c(fname, &content)
-                        .map_err(|e| format!("Failed to transpile '{}': {}", path, e))?;
-
-                    // Write C file
-                    let c_content = c_code.done()?;
-                    if !c_content.is_empty() {
-                        std::fs::write(c_path, c_content).map_err(|e| {
-                            format!("Failed to write C file '{}': {}", c_path_str, e)
-                        })?;
-                        self.srcs.insert(AutoStr::from(c_path_str.clone()));
-                        info!("Generated {}", c_path_str);
-                    }
-
-                    // Write header file
-                    let h_content = c_code.header;
-                    if !h_content.is_empty() {
-                        std::fs::write(h_path, h_content).map_err(|e| {
-                            format!("Failed to write header file '{}': {}", h_path_str, e)
-                        })?;
-
-                        if let Some(d) = h_path.parent() {
-                            let d: AutoStr = d.to_str().unwrap().into();
-                            if !d.is_empty() {
-                                self.incs.insert(d);
-                            }
-                        }
-                        info!("Generated {}", h_path_str);
-
-                        // Store in cache (only if both .c and .h were generated)
-                        if c_path.exists() && h_path.exists() {
-                            if let Err(e) =
-                                cache.store(&module_name, &content, c_path, Some(h_path))
-                            {
-                                warn!("Failed to cache artifact '{}': {}", module_name, e);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    // Cache error - fallback to normal transpilation
-                    warn!("Cache error: {}, falling back to transpilation", e);
-                    let fname = AutoPath::new(path).basename();
-                    let mut c_code = transpile_c(fname, &content)
-                        .map_err(|e| format!("Failed to transpile '{}': {}", path, e))?;
-
-                    let c_content = c_code.done()?;
-                    if !c_content.is_empty() {
-                        std::fs::write(c_path, c_content).map_err(|e| {
-                            format!("Failed to write C file '{}': {}", c_path_str, e)
-                        })?;
-                        self.srcs.insert(AutoStr::from(c_path_str.clone()));
-                    }
-
-                    if !c_code.header.is_empty() {
-                        std::fs::write(h_path, c_code.header).map_err(|e| {
-                            format!("Failed to write header file '{}': {}", h_path_str, e)
-                        })?;
-                        if let Some(d) = h_path.parent() {
-                            let d: AutoStr = d.to_str().unwrap().into();
-                            if !d.is_empty() {
-                                self.incs.insert(d);
-                            }
-                        }
-                    }
-                }
-            }
-
-            pb.inc(1);
-        }
-
-        pb.finish_with_message("Transpilation complete (with cache)");
-
-        // Recursively transpile dependencies
-        for dep in self.deps.iter_mut() {
-            dep.transpile_auto_with_cache()?;
-        }
-
-        Ok(())
+        self.transpile_auto()
     }
 
     fn exists(&self) -> bool {
@@ -740,147 +484,6 @@ fn generate_api_server(t: &Target) -> Result<(), String> {
             .map_err(|e| format!("Failed to write main.rs: {}", e))?;
         eprintln!("[a2r] Generated rust/src/router.rs and rust/src/main.rs (Axum HTTP)");
     }
-    Ok(())
-}
-
-/// Transpile a multi-file Rust project using transpile_rust_project().
-///
-/// This handles cross-file module discovery, shared TypeStore, and proper
-/// mod declarations — unlike single-file transpile_rust().
-fn transpile_rust_project_multi(t: &mut Target) -> AutoResult<()> {
-    info!(
-        "Transpiling multi-file Rust project ({} files)",
-        t.autos.len()
-    );
-
-    // Find entry file: prefer main.at, otherwise use first .at file
-    let entry = t
-        .autos
-        .iter()
-        .find(|p| p.as_str().ends_with("main.at"))
-        .cloned()
-        .unwrap_or_else(|| t.autos[0].clone());
-
-    info!("Entry file: {}", entry.as_str());
-
-    // Call transpile_rust_project() which discovers all modules
-    let files = auto_lang_core::trans::rust::transpile_rust_project(entry.as_str())
-        .map_err(|e| format!("transpile_rust_project failed: {}", e))?;
-
-    info!("Generated {} files", files.len());
-
-    // Write all generated files to rust/src/, skipping Cargo.toml
-    let rs_dir = "rust/src";
-    std::fs::create_dir_all(rs_dir)
-        .map_err(|e| format!("Failed to create dir '{}': {}", rs_dir, e))?;
-
-    for (name, (content, _source_map)) in &files {
-        if name == "Cargo.toml" {
-            info!("Skipping Cargo.toml (CargoBuilder will generate it)");
-            continue;
-        }
-
-        // transpile_rust_project returns paths like "main.rs", "runtime/mod.rs", "api/anthropic.rs"
-        let full_path = format!("{}/{}", rs_dir, name);
-
-        // Create parent directories for subdirectory modules
-        if let Some(parent) = Path::new(&full_path).parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create dir '{}': {}", parent.display(), e))?;
-        }
-
-        std::fs::write(Path::new(&full_path), content)
-            .map_err(|e| format!("Failed to write Rust file '{}': {}", full_path, e))?;
-        t.srcs.insert(AutoStr::from(full_path.clone()));
-        info!("Generated {}", full_path);
-    }
-
-    // Update lib.rs to ensure all subdirectory modules have pub mod declarations.
-    // The transpiler may generate subdirectory modules (tools/, forge/, relay/, etc.)
-    // that aren't listed in the hand-written lib.rs.
-    let lib_rs_path = format!("{}/lib.rs", rs_dir);
-    if Path::new(&lib_rs_path).exists() {
-        let lib_content = std::fs::read_to_string(&lib_rs_path)
-            .map_err(|e| format!("Failed to read lib.rs: {}", e))?;
-
-        // Find all subdirectories in rust/src/ that contain mod.rs
-        let mut declared: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // Extract existing pub mod declarations
-        for line in lib_content.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("pub mod ") {
-                if let Some(name) = rest.strip_suffix(';') {
-                    declared.insert(name.trim().to_string());
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("mod ") {
-                if let Some(name) = rest.strip_suffix(';') {
-                    declared.insert(name.trim().to_string());
-                }
-            }
-        }
-
-        // Scan for directories with mod.rs that aren't declared
-        let src_path = Path::new(rs_dir);
-        let mut missing_mods: Vec<String> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(src_path) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        // Check if directory has a mod.rs or is a valid module
-                        let has_mod_rs = path.join("mod.rs").exists();
-                        let has_rs_files = path
-                            .read_dir()
-                            .map(|mut entries| {
-                                entries.any(|e| {
-                                    e.map(|e| {
-                                        e.path().extension().map(|ext| ext == "rs").unwrap_or(false)
-                                    })
-                                    .unwrap_or(false)
-                                })
-                            })
-                            .unwrap_or(false);
-                        if (has_mod_rs || has_rs_files) && !declared.contains(name) {
-                            missing_mods.push(name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        // Also check for standalone .rs files not declared
-        if let Ok(entries) = std::fs::read_dir(src_path) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && path.extension().map(|e| e == "rs").unwrap_or(false) {
-                    if let Some(name) = path.file_stem().and_then(|n| n.to_str()) {
-                        if name != "lib" && name != "main" && !declared.contains(name) {
-                            missing_mods.push(name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        if !missing_mods.is_empty() {
-            missing_mods.sort();
-            // Insert pub mod declarations at the beginning of lib.rs
-            let mut new_lines: Vec<String> = Vec::new();
-            for m in &missing_mods {
-                new_lines.push(format!("pub mod {};", m));
-            }
-            new_lines.push(String::new());
-            let updated = format!("{}\n{}", new_lines.join("\n"), lib_content);
-            std::fs::write(&lib_rs_path, &updated)
-                .map_err(|e| format!("Failed to update lib.rs: {}", e))?;
-            info!(
-                "Updated lib.rs with {} missing module declarations: {:?}",
-                missing_mods.len(),
-                missing_mods
-            );
-        }
-    }
-
     Ok(())
 }
 

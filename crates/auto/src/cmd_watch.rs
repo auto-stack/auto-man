@@ -507,9 +507,10 @@ fn rebuild_backend_file(at_path: &Path, cache: &mut WatchCache) -> Result<(), St
         }
         #[cfg(not(feature = "ace-candidate"))]
         {
-            let path_str = at_path.to_string_lossy().to_string();
-            auto_lang_core::trans_rust(&path_str)
-                .map_err(|e| format!("Failed to transpile {}: {}", at_path.display(), e))?
+            return Err(format!(
+                "ace.watch/renderer-unavailable: {} requires the `ace-candidate` feature",
+                at_path.display()
+            ));
         }
     };
 

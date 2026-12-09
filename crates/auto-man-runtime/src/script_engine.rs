@@ -15,11 +15,30 @@ pub type ScriptRenderer = fn(&str, &str, &str) -> Result<Vec<(String, String)>, 
 
 static RENDERER: std::sync::Mutex<Option<ScriptRenderer>> = std::sync::Mutex::new(None);
 
-/// 是否显式选中 A2X 脚本引擎。
+/// 校验后的脚本转译引擎选择（默认 ACE A2X；显式 `legacy`/`0`/`vm` 或未知值具名拒绝）。
+pub fn validate_choice() -> Result<(), String> {
+    if let Ok(v) = std::env::var(TS_ENGINE_ENV) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return match trimmed {
+                "1" | "true" | "yes" | "ace" | "a2x" | "a2js" => Ok(()),
+                "legacy" | "0" | "false" | "vm" => Err(format!(
+                    "ace.engine/legacy-retired: {TS_ENGINE_ENV}={trimmed} is retired (PLAN-1315)"
+                )),
+                other => Err(format!(
+                    "ace.engine/unknown-engine: unknown {TS_ENGINE_ENV} `{other}` (expected `ace`/`a2js`)"
+                )),
+            };
+        }
+    }
+    Ok(())
+}
+
+/// 是否使用 A2X 脚本引擎（PLAN-1315: 默认启用 ACE；显式 legacy 由 [`validate_choice`] 拒绝）。
 pub fn ace_a2js_selected() -> bool {
-    matches!(
+    !matches!(
         std::env::var(TS_ENGINE_ENV).as_deref(),
-        Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2x") | Ok("a2js")
+        Ok("legacy") | Ok("0") | Ok("false") | Ok("vm")
     )
 }
 
@@ -125,13 +144,17 @@ mod tests {
     #[test]
     fn p982_ts_engine_env_is_explicit() {
         std::env::remove_var(TS_ENGINE_ENV);
-        assert!(!ace_a2js_selected());
-        assert_eq!(engine_name(), "legacy");
-        std::env::set_var(TS_ENGINE_ENV, "ace");
         assert!(ace_a2js_selected());
+        assert_eq!(validate_choice(), Ok(()));
         assert_eq!(engine_name(), "ace");
+        std::env::set_var(TS_ENGINE_ENV, "legacy");
+        assert!(validate_choice()
+            .unwrap_err()
+            .contains("ace.engine/legacy-retired"));
         std::env::set_var(TS_ENGINE_ENV, "nope");
-        assert!(!ace_a2js_selected());
+        assert!(validate_choice()
+            .unwrap_err()
+            .contains("ace.engine/unknown-engine"));
         std::env::remove_var(TS_ENGINE_ENV);
     }
 }
