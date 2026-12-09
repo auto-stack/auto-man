@@ -85,7 +85,7 @@ fn main() -> Result<()> {
     // 与外部终止在 exit-audit.log 上一刀切开（Err 有 main_err 行，外部终止
     // 无任何行）。
     if let Err(ref e) = result {
-        auto_lang_core::vm::ffi::stdlib::exit_audit(1, "main_err");
+        auto_lang_core::host_runtime::exit_audit::exit_audit(1, "main_err");
         eprintln!("[X9] main Err: {e:?}");
     }
     result
@@ -475,8 +475,8 @@ fn real_main(cli: Cli) -> Result<()> {
         }) => {
             // PLAN-781 T-15: 宿主可信预算配置 fail-fast——非法值指名报错 +
             // 非零退出，先于任何业务 dispatch（决策报告 D-1；serve 面）。
-            if let Err(e) = auto_lang_core::vm::budget_policy::parse_http_step_budget(
-                std::env::var(auto_lang_core::vm::budget_policy::HTTP_STEP_BUDGET_ENV)
+            if let Err(e) = auto_lang_core::host_runtime::budget_policy::parse_http_step_budget(
+                std::env::var(auto_lang_core::host_runtime::budget_policy::HTTP_STEP_BUDGET_ENV)
                     .ok()
                     .as_deref(),
             ) {
@@ -1082,7 +1082,7 @@ fn real_main(cli: Cli) -> Result<()> {
             let headers = ["string.h", "math.h", "stdio.h", "stdlib.h", "time.h"];
             if let Some(h) = header {
                 // Show functions for a specific header
-                match auto_lang_core::vm::ffi::c_ffi::load_builtin_manifest(&h) {
+                match auto_lang_core::host_runtime::c_ffi_manifest::load_builtin_manifest(&h) {
                     Some(manifest) => {
                         println!("=== C FFI: {} ===", manifest.header);
                         println!("Library: {}", manifest.library);
@@ -1112,7 +1112,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 println!("=== C FFI Bindings (Plan 216) ===");
                 println!();
                 for h in &headers {
-                    match auto_lang_core::vm::ffi::c_ffi::load_builtin_manifest(h) {
+                    match auto_lang_core::host_runtime::c_ffi_manifest::load_builtin_manifest(h) {
                         Some(manifest) => {
                             println!("  {} — {} functions", h, manifest.functions.len());
                         }

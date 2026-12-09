@@ -199,8 +199,8 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     // PLAN-781 T-15: 宿主可信预算配置 fail-fast——非法值指名报错 +
     // 非零退出，先于任何业务 dispatch/窗口/服务启动（决策报告 D-1；
     // run 面覆盖 vm/vue/desktop 全形态）。
-    if let Err(e) = auto_lang_core::vm::budget_policy::parse_http_step_budget(
-        std::env::var(auto_lang_core::vm::budget_policy::HTTP_STEP_BUDGET_ENV)
+    if let Err(e) = auto_lang_core::host_runtime::budget_policy::parse_http_step_budget(
+        std::env::var(auto_lang_core::host_runtime::budget_policy::HTTP_STEP_BUDGET_ENV)
             .ok()
             .as_deref(),
     ) {
@@ -694,7 +694,7 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
             eprintln!("{}", format_error_json(&AutoError::Msg(e.to_string())));
             // PLAN-765 T-03（纪要三 F-7）：进程内唯一未审计的静默
             // exit(1) 臂补挂——与 main_err 挂点（下方 951 行）同册。
-            auto_lang_core::vm::ffi::stdlib::exit_audit(1, "main_err_ai_mode");
+            auto_lang_core::host_runtime::exit_audit::exit_audit(1, "main_err_ai_mode");
             std::process::exit(1);
         }
         miette::miette!("{}", e)

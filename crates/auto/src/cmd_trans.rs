@@ -356,12 +356,12 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
         // Plan 555 T07: Auto → Auto（s2s 改写器；W1 identity passthrough）
         // PLAN-982（982/REVERSE · round 202）：`--map` ⇒ 977 面——**ACE 规范
         // 方言**产物＋行级 source map sidecar（诊断位置经
-        // `auto_lang_core::trans::emit::source_line_for_output` 映回原源行）。
+        // `auto_lang_core::s2s::emit::source_line_for_output` 映回原源行）。
         TransTarget::Auto { output, map } => {
             if let Some(map_path) = map {
                 let src_text = std::fs::read_to_string(&path)
                     .map_err(|e| miette::miette!("Failed to read {}: {}", path, e))?;
-                let (canonical, entries) = auto_lang_core::trans::auto_s2s::lower_source_for_ace(
+                let (canonical, entries) = auto_lang_core::s2s::auto_s2s::lower_source_for_ace(
                     &src_text,
                 )
                 .map_err(|e| {

@@ -1197,7 +1197,7 @@ fn serve_vm(project_dir: &Path, config: HttpServiceConfig) -> Result<i32, String
         .stack_size(32 * 1024 * 1024)
         .name("auto-vm-http-service".into())
         .spawn(move || {
-            auto_lang_core::vm::host_capabilities::http_service::with_http_service_launch(
+            auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(
                 Some(launch),
                 || crate::language::run_language_file(&api_str),
             )
