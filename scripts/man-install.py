@@ -34,6 +34,8 @@ ROOT_INPUTS = [
     "docs/schema/aura.at",
     "stdlib/contracts/operations.toml",
     "stdlib/contracts/compatibility.toml",
+    # The stdlib fingerprint embeds the macro source, even without its crate.
+    "crates/auto-macros/src/lib.rs",
 ]
 ROOT_INPUT_DIRS = ["stdlib/auto", "stdlib/ace", "grammars"]
 SCRUB = {
