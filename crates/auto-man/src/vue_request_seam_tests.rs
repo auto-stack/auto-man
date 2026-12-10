@@ -42,7 +42,7 @@ window: \"800x600\"
 
         // 生产请求构造路径（Pac::new → request_of）
         let config =
-            auto_lang::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
+            auto_ace_config::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
         let pac = crate::pac::Pac::new(config);
         let req = crate::generation_request_adapter::request_of(&pac, &pac_path);
         let from_req = VueReads::from_request(&req);
@@ -109,8 +109,8 @@ app(\"front\") { }
         .unwrap();
         let pac_path = root.join("pac.at");
         let config =
-            auto_lang::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
-        let pac = crate::pac::Pac::new(auto_lang::config::AutoConfig {
+            auto_ace_config::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
+        let pac = crate::pac::Pac::new(auto_ace_config::config::AutoConfig {
             code: config.code.clone(),
             root: config.root.clone(),
             args: config.args.clone(),

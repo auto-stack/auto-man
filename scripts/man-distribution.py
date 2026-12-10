@@ -214,7 +214,7 @@ edition = "2021"
 
 [dependencies]
 auto-man-core = { path = "../grp-a/auto-man/crates/auto-man-core" }
-auto-lang-core = { path = "../grp-a/auto-lang/crates/auto-lang-core" }
+auto-host-runtime = { path = "../grp-a/auto-lang/crates/auto-host-runtime" }
 auto-tool-protocol = { path = "../grp-a/auto-lang/crates/auto-tool-protocol" }
 auto-project-model = { path = "../grp-a/auto-lang/crates/auto-project-model" }
 auto-val = { path = "../grp-a/auto-lang/crates/auto-val" }
@@ -229,7 +229,7 @@ serde_json = "1"
     tree = gate.run("third-party-tree", ["cargo", "tree", "--locked", "--edges", "normal,build",
                                          "--prefix", "none"], project).stdout
     lines = {line.removesuffix(" (*)") for line in tree.splitlines() if line.strip()}
-    for required in ("auto-man-core", "auto-lang-core", "auto-tool-protocol", "auto-project-model"):
+    for required in ("auto-man-core", "auto-host-runtime", "auto-tool-protocol", "auto-project-model"):
         if sum(line.split()[0] == required for line in lines) != 1:
             raise RuntimeError(f"third-party source identity invalid: {required}")
     if any(line.startswith(("auto-ui", "auto-lang v", "auto-man v")) for line in lines):
@@ -489,7 +489,7 @@ mod plan842_host_probe {
     broken_lang = gate.scratch / "installed-dev-broken-transitive-lang"
     (broken_lang / "crates").mkdir(parents=True)
     (broken_lang / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
-    for name in ("auto-lang", "auto-lang-core", "a2r-std", "auto-media-core"):
+    for name in ("auto-lang", "auto-host-runtime", "a2r-std", "auto-media-core"):
         package = broken_lang / "crates" / name
         (package / "src").mkdir(parents=True)
         dependency = '\n[dependencies]\nauto-val = { path = "../auto-val" }\n' if name == "auto-lang" else ""
@@ -527,7 +527,7 @@ mod plan842_host_probe {
     gate.run("installed-dev-graph-delivery-baseline", graph_command, dev_project, extra=graph_delivery_env)
     graph_main = graph_bundle / "app/src/main.rs"
     graph_manifest = graph_bundle / "delivery-manifest.json"
-    ast_manifest = graph_sdk / "crates/auto-ast/Cargo.toml"
+    ast_manifest = graph_sdk / "crates/auto-ace-config/Cargo.toml"
     ui_manifest = graph_sdk / "crates/auto-ui-runtime/Cargo.toml"
     val_manifest = graph_sdk / "crates/auto-val/Cargo.toml"
     ast_original = ast_manifest.read_text(encoding="utf-8")
@@ -542,10 +542,10 @@ mod plan842_host_probe {
     if ui_original.count(ui_edge) != 1:
         raise RuntimeError("Cargo graph UI fixture does not match expected dependency")
     bad_cases = {
-        "normal-cycle": (ast_manifest, ast_original.replace("[dependencies]", '[dependencies]\nauto-lang-core = { path = "../auto-lang-core" }', 1)),
-        "wrong-package": (ast_manifest, ast_original.replace(original_edge, original_edge.replace("../auto-val", "../auto-lex"))),
+        "normal-cycle": (ast_manifest, ast_original.replace("[dependencies]", '[dependencies]\nauto-host-runtime = { path = "../auto-host-runtime" }', 1)),
+        "wrong-package": (ast_manifest, ast_original.replace(original_edge, original_edge.replace("../auto-val", "../auto-atom"))),
         "wrong-version": (ast_manifest, ast_original.replace(original_edge, original_edge.replace('path = "../auto-val"', 'path = "../auto-val", version = "=9.9.9"'))),
-        "ui-wrong-package": (ui_manifest, ui_original.replace(ui_edge, ui_edge.replace("../auto-ui-compiler", "../auto-ast"))),
+        "ui-wrong-package": (ui_manifest, ui_original.replace(ui_edge, ui_edge.replace("../auto-ui-compiler", "../auto-ace-config"))),
         "invalid-path-only-package-version": (val_manifest, val_original.replace('version = "0.1.0"', 'version = "bogus"', 1)),
     }
     workspace_main = dev_workspace / dev_project.name / "src/main.rs"
@@ -570,7 +570,7 @@ mod plan842_host_probe {
                     output_main.write_bytes(old_main)
             path.write_text({ast_manifest: ast_original, ui_manifest: ui_original, val_manifest: val_original}[path], encoding="utf-8")
         # Both a renamed dependency and a cycle containing a dev edge are legal.
-        ast_manifest.write_text(ast_original.replace(original_edge, 'auto_val = { package = "auto-val", path = "../auto-val", features = ["serde"] }') + '\n[dev-dependencies]\nauto-lang-core = { path = "../auto-lang-core" }\n', encoding="utf-8")
+        ast_manifest.write_text(ast_original.replace(original_edge, 'auto_val = { package = "auto-val", path = "../auto-val", features = ["serde"] }') + '\n[dev-dependencies]\nauto-host-runtime = { path = "../auto-host-runtime" }\n', encoding="utf-8")
         gate.run("installed-dev-graph-legal-workspace", [str(auto), "gen"], dev_project, extra={**dev_env, **graph_env})
         gate.run("installed-dev-graph-legal-delivery", graph_command, dev_project, extra=graph_delivery_env)
         gate.run("installed-dev-graph-legal-cargo", ["cargo", "metadata", "--offline", "--format-version", "1"], dev_workspace, timeout=1800)
@@ -599,7 +599,7 @@ mod plan842_host_probe {
         old_bundle = (bundle / "app/src/main.rs").read_bytes(); bundle_sentinel = old_bundle + b"\n// PLAN842_SDK_ALIAS_SENTINEL\n"
         old_workspace_manifest = workspace_manifest.read_bytes()
         old_bundle_manifest = (bundle / "delivery-manifest.json").read_bytes()
-        altered_source = install / "sdk/crates/auto-ast/src/lib.rs"
+        altered_source = install / "sdk/crates/auto-ace-config/src/lib.rs"
         old_source = altered_source.read_bytes()
         try:
             dev_main.write_bytes(dev_sentinel); (bundle / "app/src/main.rs").write_bytes(bundle_sentinel)
@@ -718,7 +718,7 @@ mod plan842_host_probe {
     (detached / exe("auto")).write_bytes(b"")
     (detached / exe("auto-ui-tool")).write_bytes(b"")
     (detached_sdk / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
-    for name in ("auto-lang", "auto-lang-core", "a2r-std", "auto-media-core"):
+    for name in ("auto-lang", "auto-host-runtime", "a2r-std", "auto-media-core"):
         package = detached_sdk / "crates" / name
         (package / "src").mkdir(parents=True)
         (package / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n', encoding="utf-8")
@@ -747,9 +747,9 @@ mod plan842_host_probe {
     dev_main.write_bytes(dev_sentinel)
     bundle_main.write_bytes(bundle_sentinel)
     mutation_cases = (
-        ("language-crate", "sdk/crates/auto-ast/src/lib.rs", "changed", False),
-        ("extra-file", "sdk/crates/auto-ast/src/plan842-unlisted.rs", "extra", False),
-        ("missing-file", "sdk/crates/auto-ast/src/ast.rs", "missing", False),
+        ("language-crate", "sdk/crates/auto-ace-config/src/lib.rs", "changed", False),
+        ("extra-file", "sdk/crates/auto-ace-config/src/plan842-unlisted.rs", "extra", False),
+        ("missing-file", "sdk/crates/auto-ace-config/src/config.rs", "missing", False),
         ("root-input", "sdk/stdlib/auto/image.at", "changed", False),
         ("root-lock", "sdk/Cargo.lock", "changed", False),
         ("patch-source", "sdk/crates/patches/iced_widget/src/lib.rs", "changed", False),

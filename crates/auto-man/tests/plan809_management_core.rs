@@ -74,7 +74,7 @@ fn api_compat_probe() {
     assert_eq!(t.at, "deps/app1");
 
     // ---- Pac 纯投影方法（旧公开签名经 core 委托）----
-    let config = auto_lang::config::AutoConfig::new(
+    let config = auto_ace_config::config::AutoConfig::new(
         "name: \"p1\"\nrender: { front: \"vue\", back: \"rust\" }\napp(\"main\") {}\nlib(\"l\") {}\n",
     )
     .unwrap();
@@ -128,7 +128,7 @@ fn api_compat_probe() {
 /// 生产委托对拍：Pac::new 的全部归一字段逐项断言（冻结 oracle）。
 #[test]
 fn production_delegation_parity() {
-    let config = auto_lang::config::AutoConfig::new(
+    let config = auto_ace_config::config::AutoConfig::new(
         r#"
         name: "demo"
         version: "0.2.0"
@@ -195,7 +195,7 @@ fn production_delegation_parity() {
     assert_eq!(pac.port.builder, "ninja");
     // lang rust → cargo（default_port_builder 规则）
     let pac2 =
-        Pac::new(auto_lang::config::AutoConfig::new("name: \"r\"\nlang: \"rust\"\n").unwrap());
+        Pac::new(auto_ace_config::config::AutoConfig::new("name: \"r\"\nlang: \"rust\"\n").unwrap());
     assert_eq!(pac2.port.builder, "cargo");
     assert_eq!(pac2.backend, "rust");
 }
@@ -213,7 +213,7 @@ fn glob_import_method_syntax() {
 /// merge_port 解析委托 core::port_from_node 后的 Port 形状（含编译器默认）。
 #[test]
 fn port_from_node_parity() {
-    let config = auto_lang::config::AutoConfig::new(
+    let config = auto_ace_config::config::AutoConfig::new(
         "name: \"p\"\nport win32 {\n    platform: \"windows\"\n    at: \"build/win\"\n    toolchain: \"msvc\"\n}\n",
     )
     .unwrap();
@@ -234,7 +234,7 @@ fn port_from_node_parity() {
 /// download，隔离验证闭包段）。
 #[test]
 fn resolve_internal_cycle_bounded_error() {
-    let config = auto_lang::config::AutoConfig::new(
+    let config = auto_ace_config::config::AutoConfig::new(
         r#"
         name: "cyc"
         app("a") {
@@ -279,7 +279,7 @@ fn v05a_ninja_memory_discriminating() {
     std::env::set_current_dir(root).unwrap();
     let ninja_bytes = (|| -> AutoResult<Vec<u8>> {
         let config =
-            auto_lang::config::AutoConfig::from_file(&root.join("pac.at"), &auto_val::Obj::new())?;
+            auto_ace_config::config::AutoConfig::from_file(&root.join("pac.at"), &auto_val::Obj::new())?;
         let mut pac = Pac::new(config);
         pac.set_port("win32".into())?;
         pac.resolve()?;
@@ -314,7 +314,7 @@ fn v05a_ninja_memory_discriminating() {
     std::env::set_current_dir(root2).unwrap();
     let bytes2 = (|| -> AutoResult<Vec<u8>> {
         let config =
-            auto_lang::config::AutoConfig::from_file(&root2.join("pac.at"), &auto_val::Obj::new())?;
+            auto_ace_config::config::AutoConfig::from_file(&root2.join("pac.at"), &auto_val::Obj::new())?;
         let mut pac = Pac::new(config);
         pac.set_port("win32".into())?;
         pac.resolve()?;
@@ -355,7 +355,7 @@ fn v05b_cargo_real_build_and_failure_paths() {
     std::env::set_current_dir(root).unwrap();
     let result = (|| -> AutoResult<std::path::PathBuf> {
         let config =
-            auto_lang::config::AutoConfig::from_file(&root.join("pac.at"), &auto_val::Obj::new())?;
+            auto_ace_config::config::AutoConfig::from_file(&root.join("pac.at"), &auto_val::Obj::new())?;
         let mut pac = Pac::new(config);
         pac.set_port("win32".into())?;
         pac.resolve()?;
@@ -382,7 +382,7 @@ fn v05b_cargo_real_build_and_failure_paths() {
     std::env::set_current_dir(root2).unwrap();
     let err = (|| -> AutoResult<()> {
         let config =
-            auto_lang::config::AutoConfig::from_file(&root2.join("pac.at"), &auto_val::Obj::new())?;
+            auto_ace_config::config::AutoConfig::from_file(&root2.join("pac.at"), &auto_val::Obj::new())?;
         let mut pac = Pac::new(config);
         pac.set_port("win32".into())?;
         pac.resolve()?;
@@ -409,7 +409,7 @@ fn v05b_cargo_real_build_and_failure_paths() {
     std::env::set_current_dir(root3).unwrap();
     let err3 = (|| -> AutoResult<()> {
         let config =
-            auto_lang::config::AutoConfig::from_file(&root3.join("pac.at"), &auto_val::Obj::new())?;
+            auto_ace_config::config::AutoConfig::from_file(&root3.join("pac.at"), &auto_val::Obj::new())?;
         let mut pac = Pac::new(config);
         pac.set_port("win32".into())?;
         pac.resolve()?;
@@ -448,7 +448,7 @@ fn v05_vue_real_build_and_failure() {
     ));
     builder
         .build(&mut Pac::new(
-            auto_lang::config::AutoConfig::new("name: \"v05c\"\n").unwrap(),
+            auto_ace_config::config::AutoConfig::new("name: \"v05c\"\n").unwrap(),
         ))
         .expect("真实 npm run build 成功");
     assert!(root.join("v05-marker.txt").is_file(), "build 产物标记在场");
@@ -466,7 +466,7 @@ fn v05_vue_real_build_and_failure() {
     ));
     let err = builder2
         .build(&mut Pac::new(
-            auto_lang::config::AutoConfig::new("name: \"v05d\"\n").unwrap(),
+            auto_ace_config::config::AutoConfig::new("name: \"v05d\"\n").unwrap(),
         ))
         .expect_err("非零退出必须 Err");
     assert!(!err.to_string().is_empty(), "失败文本非空：{}", err);
@@ -508,7 +508,7 @@ fn which(tool: &str) -> Option<std::path::PathBuf> {
 #[test]
 fn r2_f01_ninja_first_encounter_identity() {
     fn build_memory(targets: Vec<Target>) -> String {
-        let config = auto_lang::config::AutoConfig::new("name: \"p\"\n").unwrap();
+        let config = auto_ace_config::config::AutoConfig::new("name: \"p\"\n").unwrap();
         let mut pac = Pac::new(config);
         pac.targets = targets;
         let mut builder = crate::builder::new_builder(crate::builder::BuilderKind::Ninja(
@@ -583,7 +583,7 @@ app(\"main\") { }
     std::env::set_current_dir(root).unwrap();
     let err = (|| -> AutoResult<()> {
         let config =
-            auto_lang::config::AutoConfig::from_file(&root.join("pac.at"), &auto_val::Obj::new())?;
+            auto_ace_config::config::AutoConfig::from_file(&root.join("pac.at"), &auto_val::Obj::new())?;
         let mut pac = Pac::new(config);
         pac.set_port("win32".into())?;
         pac.resolve()?;
@@ -631,7 +631,7 @@ app(\"main\") { }
             let cwd2 = std::env::current_dir().unwrap();
             std::env::set_current_dir(root2).unwrap();
             let built = (|| -> AutoResult<()> {
-                let config = auto_lang::config::AutoConfig::from_file(
+                let config = auto_ace_config::config::AutoConfig::from_file(
                     &root2.join("pac.at"),
                     &auto_val::Obj::new(),
                 )?;

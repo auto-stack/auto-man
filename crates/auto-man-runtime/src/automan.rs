@@ -398,8 +398,8 @@ impl Automan {
 
     /// PR-6: Resolve the effective parser scenario as a CompilerSession.
     /// Priority: --scene CLI override > pac.at scene field > Core default.
-    pub fn effective_scenario(&self) -> auto_parser_api::session::CompilerSession {
-        use auto_parser_api::session::{CompilerSession, Scenario};
+    pub fn effective_scenario(&self) -> auto_host_runtime::session::CompilerSession {
+        use auto_host_runtime::session::{CompilerSession, Scenario};
         // 1. CLI --scene override
         if let Some(ref scene_str) = self.scene_override {
             let scenario = Scenario::from_str(scene_str).unwrap_or_default();

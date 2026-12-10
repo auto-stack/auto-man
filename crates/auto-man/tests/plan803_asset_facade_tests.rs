@@ -320,7 +320,7 @@ device("board") {{
 fn mini_pac(builder: &str) -> Pac {
     let args = Obj::new();
     let code = mini_pac_source(builder);
-    let config = auto_lang::config::AutoConfig::from_code(code, &args).expect("parse mini pac");
+    let config = auto_ace_config::config::AutoConfig::from_code(code, &args).expect("parse mini pac");
     let mut pac = Pac::new(config);
     pac.set_port("win32".into()).expect("set_port");
     let port = pac.port.clone();

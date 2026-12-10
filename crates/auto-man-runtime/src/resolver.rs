@@ -10,9 +10,8 @@
 // 行扫描（prepare_env/load_pac_at）与 Pac/Super/None 前缀对
 // FilesystemResolver 的委托留在此 adapter。
 
-use auto_ast::ast::{ModulePath, PathPrefix};
 use auto_host_runtime::mode::ExecutionMode;
-use auto_ast::resolver::ModuleResolver;
+use auto_host_runtime::resolver::{FilesystemResolver, ModulePath, ModuleResolver, PathPrefix};
 use auto_package_resolver::PackageResolverCore;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -287,7 +286,7 @@ impl AutoManResolver {
             // For other prefixes, use the package root
             PathPrefix::Pac | PathPrefix::Super(_) | PathPrefix::None => {
                 // Delegate to base resolver logic
-                let base_resolver = auto_ast::resolver::FilesystemResolver::with_package_root(
+                let base_resolver = FilesystemResolver::with_package_root(
                     self.core.project_root().to_path_buf(),
                 );
                 base_resolver.resolve_with_prefix(module_path, current_file)
@@ -688,7 +687,7 @@ use std.io
 #[cfg(test)]
 mod plan131_dep_tests {
     use super::*;
-    use auto_ast::ast::ModulePath;
+    use auto_host_runtime::resolver::ModulePath;
     use auto_val::AutoStr;
     use std::fs;
     use tempfile::TempDir;
@@ -1017,7 +1016,7 @@ dep database(path: "../database")"#,
 #[cfg(test)]
 mod plan800_tests {
     use super::*;
-    use auto_ast::ast::ModulePath;
+    use auto_host_runtime::resolver::ModulePath;
     use auto_val::AutoStr;
     use std::fs;
     use tempfile::TempDir;

@@ -22,11 +22,9 @@ auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 # 语言 adapter（PLAN-1319: neutral SDK runtime/config/AST/API crates）
 auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
 auto-api-contract = { path = "../../../auto-lang/crates/auto-api-contract" }
-auto-ast = { path = "../../../auto-lang/crates/auto-ast" }
 auto-atom = { path = "../../../auto-lang/crates/auto-atom" }
 auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
-auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
 auto-project-model = { path = "../../../auto-lang/crates/auto-project-model" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 

@@ -358,7 +358,7 @@ fn template_goldens(goldens: &mut Vec<(String, String)>) {
 /// 构造探针 Pac：port 平台/编译器可钉，targets 单 src（HashSet 序确定性）。
 fn probe_pac(platform: &str, compiler: CompilerConfig) -> Pac {
     let mut pac =
-        Pac::new(auto_lang::config::AutoConfig::new("name: \"plan805-probe\"\n").unwrap());
+        Pac::new(auto_ace_config::config::AutoConfig::new("name: \"plan805-probe\"\n").unwrap());
     pac.port = Port {
         name: format!("{}_ninja", platform).into(),
         builder: "ninja".into(),

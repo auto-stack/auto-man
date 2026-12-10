@@ -15,10 +15,8 @@ default-run = "auto"
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 clap = { workspace = true }
 auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
-auto-ast = { path = "../../../auto-lang/crates/auto-ast" }
 auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
-auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
 auto-s2s = { path = "../../../auto-lang/crates/auto-s2s" }
 auto-stdlib-assembly = { path = "../../../auto-lang/crates/auto-stdlib-assembly" }
 auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }

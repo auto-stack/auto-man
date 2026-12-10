@@ -151,7 +151,7 @@ def metadata_package_dirs(profile: str) -> set[Path]:
 
     visit(root_id)
     if profile in ("full", "ace-candidate"):
-        for name in ("auto", "auto-lang", "auto-man"):
+        for name in ("auto", "auto-man"):
             visit(next(p["id"] for p in packages.values() if p["name"] == name))
     result = set()
     for package_id in seen:

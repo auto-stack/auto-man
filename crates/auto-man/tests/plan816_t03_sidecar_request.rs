@@ -31,7 +31,7 @@ render: \"vm\"
     .unwrap();
     let pac_path = root.join("pac.at");
     let config =
-        auto_lang::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
+        auto_ace_config::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
     let pac = Pac::new(config);
     let mut req = request_of(&pac, &pac_path);
     // 请求注入 sidecar 声明（等价于另一磁盘 pac 声明 rust_sidecar）
@@ -81,7 +81,7 @@ rust_sidecar: {
     .unwrap();
     let pac_path = root_dir.join("pac.at");
     let config =
-        auto_lang::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
+        auto_ace_config::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new()).unwrap();
     let pac = Pac::new(config);
     let req = request_of(&pac, &pac_path);
     assert!(
