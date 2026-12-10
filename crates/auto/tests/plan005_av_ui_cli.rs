@@ -281,6 +281,49 @@ fn p005_run_help_lists_av_render() {
     );
 }
 
+#[test]
+fn p1324_rs_selects_checked_split_desktop_under_the_candidate_gate() {
+    let started = Instant::now();
+    let root = scratch("rs-split-candidate");
+    let missing = root.join("no-such-tool.exe");
+    let demo = fixture();
+    let result = run_cli(
+        &root,
+        &[
+            "run",
+            "-d",
+            demo.to_str().unwrap(),
+            "-r",
+            " RS ",
+            "--no-merge",
+        ],
+        &[
+            ("AUTO_ACE_CANDIDATE", "1"),
+            ("AUTO_UI_ENGINE", "ace"),
+            ("AUTO_UI_TOOL_BIN", missing.to_str().unwrap()),
+        ],
+        None,
+    );
+    assert!(
+        !result.success,
+        "The tool was deliberately absent: {}",
+        result.log
+    );
+    assert!(
+        result
+            .log
+            .contains("A2R desktop: engine=a2r, topology=split (--no-merge)")
+            && result.log.contains("auto-ui-tool discovery failed"),
+        "Expected checked A2R admission and explicit topology before tool discovery:
+{}",
+        result.log
+    );
+    report(
+        "p1324_rs_selects_checked_split_desktop_under_the_candidate_gate",
+        started.elapsed(),
+    );
+}
+
 /// Flags beyond what the checked AV supports are refused by name before any
 /// tool is discovered or spawned (the tool path points nowhere on purpose).
 #[test]
