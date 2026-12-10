@@ -32,8 +32,10 @@ ROOT_INPUTS = [
     "stdlib/auto/image.at",
     "stdlib/auto/image.rs.at",
     "docs/schema/aura.at",
+    "stdlib/contracts/operations.toml",
+    "stdlib/contracts/compatibility.toml",
 ]
-ROOT_INPUT_DIRS = ['stdlib/auto']
+ROOT_INPUT_DIRS = ["stdlib/auto", "stdlib/ace", "grammars"]
 SCRUB = {
     "AUTO_LANG_ROOT", "AUTO_MAN_ROOT", "AUTO_UI_ROOT", "AUTO_DOWN_ROOT",
     "AUTO_UI_TOOL_BIN", "AUTO_RUST_WORKSPACE", "AUTO_LANG_CRATE",
@@ -318,7 +320,6 @@ def stage_sources(stage: Path, profile: str) -> dict:
     clean_tree(LANG / "vendor/autodown-test-parser", sdk / "vendor/autodown-test-parser")
     if profile == "ace-candidate":
         clean_tree(LANG / "aac", sdk / "aac")
-        clean_tree(LANG / "grammars", sdk / "grammars")
         for rel in sorted({p["installed_path"] for p in packages if p["installed_path"].startswith("experimental/")}):
             clean_tree(LANG / rel, sdk / rel)
         for patch_name in ("iced_widget", "iced_wgpu"):
