@@ -7,6 +7,8 @@ use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
 use super::index::{self, Artifact};
+use super::launcher_target::{app_executable, TARGET_FILE};
+use super::layout::Layout;
 use crate::contract::{Code, InstallError, Result};
 use crate::provider::InstallProgress;
 
@@ -153,7 +155,11 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
             fs::create_dir_all(&output).map_err(|e| io_at(&output, e))?;
             continue;
         }
-        if path == "payload" || path.eq_ignore_ascii_case(&format!("payload/{RECEIPT}")) {
+        if path == "payload"
+            || [RECEIPT, TARGET_FILE]
+                .iter()
+                .any(|name| path.eq_ignore_ascii_case(&format!("payload/{name}")))
+        {
             return Err(failure(format!("reserved ZIP path: {raw}")));
         }
         let size = entry.size();
@@ -227,11 +233,13 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
 /// Stage under the destination volume so publishing the verified directory
 /// is a single rename; the ZIP is removed before the directory becomes live.
 pub fn install(
-    root: &Path,
+    layout: &Layout,
     artifact: &Artifact,
     index_url: &str,
+    _register_user_path: bool,
     progress: &mut dyn FnMut(InstallProgress),
 ) -> Result<PathBuf> {
+    let root = &layout.apps();
     let destination = root.join(&artifact.id);
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
@@ -267,6 +275,7 @@ pub fn install(
         entrypoint,
     };
     let payload = staging.path().join("payload");
+    app_executable(&payload, &receipt.entrypoint).map_err(|e| io_at(&payload, e))?;
     let record_path = payload.join(RECEIPT);
     let record = serde_json::to_vec(&receipt).map_err(|e| failure(e.to_string()))?;
     let mut file = File::create_new(&record_path).map_err(|e| io_at(&record_path, e))?;
@@ -275,6 +284,24 @@ pub fn install(
         .map_err(|e| io_at(&record_path, e))?;
     drop(file);
     progress(InstallProgress::Activating);
+    #[cfg(windows)]
+    {
+        let target = payload.join(TARGET_FILE);
+        let mut marker = File::create_new(&target).map_err(|e| io_at(&target, e))?;
+        marker
+            .write_all(receipt.entrypoint.as_bytes())
+            .and_then(|_| marker.sync_all())
+            .map_err(|e| io_at(&target, e))?;
+        drop(marker);
+        super::windows::activate(
+            layout,
+            &artifact.id,
+            &payload,
+            &destination,
+            _register_user_path,
+        )?;
+    }
+    #[cfg(not(windows))]
     fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
     Ok(destination)
 }

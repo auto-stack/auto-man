@@ -1,6 +1,9 @@
 //! Auto-native packages installed from an authenticated AutoPacs index.
 mod archive;
 mod index;
+#[path = "../../launcher/target.rs"]
+mod launcher_target;
+mod layout;
 #[cfg(windows)]
 mod windows;
 
@@ -11,9 +14,9 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 
 use self::index::{Artifact, Index};
+use self::layout::Layout;
 use super::{managed_entry, InstallProgress, InstallProvider, Observation, Resolution};
 use crate::contract::*;
-use crate::store::write_atomic;
 
 pub use self::index::{explicit_proxy_label, PROVIDER};
 #[cfg(windows)]
@@ -27,6 +30,8 @@ pub struct PacsProvider {
 #[derive(Serialize, Deserialize)]
 struct Selection {
     root: PathBuf,
+    #[serde(default)]
+    unified_root: bool,
     source: String,
     artifact: Artifact,
 }
@@ -41,20 +46,19 @@ pub fn default_root() -> Result<PathBuf> {
                 "cannot find the per-user local application directory",
             )
         })?;
-    Ok(root.join("Auto").join("Apps"))
+    Ok(root.join("auto"))
 }
 
 pub fn configured_root(profile: &Path) -> Result<Option<PathBuf>> {
-    let configured = index::read_json::<PathBuf>(&profile.join("pacs-install-root.json"))?;
-    if let Some(path) = &configured {
-        validate_root(path)?;
-    }
-    Ok(configured)
+    Ok(Layout::read(profile)?.map(|layout| layout.root))
 }
 
 pub fn validate_root(root: &Path) -> Result<()> {
     let absolute = root.is_absolute()
         && root.file_name().is_some()
+        && !root
+            .to_string_lossy()
+            .contains([';', '%', '\n', '\r', '\0'])
         && !root
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir));
@@ -72,6 +76,14 @@ pub fn validate_root(root: &Path) -> Result<()> {
 impl PacsProvider {
     fn root(&self) -> Result<PathBuf> {
         configured_root(&self.profile)?.map_or_else(default_root, Ok)
+    }
+
+    fn installed(&self, layout: &Layout, id: &str) -> Result<Option<InstalledEntry>> {
+        let entry = self.entry(&layout.apps(), id)?;
+        match (&layout.legacy_apps, entry) {
+            (Some(legacy), None) => self.entry(legacy, id),
+            (_, entry) => Ok(entry),
+        }
     }
 
     fn entry(&self, root: &Path, id: &str) -> Result<Option<InstalledEntry>> {
@@ -111,12 +123,20 @@ impl PacsProvider {
     }
 
     fn selection(resolution: &Resolution) -> Result<Selection> {
-        serde_json::from_value(resolution.detail.clone()).map_err(|e| {
-            InstallError::new(
-                Code::CorruptState,
-                format!("invalid AutoPacs task selection: {e}"),
-            )
-        })
+        let selection =
+            serde_json::from_value::<Selection>(resolution.detail.clone()).map_err(|e| {
+                InstallError::new(
+                    Code::CorruptState,
+                    format!("invalid AutoPacs task selection: {e}"),
+                )
+            })?;
+        if !selection.unified_root {
+            return Err(InstallError::new(
+                Code::StateChanged,
+                "the AutoPacs directory layout changed; create a new install plan",
+            ));
+        }
+        Ok(selection)
     }
 }
 
@@ -149,40 +169,46 @@ impl InstallProvider for PacsProvider {
     }
 
     fn inventory(&self) -> Result<Vec<InstalledEntry>> {
-        let Some(root) = configured_root(&self.profile)? else {
+        let Some(layout) = Layout::read(&self.profile)? else {
             return Ok(Vec::new());
         };
-        let entries = fs::read_dir(&root).map_err(|e| {
-            InstallError::new(
-                Code::ReadFailed,
-                format!("cannot read AutoPacs directory {}: {e}", root.display()),
-            )
-        })?;
-        let mut installed = Vec::new();
-        for file in entries {
-            let file = file.map_err(|e| InstallError::new(Code::ReadFailed, e.to_string()))?;
-            let Some(id) = file
-                .file_name()
-                .into_string()
-                .ok()
-                .filter(|id| index::is_id(id))
-            else {
-                continue;
+        let mut ids = std::collections::BTreeSet::new();
+        for apps in std::iter::once(layout.apps()).chain(layout.legacy_apps.iter().cloned()) {
+            let entries = match fs::read_dir(&apps) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(InstallError::new(
+                        Code::ReadFailed,
+                        format!("cannot read AutoPacs directory {}: {e}", apps.display()),
+                    ))
+                }
             };
-            if let Some(entry) = self.entry(&root, &id)? {
+            for file in entries {
+                let file = file.map_err(|e| InstallError::new(Code::ReadFailed, e.to_string()))?;
+                if let Ok(id) = file.file_name().into_string() {
+                    if index::is_id(&id) {
+                        ids.insert(id);
+                    }
+                }
+            }
+        }
+        let mut installed = Vec::new();
+        for id in ids {
+            if let Some(entry) = self.installed(&layout, &id)? {
                 installed.push(entry);
             }
         }
-        installed.sort_by(|a, b| a.package.package_id.cmp(&b.package.package_id));
         Ok(installed)
     }
 
     fn observe(&self, mapping: &Mapping) -> Result<Observation> {
-        let root = self.root()?;
-        let installed = self.entry(&root, &mapping.package_id)?;
+        let layout =
+            Layout::read(&self.profile)?.map_or_else(|| default_root().map(Layout::new), Ok)?;
+        let installed = self.installed(&layout, &mapping.package_id)?;
         let state_token = hex::encode(digest(
             &SHA256,
-            format!("{root:?}:{installed:?}").as_bytes(),
+            format!("{layout:?}:{installed:?}").as_bytes(),
         ));
         Ok(Observation {
             state_token,
@@ -223,10 +249,11 @@ impl InstallProvider for PacsProvider {
         windows::verify_runtime(&artifact.runtime_requirements)?;
         let root = root.map(Path::to_owned).map_or_else(|| self.root(), Ok)?;
         validate_root(&root)?;
-        let install_path = root.join(&artifact.id);
+        let install_path = root.join("apps").join(&artifact.id);
         let bytes = artifact.bytes;
         let selection = Selection {
             root,
+            unified_root: true,
             source: index.source,
             artifact,
         };
@@ -244,23 +271,28 @@ impl InstallProvider for PacsProvider {
     fn prepare_install(&self, resolution: &Resolution) -> Result<()> {
         let selection = Self::selection(resolution)?;
         validate_root(&selection.root)?;
-        if let Some(configured) = configured_root(&self.profile)? {
-            if configured != selection.root {
+        let layout = match Layout::read(&self.profile)? {
+            Some(configured) if configured.root == selection.root => configured,
+            Some(_) => {
                 return Err(InstallError::new(
                     Code::StateChanged,
-                    "the default AutoPacs install directory changed; run plan again",
+                    "the unified AutoPacs installation root changed; create a new install plan",
                 ));
             }
-            return Ok(());
-        }
-        let root = &selection.root;
+            None => Layout::new(selection.root),
+        };
+        let apps = layout.apps();
+        let bin = layout.bin();
         let as_failure = |e: std::io::Error| {
             InstallError::new(
                 Code::ReadFailed,
-                format!("cannot write {}: {e}", root.display()),
+                format!(
+                    "cannot prepare installation under {}: {e}",
+                    layout.root.display()
+                ),
             )
         };
-        let destination = root.join(&selection.artifact.id);
+        let destination = apps.join(&selection.artifact.id);
         match fs::symlink_metadata(&destination) {
             Ok(_) => {
                 return Err(InstallError::new(
@@ -274,11 +306,13 @@ impl InstallProvider for PacsProvider {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(as_failure(e)),
         }
-        fs::create_dir_all(root).map_err(as_failure)?;
-        tempfile::tempfile_in(root).map_err(as_failure)?;
-        let bytes = serde_json::to_vec(root)
-            .map_err(|e| InstallError::new(Code::InvalidArgument, e.to_string()))?;
-        write_atomic(&self.profile.join("pacs-install-root.json"), &bytes)
+        #[cfg(windows)]
+        windows::check_launcher(&bin, &selection.artifact.id)?;
+        fs::create_dir_all(&apps).map_err(as_failure)?;
+        fs::create_dir_all(&bin).map_err(as_failure)?;
+        tempfile::tempfile_in(&apps).map_err(as_failure)?;
+        tempfile::tempfile_in(&bin).map_err(as_failure)?;
+        layout.save(&self.profile)
     }
 
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome> {
@@ -309,14 +343,25 @@ impl InstallProvider for PacsProvider {
         }
         #[cfg(windows)]
         windows::verify_runtime(&artifact.runtime_requirements)?;
-        let path = archive::install(&selection.root, artifact, &selection.source, progress)?;
+        let layout = Layout::new(selection.root);
+        let register_user_path = std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none()
+            && self.profile == crate::service::default_state_dir();
+        let path = archive::install(
+            &layout,
+            artifact,
+            &selection.source,
+            register_user_path,
+            progress,
+        )?;
+        let launcher = layout.bin().join(format!("{}.exe", artifact.id));
         Ok(ProcessOutcome {
             program: PROVIDER.into(),
             argv: vec![artifact.id.clone()],
             exit_code: Some(0),
             stdout_tail: Some(format!(
-                "Installed to {}. Downloaded ZIP removed.",
-                path.display()
+                "Installed to {}. Downloaded ZIP removed. Launcher: {}",
+                path.display(),
+                launcher.display()
             )),
             stderr_tail: None,
         })

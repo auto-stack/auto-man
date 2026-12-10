@@ -1,7 +1,17 @@
+#[path = "user_path.rs"]
+mod user_path;
+
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::{
+    fs,
+    io::{self, Write},
+    os::windows::fs::MetadataExt,
+};
 
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDriveTypeW, GetLogicalDrives, FILE_ATTRIBUTE_REPARSE_POINT,
+};
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
@@ -9,7 +19,77 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::index::RuntimeRequirement;
+use super::layout::Layout;
 use crate::contract::{Code, InstallError, Result};
+use crate::store::{ProfileLock, LOCK_TIMEOUT};
+
+const LAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/auto-pacs-launcher.exe"));
+
+fn launcher_error(path: &Path, error: io::Error) -> InstallError {
+    InstallError::new(Code::ProviderFailed, format!("{}: {error}", path.display()))
+}
+
+pub fn check_launcher(bin: &Path, id: &str) -> Result<bool> {
+    if !super::index::valid_path(id) {
+        return Err(InstallError::new(
+            Code::InvalidSchema,
+            "invalid Windows launcher name",
+        ));
+    }
+    let path = bin.join(format!("{id}.exe"));
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(launcher_error(&path, e)),
+        Ok(info)
+            if info.is_file()
+                && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && info.len() == LAUNCHER.len() as u64 =>
+        {
+            if fs::read(&path).map_err(|e| launcher_error(&path, e))? == LAUNCHER {
+                return Ok(true);
+            }
+        }
+        Ok(_) => {}
+    }
+    Err(InstallError::new(
+        Code::StateChanged,
+        format!("launcher path is already occupied: {}", path.display()),
+    ))
+}
+
+pub(super) fn activate(
+    layout: &Layout,
+    id: &str,
+    payload: &Path,
+    destination: &Path,
+    register_user_path: bool,
+) -> Result<()> {
+    let _lock = ProfileLock::acquire(&layout.root.join(".auto-pacs.lock"), LOCK_TIMEOUT)?;
+    let bin = layout.bin();
+    let path = bin.join(format!("{id}.exe"));
+    let already_linked = check_launcher(&bin, id)?;
+    if register_user_path {
+        user_path::register_bin(&bin)?;
+    }
+    if !already_linked {
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&bin).map_err(|e| launcher_error(&path, e))?;
+        temporary
+            .write_all(LAUNCHER)
+            .and_then(|_| temporary.as_file().sync_all())
+            .map_err(|e| launcher_error(&path, e))?;
+        temporary
+            .persist_noclobber(&path)
+            .map_err(|e| launcher_error(&path, e.error))?;
+    }
+    if let Err(e) = fs::rename(payload, destination) {
+        if !already_linked && check_launcher(&bin, id).is_ok_and(|found| found) {
+            fs::remove_file(&path).map_err(|e| launcher_error(&path, e))?;
+        }
+        return Err(launcher_error(destination, e));
+    }
+    Ok(())
+}
 
 pub fn drive_letter(path: &Path) -> Option<char> {
     match path.components().next() {
@@ -123,4 +203,63 @@ pub fn verify_runtime(requirements: &[RuntimeRequirement]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_forwards_arguments_and_exit_status() {
+        let temporary = tempfile::tempdir().unwrap();
+        let layout = Layout::new(temporary.path().join("Test Tools").join("auto"));
+        let package = "test-tool";
+        let staging = temporary.path().join("payload");
+        let destination = layout.apps().join(package);
+        fs::create_dir_all(staging.join("app files")).unwrap();
+        fs::create_dir_all(layout.apps()).unwrap();
+        fs::create_dir_all(layout.bin()).unwrap();
+        let test_program = std::env::current_exe().unwrap();
+        fs::copy(&test_program, staging.join(r"app files\probe.exe")).unwrap();
+        fs::write(
+            staging.join(super::super::launcher_target::TARGET_FILE),
+            "app files/probe.exe",
+        )
+        .unwrap();
+
+        activate(&layout, package, &staging, &destination, false).unwrap();
+        let launcher = layout.bin().join("test-tool.exe");
+        let args = [
+            "--exact",
+            "provider::pacs::windows::tests::launcher_collision_preserves_the_existing_file",
+        ];
+        let output = std::process::Command::new(&launcher)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "launcher result: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+
+        let invalid = "--auto-pacs-test-invalid-flag";
+        let direct = std::process::Command::new(test_program)
+            .arg(invalid)
+            .output()
+            .unwrap();
+        let launched = std::process::Command::new(launcher)
+            .arg(invalid)
+            .output()
+            .unwrap();
+        assert!(!direct.status.success());
+        assert_eq!(launched.status.code(), direct.status.code());
+    }
+
+    #[test]
+    fn launcher_collision_preserves_the_existing_file() {
+        let bin = tempfile::tempdir().unwrap();
+        let occupied = bin.path().join("test-tool.exe");
+        fs::write(&occupied, "existing program").unwrap();
+        let error = check_launcher(bin.path(), "test-tool").unwrap_err();
+        assert_eq!(error.code, Code::StateChanged);
+        assert_eq!(fs::read_to_string(occupied).unwrap(), "existing program");
+    }
 }

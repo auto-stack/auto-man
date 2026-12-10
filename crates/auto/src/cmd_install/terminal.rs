@@ -102,7 +102,7 @@ impl InstallTerminal {
             if pacs::drive_letter(&default) == Some(drive) {
                 default.clone()
             } else {
-                PathBuf::from(format!(r"{drive}:\Auto\Apps"))
+                PathBuf::from(format!(r"{drive}:\auto"))
             }
         };
         let initial = drives
@@ -111,7 +111,7 @@ impl InstallTerminal {
             .unwrap_or(0);
         let options = drives
             .iter()
-            .map(|&drive| format!("{drive}:    {}", suggested(drive).display()))
+            .map(|&drive| format!("{drive}:"))
             .collect::<Vec<_>>();
         eprintln!();
         eprintln!(
@@ -125,15 +125,16 @@ impl InstallTerminal {
         eprintln!("  Choose a drive with ↑ / ↓ and Enter. Esc cancels.");
         self.with_theme(|theme| {
             let index = Select::with_theme(theme)
-                .with_prompt("Install drive")
+                .with_prompt("1. Installation drive")
                 .items(&options)
                 .default(initial)
                 .interact_opt()
                 .map_err(prompt_error)?
                 .ok_or_else(|| InstallError::new(Code::Interrupted, "Installation cancelled"))?;
             let drive = drives[index];
+            eprintln!("  The installation root will contain apps and bin.");
             let folder: String = Input::with_theme(theme)
-                .with_prompt("Install directory")
+                .with_prompt("2. Unified installation root")
                 .default(suggested(drive).display().to_string())
                 .validate_with(|input: &String| {
                     let path = PathBuf::from(input.trim().trim_matches('"'));
@@ -296,6 +297,19 @@ impl InstallTerminal {
                     if let Some(path) = &installed.install_path {
                         Self::line(&format!("│ Folder      {}", path.display()));
                         Self::line("│ Downloaded ZIP removed");
+                        #[cfg(windows)]
+                        if task.target.provider == auto_man_install::provider::pacs::PROVIDER {
+                            let id = &task.target.package_id;
+                            if let Some(root) = path.parent().and_then(std::path::Path::parent) {
+                                let launcher = root.join("bin").join(format!("{id}.exe"));
+                                if launcher.is_file() {
+                                    Self::line(&format!("│ Launcher    {}", launcher.display()));
+                                    if std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none() {
+                                        Self::line(&format!("│ Run         {id} (open a new terminal to refresh PATH)"));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Self::line(&format!("└ Task        {}", task.task_id));

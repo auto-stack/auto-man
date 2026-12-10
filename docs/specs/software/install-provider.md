@@ -142,7 +142,9 @@ JSON，`--format text` 为人类摘要。
 
 已有宿主目录 ID 继续走其声明的提供方。原生包按签名索引中的 ID、版本和目标平台精确匹配。正式入口为 `https://pacs.auto-lang.cn/v1/stable/index.json`，使用 profile 中预置的 `pacs-trust.json`，字段为 `key_id` 和标准 Base64 编码的 32 字节 Ed25519 公钥 `public_key_b64`。联调设置 `AUTO_PACS_PREVIEW=1` 后，CLI 读取同域的 `/v1/preview/index.json`，使用编入 CLI 的预览公钥与独立的防回退记录。
 
-首次交互式安装在最终确认前依次选择盘符和目录。系统盘默认 `%LOCALAPPDATA%\Auto\Apps`，其他盘默认 `<盘符>:\Auto\Apps`。`--yes` 使用已保存的目录或系统默认目录。确认后将路径保存为 profile 内的 `pacs-install-root.json`，应用目录按包 ID 命名。预览和 inventory 的可选 `install_path` 字段回读实际目的地。
+首次交互式安装先选择本地固定盘符，再确认该盘上的统一安装根。用户应用数据所在盘默认 `%LOCALAPPDATA%\auto`，其他盘默认 `<盘符>:\auto`。确认操作后将根目录保存到 profile 内的 `pacs-install-root.json`，后续安装复用该目录。`--yes` 在首次安装采用默认值。预览和 inventory 的可选 `install_path` 字段回读实际应用目录。
+
+原生应用安装在 `<根>\apps\<包 ID>`，小型启动器位于 `<根>\bin\<包 ID>.exe`。启动器从应用目录读取已验证的相对入口，传递参数并返回应用的退出码。默认 profile 只向 Windows 用户 PATH 添加一次 `<根>\bin`，新开的终端可使用包 ID 启动。`AUTO_INSTALL_STATE_DIR` 指定的独立 profile 可通过完整启动器路径运行。旧安装记录和文件继续在原位置可用，旧安装目录设置会转换为统一根。
 
 安装检查签名、到期时间、索引序号、运行时、ZIP 长度与 SHA-256，并逐项核对清单。ZIP 在激活前清理。同一卷内的暂存目录通过一次重命名发布，安装记录与载荷一起激活。该阶段开放原生安装，更新和卸载待后续验收。
 

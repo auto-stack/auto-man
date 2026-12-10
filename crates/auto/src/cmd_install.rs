@@ -299,7 +299,9 @@ fn run_app_task(
         && pacs::configured_root(&svc.store.dir)?.is_none()
     {
         let root = terminal.install_root()?;
-        if plan.install_path.as_deref().and_then(std::path::Path::parent) == Some(root.as_path()) {
+        if plan.install_path.as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::parent) == Some(root.as_path()) {
             plan
         } else {
             svc.plan_at(request, Some(&root))?
