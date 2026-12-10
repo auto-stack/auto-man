@@ -26,6 +26,7 @@ LANG = GROUP / "auto-lang"
 UI = GROUP / "auto-ui"
 DOWN = GROUP / "auto-down"
 WEB = GROUP / "auto-web"
+GET = GROUP / "auto-get"
 MANIFEST = "install-manifest.json"
 TERMINAL_RUNTIME_FILES = ("autoterm_core.dll", "autoterm-ctrlc.exe")
 ROOT_INPUTS = [
@@ -167,7 +168,8 @@ def metadata_package_dirs(profile: str) -> set[Path]:
 
 
 def repo_for(path: Path) -> tuple[str, Path]:
-    for name, root in (("auto-man", MAN), ("auto-lang", LANG), ("auto-ui", UI), ("auto-down", DOWN), ("auto-web", WEB)):
+    for name, root in (("auto-man", MAN), ("auto-lang", LANG), ("auto-ui", UI),
+                       ("auto-down", DOWN), ("auto-web", WEB), ("auto-get", GET)):
         try:
             path.relative_to(root)
             return name, root
@@ -181,6 +183,7 @@ def rewrite_manifest(path: Path) -> None:
     text = text.replace("../../../auto-lang/crates/", "../")
     text = text.replace("../../../auto-ui/crates/", "../")
     text = text.replace("../../../auto-web/crates/", "../")
+    text = text.replace("../../../auto-get/crates/", "../")
     text = text.replace("../../../auto-down/", "../../auto-down/")
     text = text.replace("../../../auto-lang/experimental/", "../../experimental/")
     path.write_text(text, encoding="utf-8", newline="\n")
@@ -461,6 +464,8 @@ def verify(root: Path, expected_profile: str | None = None, *, ignore_backup_mar
             owners.add('auto-web')
             if 'licenses/auto-web/LICENSE' not in actual:
                 raise RuntimeError('Web source license missing')
+        if "sdk/crates/auto-get-download/Cargo.toml" in actual:
+            owners.add("auto-get")
         if set(doc["sources"]) != owners:
             raise RuntimeError(f"Core source identity differs from actual owners {owners}: {doc['sources']}")
     else:
@@ -473,6 +478,8 @@ def verify(root: Path, expected_profile: str | None = None, *, ignore_backup_mar
             owners.add('auto-web')
             if 'licenses/auto-web/LICENSE' not in actual:
                 raise RuntimeError('Web source license missing')
+        if "sdk/crates/auto-get-download/Cargo.toml" in actual:
+            owners.add("auto-get")
         if set(doc['sources']) != owners:
             raise RuntimeError(f'full source identity differs from actual owners {owners}')
         if profile == "ace-candidate":
@@ -617,6 +624,8 @@ def install(
         source_receipt = stage_sources(stage, profile)
         if any(p['source_repo'] == 'auto-web' for p in source_receipt['packages']):
             sources['auto-web'] = head(WEB)
+        if any(p['source_repo'] == 'auto-get' for p in source_receipt['packages']):
+            sources['auto-get'] = head(GET)
         if candidate_dir is not None:
             auto_bin = candidate_dir / exe("auto")
             ui_bin = candidate_dir / exe("auto-ui-tool")

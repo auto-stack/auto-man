@@ -346,20 +346,26 @@ impl InstallProvider for PacsProvider {
         let layout = Layout::new(selection.root);
         let register_user_path = std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none()
             && self.profile == crate::service::default_state_dir();
-        let path = archive::install(
+        let (path, download) = archive::install(
             &layout,
             artifact,
             &selection.source,
             register_user_path,
             progress,
         )?;
+        let download = match download {
+            auto_get_download::DownloadMode::Single => "one stream".to_owned(),
+            auto_get_download::DownloadMode::Parallel { parts } => {
+                format!("{parts} parallel ranges")
+            }
+        };
         let launcher = layout.bin().join(format!("{}.exe", artifact.id));
         Ok(ProcessOutcome {
             program: PROVIDER.into(),
             argv: vec![artifact.id.clone()],
             exit_code: Some(0),
             stdout_tail: Some(format!(
-                "Installed to {}. Downloaded ZIP removed. Launcher: {}",
+                "Installed to {}. AutoGet used {download}. Downloaded ZIP removed. Launcher: {}",
                 path.display(),
                 launcher.display()
             )),

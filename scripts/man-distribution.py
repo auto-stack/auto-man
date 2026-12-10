@@ -18,11 +18,13 @@ GROUP = MAN.parent
 LANG = GROUP / "auto-lang"
 UI = GROUP / "auto-ui"
 DOWN = GROUP / "auto-down"
+GET = GROUP / "auto-get"
 FIXED = {
     "auto-man": "a8373e660f47ce1c0e90722c5240359155b81409",
     "auto-lang": "b69da4dde32d1e7226f836e4086c3ebe03ad7ba1",
     "auto-ui": "e4aa3daf0454edc9bd70ab654d2ba410207e8287",
     "auto-down": "c39ac7f9dacdc769fc4a5ad3b98ec896240b28e8",
+    "auto-get": "65386ea909bf4bbbe01396568c9d276e7920e182",
 }
 SCRUB = {
     "AUTO_LANG_ROOT", "AUTO_MAN_ROOT", "AUTO_UI_ROOT", "AUTO_DOWN_ROOT",
@@ -132,20 +134,24 @@ def main(argv=None) -> int:
 def clone(gate: Gate) -> str:
     group = gate.scratch / "grp-a"
     group.mkdir()
-    for name, src in (("auto-man", MAN), ("auto-lang", LANG), ("auto-ui", UI), ("auto-down", DOWN)):
+    for name, src in (("auto-man", MAN), ("auto-lang", LANG), ("auto-ui", UI),
+                      ("auto-down", DOWN), ("auto-get", GET)):
         gate.run("clone", ["git", "clone", "--quiet", "--local", str(src), str(group / name)], gate.scratch, timeout=600)
+        if name == "auto-get":
+            gate.run("pin-auto-get", ["git", "checkout", "--quiet", "--detach", FIXED[name]],
+                     group / name)
         actual = head(group / name)
         if actual != FIXED[name]:
             raise RuntimeError(f"{name} clone HEAD {actual} != fixed {FIXED[name]}")
         gate.receipt["actual_sources"][name] = actual
     core_group = gate.scratch / "grp-core"
     core_group.mkdir()
-    for name in ("auto-man", "auto-lang"):
+    for name in ("auto-man", "auto-lang", "auto-get"):
         gate.run("clone-core", ["git", "clone", "--quiet", "--local", str(group / name),
                                 str(core_group / name)], gate.scratch, timeout=600)
     if (core_group / "auto-ui").exists() or (core_group / "auto-down").exists():
         raise RuntimeError("Core clone must not contain UI/down sources")
-    return "four full clones plus isolated Man/lang Core clones match fixed commits"
+    return "Full and isolated Core source groups match fixed commits"
 
 
 def fresh_lock(gate: Gate) -> str:

@@ -3,6 +3,8 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use auto_get_download::publish::ExpectedChecksum;
+use auto_get_download::{download_file, DownloadEvent, DownloadMode, DownloadRequest, Source};
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +56,6 @@ fn copy_checked(
     mut input: impl Read,
     mut output: impl Write,
     limit: u64,
-    mut progress: impl FnMut(u64),
 ) -> io::Result<(u64, String)> {
     let mut buffer = [0; 64 * 1024];
     let mut hash = Context::new(&SHA256);
@@ -73,50 +74,75 @@ fn copy_checked(
         }
         output.write_all(&buffer[..count])?;
         hash.update(&buffer[..count]);
-        progress(bytes);
     }
     Ok((bytes, hex::encode(hash.finish())))
 }
 
-fn verify_zip(
+fn download_zip(
     path: &Path,
     artifact: &Artifact,
     progress: &mut dyn FnMut(InstallProgress),
-) -> Result<()> {
+) -> Result<DownloadMode> {
     let total = artifact.bytes;
+    let source = Source::parse(&artifact.url).map_err(failure)?;
+    let checksum = ExpectedChecksum::parse("sha256", &artifact.sha256).map_err(failure)?;
+    let request = DownloadRequest {
+        source: &source,
+        destination: path,
+        bytes: total,
+        checksum: &checksum,
+    };
     progress(InstallProgress::Connecting { total });
-    let response = index::client()?
-        .get(&artifact.url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(index::network)?;
-    let mut file = File::create_new(path).map_err(|e| io_at(path, e))?;
-    progress(InstallProgress::Downloading { bytes: 0, total });
-    let (bytes, hash) = copy_checked(response, &mut file, total, |bytes| {
-        progress(InstallProgress::Downloading { bytes, total });
-    })
-    .map_err(|e| {
-        if let Some(network) = e
-            .get_ref()
-            .and_then(|source| source.downcast_ref::<reqwest::Error>())
-        {
-            let message = if network.is_timeout() {
-                "Download from github.com timed out while receiving the ZIP"
-            } else {
-                "Connection to github.com was interrupted while receiving the ZIP"
-            };
-            InstallError::new(Code::ProviderUnavailable, message)
-        } else {
-            io_at(path, e)
+    // Keep the synchronous caller and its progress callback on the same thread.
+    // The transfer owns its Tokio runtime, including when invoked from a UI host.
+    std::thread::scope(|scope| {
+        let (send, events) = std::sync::mpsc::sync_channel(32);
+        let worker = std::thread::Builder::new()
+            .name("auto-pacs-download".into())
+            .spawn_scoped(scope, move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| failure(error.to_string()))?;
+                runtime.block_on(async {
+                    let client = index::download_client()?;
+                    download_file(&client, request, |event| {
+                        let _ = send.send(event);
+                    })
+                    .await
+                    .map_err(|error| match error.code {
+                        "timeout" => InstallError::new(
+                            Code::ProviderUnavailable,
+                            "Download from github.com timed out",
+                        ),
+                        "transport" => InstallError::new(
+                            Code::ProviderUnavailable,
+                            "Could not complete the HTTPS download from github.com",
+                        ),
+                        "http_status" => InstallError::new(
+                            Code::ProviderUnavailable,
+                            format!("github.com {}", error.message),
+                        ),
+                        "length_mismatch" | "checksum_mismatch" | "truncated_response" => {
+                            failure("downloaded ZIP does not match the signed length and SHA-256")
+                        }
+                        _ => failure(error.message),
+                    })
+                })
+            })
+            .map_err(|error| failure(error.to_string()))?;
+        for event in events {
+            match event {
+                DownloadEvent::Downloading(bytes) => {
+                    progress(InstallProgress::Downloading { bytes, total })
+                }
+                DownloadEvent::Verifying => progress(InstallProgress::Verifying),
+            }
         }
-    })?;
-    progress(InstallProgress::Verifying);
-    if bytes != artifact.bytes || hash != artifact.sha256 {
-        return Err(failure(
-            "downloaded ZIP does not match the signed length and SHA-256",
-        ));
-    }
-    file.sync_all().map_err(|e| io_at(path, e))
+        worker
+            .join()
+            .map_err(|_| failure("AutoGet download worker stopped unexpectedly"))?
+    })
 }
 
 fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<()> {
@@ -174,8 +200,7 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
         let parent = output.parent().expect("ZIP output has a parent");
         fs::create_dir_all(parent).map_err(|e| io_at(parent, e))?;
         let mut output_file = File::create_new(&output).map_err(|e| io_at(&output, e))?;
-        let file =
-            copy_checked(entry, &mut output_file, size, |_| {}).map_err(|e| io_at(&output, e))?;
+        let file = copy_checked(entry, &mut output_file, size).map_err(|e| io_at(&output, e))?;
         if file.0 != size {
             return Err(failure(format!("truncated ZIP entry {relative}")));
         }
@@ -238,7 +263,7 @@ pub fn install(
     index_url: &str,
     _register_user_path: bool,
     progress: &mut dyn FnMut(InstallProgress),
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, DownloadMode)> {
     let root = &layout.apps();
     let destination = root.join(&artifact.id);
     match fs::symlink_metadata(&destination) {
@@ -256,7 +281,7 @@ pub fn install(
         .tempdir_in(root)
         .map_err(|e| io_at(root, e))?;
     let zip = staging.path().join("download.zip");
-    verify_zip(&zip, artifact, progress)?;
+    let mode = download_zip(&zip, artifact, progress)?;
     progress(InstallProgress::Extracting);
     extract_zip(&zip, staging.path(), artifact)?;
     fs::remove_file(&zip).map_err(|e| io_at(&zip, e))?;
@@ -303,25 +328,12 @@ pub fn install(
     }
     #[cfg(not(windows))]
     fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
-    Ok(destination)
+    Ok((destination, mode))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn download_progress_counts_bytes_written() {
-        let data = vec![7; 128 * 1024 + 3];
-        let mut received = Vec::new();
-        let mut written = Vec::new();
-        let (size, _) = copy_checked(&data[..], &mut written, data.len() as u64, |bytes| {
-            received.push(bytes)
-        })
-        .unwrap();
-        assert_eq!(received, [65_536, 131_072, size]);
-        assert_eq!(written, data);
-    }
 
     #[test]
     fn escaping_zip_does_not_write_outside_payload() {

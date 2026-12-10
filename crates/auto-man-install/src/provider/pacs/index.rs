@@ -219,26 +219,44 @@ pub fn explicit_proxy_label() -> Option<String> {
         .map(|proxy| proxy.label())
 }
 
-pub fn client() -> Result<Client> {
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| match attempt.url().host_str() {
+        Some(
+            "pacs.auto-lang.cn"
+            | "github.com"
+            | "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com",
+        ) if attempt.url().scheme() == "https" && attempt.previous().len() < 5 => attempt.follow(),
+        _ => attempt.error("unexpected AutoPacs redirect"),
+    })
+}
+
+fn request_proxy() -> Result<Option<reqwest::Proxy>> {
+    ExplicitProxy::from_env()?
+        .map(ExplicitProxy::into_reqwest)
+        .transpose()
+}
+
+fn client() -> Result<Client> {
     let mut client = Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            match attempt.url().host_str() {
-                Some(
-                    "pacs.auto-lang.cn"
-                    | "github.com"
-                    | "release-assets.githubusercontent.com"
-                    | "objects.githubusercontent.com",
-                ) if attempt.url().scheme() == "https" && attempt.previous().len() < 5 => {
-                    attempt.follow()
-                }
-                _ => attempt.error("unexpected AutoPacs redirect"),
-            }
-        }));
-    if let Some(proxy) = ExplicitProxy::from_env()? {
-        client = client.proxy(proxy.into_reqwest()?);
+        .redirect(redirect_policy());
+    if let Some(proxy) = request_proxy()? {
+        client = client.proxy(proxy);
+    }
+    client.build().map_err(network)
+}
+
+pub(super) fn download_client() -> Result<reqwest::Client> {
+    let mut client = reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(180))
+        .redirect(redirect_policy());
+    if let Some(proxy) = request_proxy()? {
+        client = client.proxy(proxy);
     }
     client.build().map_err(network)
 }

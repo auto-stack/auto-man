@@ -17,10 +17,10 @@ the plan owns its cross-repository verification and delivery receipt.
 See [Installation, versions, upgrade, and recovery](docs/installation.md) for fixed-source acquisition and complete instructions. From a matched source group, the managed entry points are:
 
 ```bash
-# Core: only auto-man and auto-lang sources are required.
+# Core: match the auto-lang, auto-web, and auto-get source siblings.
 python scripts/man-install.py install --profile core --install-root /path/to/auto-core
 
-# Full: matched auto-man, auto-lang, auto-ui, and auto-down sources are required.
+# Full: also match the auto-ui and auto-down source siblings.
 python scripts/man-install.py install --profile full --install-root /path/to/auto-full
 
 # Verify installed files and profile identity.

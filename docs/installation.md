@@ -6,8 +6,8 @@ This is the current AutoMan delivery entry. The legacy `am` / `auto-man.exe` ins
 
 Use matched Git commits; do not mix arbitrary repository HEADs.
 
-- **Core**: clone only `auto-man` and `auto-lang`. No AutoUI or auto-down checkout is required.
-- **Full**: clone `auto-man`, `auto-lang`, `auto-ui`, and `auto-down` as siblings.
+- **Core**: place the matched `auto-man`, `auto-lang`, `auto-web`, and `auto-get` checkouts as siblings.
+- **Full**: use the Core source group plus matched `auto-ui` and `auto-down` siblings.
 - `scripts/man-distribution.py` records the fixed dependency revisions used by the reproducible distribution gate. The Man revision is the revision being installed.
 - Every installed `install-manifest.json` records the actual repository commits under `sources`, the package/source projection under `source_closure`, and a SHA256 for every installed file.
 
@@ -15,7 +15,7 @@ A fixed source package must preserve `Cargo.lock` and, for Core, `core/Cargo.loc
 
 ## Core installation
 
-From the `auto-man` clone, with only the matched `auto-lang` sibling present:
+From the `auto-man` clone in the Core source group:
 
 ```bash
 python scripts/man-install.py install --profile core --install-root /path/to/auto-core
@@ -29,11 +29,11 @@ On Windows, use `auto.exe`. Core uses `core/Cargo.toml` and `core/target`, so it
 cargo check --locked --manifest-path /path/to/auto-core/sdk/Cargo.toml --no-default-features --features core
 ```
 
-Core contains only Man/lang source identities and licenses. UI commands fail by name rather than acquiring UI implicitly.
+Core records the source revisions included in the SDK, which now contains the HTTP library from AutoGet. UI commands fail by name.
 
 ## Full installation
 
-Place all four matched clones as siblings, then run from `auto-man`:
+Place the matched Full source group as siblings, then run from `auto-man`:
 
 ```bash
 python scripts/man-install.py install --profile full --install-root /path/to/auto-full
