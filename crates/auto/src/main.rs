@@ -118,7 +118,7 @@ fn resolve_candidate_ui_render(
         _ => None,
     };
     if let Some(r) = render {
-        return Ok(classify(r));
+        return Ok(auto_man_runtime::automan::checked_desktop_render(r).or_else(|| classify(r)));
     }
     let root = std::path::Path::new(dir.unwrap_or("."));
     let pac_at = root.join("pac.at");
