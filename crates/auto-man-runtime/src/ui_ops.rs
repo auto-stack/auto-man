@@ -100,6 +100,16 @@ pub trait UiOps: Send + Sync {
         NotInstalledUiOps::unavailable()
     }
 
+    /// Checked ACE/A2R package run via `auto run -r rs`.
+    fn rs_run(
+        &self,
+        _root_dir: &Path,
+        _args: Vec<String>,
+        _request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        NotInstalledUiOps::unavailable()
+    }
+
     // ---- jet / ark / vscode / tauri ----
     fn jet_generate(
         &self,

@@ -51,18 +51,11 @@ fn generation_strict() -> Option<bool> {
     }
 }
 
-/// PLAN-005：本次进程生命周期的显式 AV 会话登记（`auto run -r av` 由
-/// cmd_run 调用）。AV 选路与拓扑只经工具子进程启动参数（`ToolClientSpec::env`）
-/// 进入本次工具进程，不写调用方/auto.exe 的进程级环境。
-static AV_SESSION: Mutex<Option<String>> = Mutex::new(None);
+/// Topology chosen by the CLI and supplied to the checked desktop tool.
+static CHECKED_DESKTOP_TOPOLOGY: Mutex<Option<String>> = Mutex::new(None);
 
-/// 登记显式 AV 会话的后端拓扑（`merged`|`split`）；未登记 = 非 AV 运行。
-pub fn set_av_session(topology: impl Into<String>) {
-    *AV_SESSION.lock().unwrap() = Some(topology.into());
-}
-
-fn av_session() -> Option<String> {
-    AV_SESSION.lock().unwrap().clone()
+pub fn set_checked_desktop_topology(topology: impl Into<String>) {
+    *CHECKED_DESKTOP_TOPOLOGY.lock().unwrap() = Some(topology.into());
 }
 
 /// 工具连接的引擎身份。模式绑定工具进程整个生命周期：同一连接若已按
@@ -72,8 +65,10 @@ fn av_session() -> Option<String> {
 enum ToolSession {
     /// 沿原逻辑：工具子进程继承调用方环境（用户显式 `AUTO_UI_ENGINE` 开关保留）。
     Legacy,
-    /// 显式 AV：工具子进程环境注入 `AUTO_UI_ENGINE=ace` 与拓扑。
-    Av(String),
+    CheckedDesktop {
+        engine: &'static str,
+        topology: String,
+    },
 }
 
 /// 安装 ToolUiOps 到 runtime 的显式槽（CLI 启动时调用一次；幂等顺序上
@@ -110,12 +105,13 @@ impl ToolUiOps {
             let discovered = discovery::discover(&spec)
                 .map_err(|e| format!("auto-ui-tool discovery failed: {e}"))?;
             let mut spec = auto_tool_client::ToolClientSpec::new(discovered.path.clone());
-            if let ToolSession::Av(topology) = &session {
-                spec.env.push(("AUTO_UI_ENGINE".into(), "ace".into()));
+            if let ToolSession::CheckedDesktop { engine, topology } = &session {
+                spec.env.push(("AUTO_UI_ENGINE".into(), (*engine).into()));
                 spec.env
                     .push(("AUTO_UI_BACK_TOPOLOGY".into(), topology.into()));
                 eprintln!(
-                    "  [tool] AV session: {} (AUTO_UI_ENGINE=ace, AUTO_UI_BACK_TOPOLOGY={topology})",
+                    "  [tool] {} session: {} (AUTO_UI_ENGINE={engine}, AUTO_UI_BACK_TOPOLOGY={topology})",
+                    if *engine == "a2r" { "A2R" } else { "AV" },
                     discovered.path.display()
                 );
             }
@@ -233,6 +229,63 @@ impl ToolUiOps {
         })
         .map_err(|e| -> auto_val::AutoError { e.into() })
     }
+
+    fn run_checked_desktop(
+        &self,
+        profile: &str,
+        args: Vec<String>,
+        request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        let topology = CHECKED_DESKTOP_TOPOLOGY
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "merged".to_string());
+        let request = self.absolutized(request.clone());
+        let (engine, lane) = if profile == "rs" {
+            ("a2r", "A2R")
+        } else {
+            ("ace", "AV")
+        };
+        let session = ToolSession::CheckedDesktop { engine, topology };
+        self.with_client(session, |c| match c.run_ui_opts(request, args, true) {
+            Ok(Ok(report)) => {
+                println!(
+                    "  [tool] run {} -> {:?} (checked {lane}: actual routing is evidenced by the tool's `[ace-desktop] topology:` line / AUTO_UI_ACE_ENTRY_TRACE)",
+                    report.profile, report.outcome
+                );
+                if report.outcome == auto_tool_protocol::RunOutcome::Failed {
+                    return Err(report.error.unwrap_or_else(|| "run failed".into()));
+                }
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                // `ToolError` 的 Display 只带字段名；拒绝原因在 kind 里。
+                let reason = match &e.kind {
+                    auto_tool_protocol::ErrorKind::InvalidField { reason, .. } => {
+                        reason.as_str()
+                    }
+                    _ => "",
+                };
+                if profile == "av" && reason.contains("request declares") {
+                    Err(format!(
+                        "run_ui rejected: the discovered auto-ui-tool does not serve the `av` render \
+                         (it predates PLAN-005 AV support) — point AUTO_UI_TOOL_BIN at a same-version tool: {e} ({reason})"
+                    ))
+                } else if reason.contains("request declares") {
+                    Err(format!("run_ui rejected: the discovered auto-ui-tool does not serve the `{profile}` render: {e} ({reason})"))
+                } else if reason.contains(".lane-unavailable") {
+                    Err(format!(
+                        "run_ui rejected: the discovered auto-ui-tool lacks checked {lane} support (built without --features ace-vue): {e} ({reason})"
+                    ))
+                } else {
+                    Err(format!("run_ui rejected: {e} ({reason})"))
+                }
+            }
+            Err(e) => Err(format!("run_ui failed: {e}")),
+        })
+        .map_err(|e| -> auto_val::AutoError { e.into() })
+    }
 }
 
 impl UiOps for ToolUiOps {
@@ -334,44 +387,16 @@ impl UiOps for ToolUiOps {
         request: &GenerationRequest,
     ) -> AutoResult<()> {
         let _ = root_dir;
-        let topology = av_session().unwrap_or_else(|| "merged".to_string());
-        let request = self.absolutized(request.clone());
-        let session = ToolSession::Av(topology);
-        self.with_client(session, |c| match c.run_ui_opts(request, args, true) {
-            Ok(Ok(report)) => {
-                println!(
-                    "  [tool] run {} -> {:?} (checked AV: actual routing is evidenced by the tool's `[ace-desktop] topology:` line / AUTO_UI_ACE_ENTRY_TRACE)",
-                    report.profile, report.outcome
-                );
-                if report.outcome == auto_tool_protocol::RunOutcome::Failed {
-                    return Err(report.error.unwrap_or_else(|| "run failed".into()));
-                }
-                Ok(())
-            }
-            Ok(Err(e)) => {
-                // `ToolError` 的 Display 只带字段名；拒绝原因在 kind 里。
-                let reason = match &e.kind {
-                    auto_tool_protocol::ErrorKind::InvalidField { reason, .. } => {
-                        reason.as_str()
-                    }
-                    _ => "",
-                };
-                if reason.contains("request declares") {
-                    Err(format!(
-                        "run_ui rejected: the discovered auto-ui-tool does not serve the `av` render \
-                         (it predates PLAN-005 AV support) — point AUTO_UI_TOOL_BIN at a same-version tool: {e} ({reason})"
-                    ))
-                } else if reason.contains("av.lane-unavailable") {
-                    Err(format!(
-                        "run_ui rejected: the discovered auto-ui-tool lacks checked AV support (built without --features ace-vue): {e} ({reason})"
-                    ))
-                } else {
-                    Err(format!("run_ui rejected: {e} ({reason})"))
-                }
-            }
-            Err(e) => Err(format!("run_ui failed: {e}")),
-        })
-        .map_err(|e| -> auto_val::AutoError { e.into() })
+        self.run_checked_desktop("av", args, request)
+    }
+
+    fn rs_run(
+        &self,
+        _root_dir: &Path,
+        args: Vec<String>,
+        request: &GenerationRequest,
+    ) -> AutoResult<()> {
+        self.run_checked_desktop("rs", args, request)
     }
 
     fn iced_generate(

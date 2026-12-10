@@ -210,13 +210,8 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         } else {
             b.as_str()
         };
-        // PLAN-005：`av` 规范成小写——它原样进入请求的有效后端名（工具侧
-        // 精确匹配的接收标识），大小写/空白变体不能变成对旧工具的误报。
-        let frontend = if auto_man_runtime::automan::is_av_render(&frontend) {
-            auto_man_runtime::automan::AV_RUN_RENDER
-        } else {
-            frontend
-        };
+        let frontend =
+            auto_man_runtime::automan::checked_desktop_render(frontend).unwrap_or(frontend);
         am.set_render(frontend.to_string());
     }
     if let Some(ref s) = scene {
@@ -225,47 +220,48 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     let pac_api = am.pac_api();
     let is_rust_api = pac_api.as_deref() == Some("rust");
     let explicit_rust_server = server.as_deref() == Some("rust");
-    // PLAN-005：`-r av`/`--render av` = 显式受检 AV 桌面入口。受检 AV 只有
-    // 进程内会话（merged）与受检 back proxy（split）两种后端拓扑——请求
-    // 超出现有 AV 支持的运行参数在派发前具名拒绝，不静默落旧 VM 车道。
-    let av_run = render
+    let desktop_profile = render
         .as_deref()
-        .is_some_and(auto_man_runtime::automan::is_av_render);
+        .and_then(auto_man_runtime::automan::checked_desktop_render);
     let project_path = std::path::Path::new(&dir);
     let has_auto_back = project_path.join("src/back/api.at").is_file();
     let has_rust_only_back = project_path.join("src/back/Cargo.toml").is_file() && !has_auto_back;
     let server = server.or_else(|| {
-        if is_rust_api && !av_run {
+        if is_rust_api && desktop_profile.is_none() {
             Some("rust".to_string())
         } else {
             None
         }
     });
-    let av_fail = |ai_mode: bool, msg: String| -> miette::Result<()> {
+    let desktop_fail = |ai_mode: bool, msg: String| -> miette::Result<()> {
         if ai_mode {
             eprintln!("{}", format_error_json(&AutoError::Msg(msg.clone())));
             std::process::exit(1);
         }
         Err(miette::miette!("{msg}"))
     };
-    if av_run {
+    if let Some(profile) = desktop_profile {
+        let lane = if profile == auto_man_runtime::automan::RS_RUN_RENDER {
+            "A2R"
+        } else {
+            "AV"
+        };
         if render_queue {
-            return av_fail(
+            return desktop_fail(
                 ai_mode,
-                "`-r av` 不支持 -q/--render-queue：受检 AV 打开本地 Iced 窗口，不经 rqhost 合成器"
-                    .into(),
+                format!("`-r {profile}` 不支持 -q/--render-queue：受检 {lane} 打开本地 Iced 窗口，不经 rqhost 合成器"),
             );
         }
         if server.as_deref() == Some("vm") {
-            return av_fail(
+            return desktop_fail(
                 ai_mode,
-                "`-r av` 不支持 --server=vm：受检 AV 的后端在进程内会话（merged）或受检 back proxy（split）执行，不启动 AutoVM HTTP 服务进程".into(),
+                format!("`-r {profile}` 不支持 --server=vm：受检 {lane} 的后端在进程内会话（merged）或受检 back proxy（split）执行，不启动 AutoVM HTTP 服务进程"),
             );
         }
         if explicit_rust_server || (is_rust_api && has_rust_only_back) {
-            return av_fail(
+            return desktop_fail(
                 ai_mode,
-                "`-r av` 不支持 Rust 后端（--server rust / 纯 Rust `src/back/Cargo.toml`）：受检 AV 需要 Auto 源 `src/back/api.at`".into(),
+                format!("`-r {profile}` 不支持 Rust 后端（--server rust / 纯 Rust `src/back/Cargo.toml`）：受检 {lane} 需要 Auto 源 `src/back/api.at`"),
             );
         }
     }
@@ -288,11 +284,14 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     // When backend is Rust (`api: "rust"` or `--server=rust`), merging is impossible:
     // Rust backend runs in a separate process, so VM+Rust is always split mode.
     let merge_mode = !no_merge && server.as_deref() != Some("rust") && !is_rust_api;
-    if av_run {
-        // PLAN-005：AV 选路与拓扑不写进调用方/auto.exe 的进程级环境——
-        // 拓扑经工具子进程启动参数注入（tool_ui_ops）。`--no-merge` 选
-        // split（受检 back proxy），`--merged` 选 merged；两者都缺时沿用
-        // 用户显式设置的 AUTO_UI_BACK_TOPOLOGY，否则默认 merged。
+    if let Some(profile) = desktop_profile {
+        let (lane, engine) = if profile == auto_man_runtime::automan::RS_RUN_RENDER {
+            ("A2R", "a2r")
+        } else {
+            ("AV", "ace")
+        };
+        // The checked desktop host owns backend topology. CLI switches take
+        // precedence over the tool environment and the merged default.
         let inherited = std::env::var("AUTO_UI_BACK_TOPOLOGY")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
@@ -307,10 +306,10 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
             ("merged", " (default)")
         };
         println!(
-            "  {} AV desktop: engine=ace, topology={topology}{via}, local Iced window",
+            "  {} {lane} desktop: engine={engine}, topology={topology}{via}, local Iced window",
             "→".bright_cyan()
         );
-        crate::tool_ui_ops::set_av_session(topology);
+        crate::tool_ui_ops::set_checked_desktop_topology(topology);
     } else {
         std::env::set_var("AUTO_VM_MERGE", if merge_mode { "1" } else { "0" });
         if merged {

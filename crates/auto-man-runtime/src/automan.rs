@@ -20,12 +20,19 @@ use std::path::{Path, PathBuf};
 // Plan 082: AutoCache integration
 use auto_cache::{ArtifactType, AutoManCache};
 
-/// PLAN-005：`--render`/`-r` 的显式受检 AV 桌面入口名（`auto run -r av`）。
+/// Run-only profiles for the checked desktop host.
 pub const AV_RUN_RENDER: &str = "av";
+pub const RS_RUN_RENDER: &str = "rs";
 
-/// `--render` 值是否选择显式受检 AV 桌面入口（大小写/空白不敏感）。
+pub fn checked_desktop_render(render: &str) -> Option<&'static str> {
+    [AV_RUN_RENDER, RS_RUN_RENDER]
+        .into_iter()
+        .find(|name| render.trim().eq_ignore_ascii_case(name))
+}
+
+/// Whether the render value selects the checked AV desktop.
 pub fn is_av_render(render: &str) -> bool {
-    render.trim().eq_ignore_ascii_case(AV_RUN_RENDER)
+    checked_desktop_render(render) == Some(AV_RUN_RENDER)
 }
 
 /// PLAN-015：AUTO_LOCALE（缺省 zh）zh 前缀命中判定——与 auto-lang
@@ -43,8 +50,8 @@ pub struct Automan {
     index_store: IndexStore,
     cache: Option<AutoManCache>,     // Optional cache for builds
     render_override: Option<String>, // --render CLI override
-    /// PLAN-005：`av` 仅在 `run` 臂被当作 VM 底座上的受检 AV 入口。
-    av_entry: bool,
+    /// Allows the checked desktop profiles during run dispatch.
+    desktop_run: bool,
     root_dir: PathBuf,    // Project root directory (from pac.at location)
     vm_server_mode: bool, // Plan 317: --server=vm → AutoVM HTTP backend
     /// PR-6: --scene CLI override ("core"/"ui"/"shell"). None = use pac.at scene field.
@@ -216,7 +223,7 @@ impl Automan {
             index_store,
             cache: None,
             render_override: None,
-            av_entry: false,
+            desktop_run: false,
             root_dir,
             vm_server_mode: false,
             scene_override: None,
@@ -426,15 +433,12 @@ impl Automan {
 
         // Priority 1: CLI --render override (any valid type)
         if let Some(ref render_name) = self.render_override {
-            // PLAN-005：`av` 是 vm 臂上的显式受检 AV 入口——宿主底座仍是 VM
-            // 运行链，引擎选择（AUTO_UI_ENGINE=ace）只注入工具子进程。
-            // `av` 只服务 `run`：其他命令沿原具名拒绝，不静默当成 vm。
-            if is_av_render(render_name) {
-                if self.av_entry {
+            if let Some(profile) = checked_desktop_render(render_name) {
+                if self.desktop_run {
                     return Ok(BackendType::Vm);
                 }
                 return Err(format!(
-                    "Unknown render target: '{render_name}' — `-r av` 只服务 `auto run`（显式受检 AV 桌面入口）"
+                    "Unknown render target: '{render_name}' — `-r {profile}` 只服务 `auto run`（显式受检桌面入口）"
                 )
                 .into());
             }
@@ -1701,7 +1705,7 @@ impl Automan {
     }
 
     pub fn run(&mut self, args: Vec<String>) -> AutoResult<()> {
-        self.av_entry = true;
+        self.desktop_run = true;
         if self.pac.is_workspace() {
             return self.run_workspace(args);
         }
@@ -1795,11 +1799,18 @@ impl Automan {
                 }
             }
             auto_ace_config::config::BackendType::Vm => {
-                // PLAN-005：`-r av` = 显式受检 AV 桌面入口（vm 臂上的独立
-                // UI ops 臂；请求的有效后端名 `av` 即工具侧接收标识）。
-                if self.render_override.as_deref().is_some_and(is_av_render) {
+                if let Some(profile) = self
+                    .render_override
+                    .as_deref()
+                    .and_then(checked_desktop_render)
+                {
                     let req = self.gen_request_run()?;
-                    return crate::ui_ops::current().av_run(&root_dir, args, &req);
+                    let ui = crate::ui_ops::current();
+                    return if profile == RS_RUN_RENDER {
+                        ui.rs_run(&root_dir, args, &req)
+                    } else {
+                        ui.av_run(&root_dir, args, &req)
+                    };
                 }
                 if self.vm_server_mode {
                     // Plan 317: --server=vm → AutoVM HTTP server with module
