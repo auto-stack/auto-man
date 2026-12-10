@@ -256,10 +256,17 @@ impl InstallTerminal {
             && (message.contains("github.com") || message.contains("githubusercontent.com"))
             && !message.contains("returned HTTP")
         {
-            Self::line("│ If GitHub needs a proxy, set HTTPS_PROXY to your local HTTP proxy.");
-            Self::line("│ PowerShell example for v2rayN's HTTP port 10809:");
-            Self::line("│   $env:HTTPS_PROXY = 'http://127.0.0.1:10809'");
-            Self::line("│ Run the install command again after the proxy is reachable.");
+            if let Some(proxy) = auto_man_install::provider::pacs::explicit_proxy_label() {
+                Self::line(&format!("│ Configured proxy   {proxy}"));
+                Self::line(
+                    "│ Check that the proxy can reach GitHub and NO_PROXY leaves GitHub proxied.",
+                );
+            } else {
+                Self::line("│ If GitHub needs a proxy, set HTTPS_PROXY to your local HTTP proxy.");
+                Self::line("│ PowerShell example for v2rayN's HTTP port 10809:");
+                Self::line("│   $env:HTTPS_PROXY = 'http://127.0.0.1:10809'");
+            }
+            Self::line("│ Retry after confirming the connection to GitHub.");
         }
         Self::line(&format!("└ {code}"));
     }

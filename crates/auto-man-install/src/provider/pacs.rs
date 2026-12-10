@@ -15,7 +15,7 @@ use super::{managed_entry, InstallProgress, InstallProvider, Observation, Resolu
 use crate::contract::*;
 use crate::store::write_atomic;
 
-pub use self::index::PROVIDER;
+pub use self::index::{explicit_proxy_label, PROVIDER};
 #[cfg(windows)]
 pub use self::windows::{drive_letter, drives};
 

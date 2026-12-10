@@ -134,8 +134,93 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
     })
 }
 
+struct ExplicitProxy {
+    variable: &'static str,
+    url: reqwest::Url,
+}
+
+impl ExplicitProxy {
+    fn parse(variable: &'static str, value: &str) -> Result<Self> {
+        let invalid = || {
+            InstallError::new(
+                Code::InvalidArgument,
+                format!("Invalid {variable}. Use a proxy URL such as http://127.0.0.1:10809."),
+            )
+        };
+        if value.contains('\\') {
+            return Err(invalid());
+        }
+        let url = if value.contains("://") {
+            reqwest::Url::parse(value)
+        } else {
+            reqwest::Url::parse(&format!("http://{value}"))
+        }
+        .map_err(|_| invalid())?;
+        if url.host_str().is_none()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !(url.path().is_empty() || url.path() == "/")
+            || !matches!(
+                url.scheme(),
+                "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(Self { variable, url })
+    }
+
+    fn from_env() -> Result<Option<Self>> {
+        for (name, alias) in [("HTTPS_PROXY", "https_proxy"), ("ALL_PROXY", "all_proxy")] {
+            if let Some(value) = std::env::var_os(name).or_else(|| std::env::var_os(alias)) {
+                let value = value
+                    .to_str()
+                    .ok_or_else(|| {
+                        InstallError::new(
+                            Code::InvalidArgument,
+                            format!("Invalid {name}. The proxy URL must be valid text."),
+                        )
+                    })?
+                    .trim();
+                if !value.is_empty() {
+                    return Self::parse(name, value).map(Some);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn label(&self) -> String {
+        let host = self.url.host_str().expect("validated proxy host");
+        let port = self
+            .url
+            .port_or_known_default()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        format!("{}={}://{host}{port}", self.variable, self.url.scheme())
+    }
+
+    fn into_reqwest(self) -> Result<reqwest::Proxy> {
+        reqwest::Proxy::https(self.url)
+            .map(|proxy| proxy.no_proxy(reqwest::NoProxy::from_env()))
+            .map_err(|_| {
+                InstallError::new(
+                    Code::InvalidArgument,
+                    format!("Unsupported {} proxy URL", self.variable),
+                )
+            })
+    }
+}
+
+pub fn explicit_proxy_label() -> Option<String> {
+    ExplicitProxy::from_env()
+        .ok()
+        .flatten()
+        .map(|proxy| proxy.label())
+}
+
 pub fn client() -> Result<Client> {
-    Client::builder()
+    let mut client = Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
@@ -151,9 +236,11 @@ pub fn client() -> Result<Client> {
                 }
                 _ => attempt.error("unexpected AutoPacs redirect"),
             }
-        }))
-        .build()
-        .map_err(network)
+        }));
+    if let Some(proxy) = ExplicitProxy::from_env()? {
+        client = client.proxy(proxy.into_reqwest()?);
+    }
+    client.build().map_err(network)
 }
 
 pub fn network(e: reqwest::Error) -> InstallError {
@@ -444,6 +531,28 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     use super::*;
+
+    #[test]
+    fn malformed_proxy_does_not_fall_back_to_direct() {
+        let error = ExplicitProxy::parse("HTTPS_PROXY", r"http\://127.0.0.1:10809")
+            .err()
+            .unwrap();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert!(error.message.contains("http://127.0.0.1:10809"));
+    }
+
+    #[test]
+    fn proxy_label_omits_credentials_and_accepts_bare_http_endpoints() {
+        let proxy =
+            ExplicitProxy::parse("HTTPS_PROXY", "http://test:password@127.0.0.1:10809").unwrap();
+        assert_eq!(proxy.label(), "HTTPS_PROXY=http://127.0.0.1:10809");
+        assert_eq!(
+            ExplicitProxy::parse("ALL_PROXY", "127.0.0.1:10809")
+                .unwrap()
+                .label(),
+            "ALL_PROXY=http://127.0.0.1:10809",
+        );
+    }
 
     #[test]
     fn signature_and_expiry_gate_signed_bytes() {
