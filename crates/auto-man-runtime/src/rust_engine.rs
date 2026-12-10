@@ -147,6 +147,64 @@ fn check_contained_canonical(root: &Path, path: &Path) -> Result<PathBuf, (Strin
     Ok(canon)
 }
 
+
+/// Find only modules named by the script's checked import syntax. Unrelated
+/// files are never read or passed to the compiler.
+pub fn discover_script_modules(
+    entry: &Path,
+    source: String,
+    imports: impl Fn(&str, &str) -> Option<Vec<String>>,
+) -> Result<Option<DiscoveredPackage>, (String, String)> {
+    let Some(mut pending) = imports(&source, "main") else {
+        return Ok(None);
+    };
+    let parent = entry.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let root = parent.canonicalize().map_err(|e| script_path_error(parent, e))?;
+    let entry_file = check_contained_canonical(&root, entry)?;
+    let entry_module = module_id_from_relative(entry_file.strip_prefix(&root).expect("contained entry"))?;
+    if entry_module != "main" {
+        pending = imports(&source, &entry_module).unwrap_or_default();
+    }
+    let mut modules = BTreeMap::from([(entry_module.clone(), source)]);
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if id.is_empty() || modules.contains_key(&id) || !seen.insert(id.clone()) {
+            continue;
+        }
+        if !id.split('.').all(valid_module_segment) || id == "pac" {
+            continue; // binder reports a missing module at the import
+        }
+        let stem = id.split('.').fold(root.clone(), |path, segment| path.join(segment));
+        let mut found: Option<PathBuf> = None;
+        for candidate in [stem.with_extension("at"), stem.join("mod.at")] {
+            match std::fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(script_path_error(&candidate, error)),
+                Ok(meta) if meta.is_dir() => continue,
+                Ok(_) => {}
+            }
+            let canonical = check_contained_canonical(&root, &candidate)?;
+            if let Some(previous) = found {
+                return Err((
+                    "ace.project/module-identity".into(),
+                    format!("module `{id}` has both '{}' and '{}'", previous.display(), canonical.display()),
+                ));
+            }
+            found = Some(canonical);
+        }
+        if let Some(file) = found {
+            let text = std::fs::read_to_string(&file).map_err(|e| script_path_error(&file, e))?;
+            pending.extend(imports(&text, &id).unwrap_or_default());
+            modules.insert(id, text);
+        }
+    }
+    Ok(Some(DiscoveredPackage { root, entry_module, modules: modules.into_iter().collect() }))
+}
+
+fn script_path_error(path: &Path, error: std::io::Error) -> (String, String) {
+    ("ace.project/io".into(), format!("{}: {error}", path.display()))
+}
+
 /// 从公开入口文件递归发现受控工程根内的全部 `.at` 模块。
 pub fn discover_project_modules(entry_file: &Path) -> Result<DiscoveredPackage, (String, String)> {
     let entry_dir = entry_file

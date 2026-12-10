@@ -66,11 +66,6 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
             let explicit_candidate = crate::ace_candidate::explicitly_selected();
             let defers_to_legacy_lane = !explicit_candidate && (ui_lane || dump_lowered);
             if !defers_to_legacy_lane {
-                if !ai_mode {
-                    println!("----------------------");
-                    println!("Running Auto {} ", path);
-                    println!("----------------------");
-                }
                 return crate::ace_candidate::run_script(
                     ai_mode,
                     &path,

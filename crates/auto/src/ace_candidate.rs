@@ -141,6 +141,36 @@ pub(crate) fn sys_lane_explicit() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
+fn project_script(path: &str) -> Result<Option<auto_man_runtime::rust_engine::DiscoveredPackage>, (String, String)> {
+    let file = std::path::Path::new(path);
+    if file.extension().and_then(|ext| ext.to_str()) != Some("at") {
+        return Ok(None);
+    }
+    let Ok(source) = std::fs::read_to_string(file) else {
+        return Ok(None); // the selected single-source lane reports the read failure
+    };
+    auto_man_runtime::rust_engine::discover_script_modules(
+        file,
+        source,
+        auto_lang_ace_host::project_script::local_import_candidates,
+    )
+}
+
+#[cfg(windows)]
+fn execute_project_script(
+    project: &auto_man_runtime::rust_engine::DiscoveredPackage,
+    request: &auto_host_runtime::AceRequest<'_>,
+    allow_argv: bool,
+) -> auto_host_runtime::AceRunReport {
+    let modules: Vec<_> = project.modules.iter().map(|(id, source)| auto_host_runtime::AceModuleSpec {
+        package: "app", version: "1.0.0", id, source,
+    }).collect();
+    auto_lang_ace_host::project_script::run(
+        &modules, &format!("app::{}", project.entry_module), request, true, allow_argv,
+    )
+}
+
 /// Run the script through the explicit ACE candidate leg.
 ///
 /// Called by `cmd_run::run_script_file` only when [`selected`] is true; the
@@ -152,6 +182,25 @@ pub(crate) fn run_script(
     script_args: &[String],
     dump_lowered: bool,
 ) -> miette::Result<()> {
+    #[cfg(windows)]
+    let project = if dump_lowered {
+        None
+    } else {
+        match project_script(path) {
+            Ok(project) => project,
+            Err((code, message)) => return refuse(ai_mode, &code, &message, None),
+        }
+    };
+    #[cfg(windows)]
+    let show_banner = project.is_none();
+    #[cfg(not(windows))]
+    let show_banner = true;
+    if !ai_mode && show_banner {
+        println!("----------------------");
+        println!("Running Auto {path} ");
+        println!("----------------------");
+    }
+
     // PLAN-982（Q-982-2 裁定 (a) 第二步收官，round 199）：sys-stdlib 包车道
     // （`process.args()` 公开面＋宿主供 `[argv0, ...args]`、逐执行隔离）——
     // **脚本面默认**（Windows 两键未设）即此腿；显式 `AUTO_ACE_SCRIPT_SYS=1`
@@ -165,6 +214,9 @@ pub(crate) fn run_script(
                 None,
             );
         }
+        #[cfg(windows)]
+        return run_sys_script_lane(ai_mode, path, script_args, sys_lane_explicit(), project.as_ref());
+        #[cfg(not(windows))]
         return run_sys_script_lane(ai_mode, path, script_args, sys_lane_explicit());
     }
     // The AV lane has no argv surface (PLAN-969 T-08 named refusal). The A
@@ -193,7 +245,7 @@ pub(crate) fn run_script(
 
     #[cfg(windows)]
     {
-        return run_script_on_ace(ai_mode, path);
+        return run_script_on_ace(ai_mode, path, project.as_ref());
     }
     // The ACE execution bridge is Windows-only (ace-abi pattern: the crate
     // compiles empty elsewhere), so the candidate leg refuses by name on
@@ -214,7 +266,11 @@ pub(crate) fn run_script(
 /// The Windows execution body: install the host bridge, evaluate the config
 /// leg, run the script through the ACE door and record the witness.
 #[cfg(windows)]
-fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
+fn run_script_on_ace(
+    ai_mode: bool,
+    path: &str,
+    project: Option<&auto_man_runtime::rust_engine::DiscoveredPackage>,
+) -> miette::Result<()> {
     use auto_host_runtime::{run_ace, run_ace_text, AceEngineChoice, AceOutcome, AceRequest};
 
     use crate::diag::output_success;
@@ -289,13 +345,11 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
         cancel: Some(cancel.as_ref()),
         ..AceRequest::simple(&source)
     };
-    let report = match if main_takes_single_str_param(&source) {
-        read_piped_stdin()
-    } else {
-        None
-    } {
-        Some(input) => run_ace_text(AceEngineChoice::AceAV, &request, &[input.as_bytes()]),
-        None => run_ace(AceEngineChoice::AceAV, &request),
+    let input = if main_takes_single_str_param(&source) { read_piped_stdin() } else { None };
+    let report = match (project, input.as_deref()) {
+        (Some(project), input) => execute_project_script(project, &AceRequest { input, ..request }, false),
+        (None, Some(input)) => run_ace_text(AceEngineChoice::AceAV, &request, &[input.as_bytes()]),
+        (None, None) => run_ace(AceEngineChoice::AceAV, &request),
     };
     // One SDK means: both legs mint their identity from this crate AND the
     // engine that actually served the run is the engine that identity names.
@@ -397,10 +451,11 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
                 let _ = err.flush();
             }
             write_receipt(&receipt);
-            output_success(ai_mode, &ace_value_repr(*value));
-            if !ai_mode {
-                // Same trailing spacing the legacy leg prints after a script.
-                println!();
+            if project.is_none() {
+                output_success(ai_mode, &ace_value_repr(*value));
+                if !ai_mode {
+                    println!();
+                }
             }
             Ok(())
         }
@@ -490,6 +545,7 @@ fn run_sys_script_lane(
     path: &str,
     script_args: &[String],
     explicit_sys: bool,
+    #[cfg(windows)] project: Option<&auto_man_runtime::rust_engine::DiscoveredPackage>,
 ) -> miette::Result<()> {
     use crate::diag::output_success;
     use auto_host_runtime::{AceOutcome, AceRequest};
@@ -575,13 +631,23 @@ fn run_sys_script_lane(
     };
     // Round 199（默认切换）：车道标记只在**显式**形状打印——默认路径与
     // legacy 可观察字节兼容（不添行）；车道身份仍进收据（AUTO_ACE_PROOF_RECEIPT）。
-    if explicit_sys {
+    #[cfg(windows)]
+    let project_selected = project.is_some();
+    #[cfg(not(windows))]
+    let project_selected = false;
+    if explicit_sys && !project_selected {
         println!(
             "  ACE sys lane: AUTO_ACE_SCRIPT_SYS=1 (sys-stdlib packages lane, argv x{}, stdin {} bytes)",
             args.len(),
             stdin_bytes
         );
     }
+    #[cfg(windows)]
+    let report = match project {
+        Some(project) => execute_project_script(project, &request, true),
+        None => auto_lang_ace_host::run_sys_script(&request),
+    };
+    #[cfg(not(windows))]
     let report = auto_lang_ace_host::run_sys_script(&request);
 
     // One SDK means: both legs mint their identity from this crate AND the
@@ -616,7 +682,7 @@ fn run_sys_script_lane(
         "schema": auto_host_runtime::sdk_identity::SDK_IDENTITY_SCHEMA,
         "sdk": auto_host_runtime::sdk_identity::sdk_identity(),
         "same_sdk": same_sdk,
-        "lane": "sys",
+        "lane": if project_selected { "project" } else { "sys" },
         "config": {
             "owner": config_leg,
             "path": config.pac_path.as_ref().map(|p| p.display().to_string()),
@@ -668,9 +734,14 @@ fn run_sys_script_lane(
                 // 级一致）；stderr 是 sys 车道自己的可观察合同（legacy 整个
                 // 丢弃 eprint——按裁定④「验 stderr」再发，不随 legacy 的缺口）。
                 if !console.stdout.is_empty() {
-                    println!("{}", String::from_utf8_lossy(&console.stdout));
                     use std::io::Write;
-                    let _ = std::io::stdout().flush();
+                    let mut out = std::io::stdout().lock();
+                    if project_selected {
+                        out.write_all(&console.stdout).map_err(|e| miette::miette!("stdout: {e}"))?;
+                    } else {
+                        let _ = writeln!(out, "{}", String::from_utf8_lossy(&console.stdout));
+                    }
+                    let _ = out.flush();
                 }
                 if !console.stderr.is_empty() {
                     use std::io::Write;
@@ -680,9 +751,11 @@ fn run_sys_script_lane(
                 }
             }
             write_receipt(&receipt);
-            output_success(ai_mode, &ace_value_repr(*value));
-            if !ai_mode {
-                println!();
+            if !project_selected {
+                output_success(ai_mode, &ace_value_repr(*value));
+                if !ai_mode {
+                    println!();
+                }
             }
             Ok(())
         }
