@@ -10,7 +10,7 @@
 use crate::dir::Dir;
 use crate::git::check_changes;
 use crate::AutoResult;
-use auto_lang_core::util::*;
+use auto_host_runtime::util::*;
 use auto_val::{AutoPath, AutoStr};
 use log::*;
 use std::path::{Path, PathBuf};
@@ -411,9 +411,9 @@ fn scan_auto_dir(t: &Target, dir: &Path, files: &mut Vec<AutoStr>) {
 
 /// Plan 328: Generate Axum HTTP server code from #[api] endpoints.
 fn generate_api_server(t: &Target) -> Result<(), String> {
-    use auto_lang_core::api::targets::TauriGenerator;
-    use auto_lang_core::api::ApiExtractor;
-    use auto_lang_core::api::ApiModule;
+    use auto_api_contract::targets::TauriGenerator;
+    use auto_api_contract::ApiExtractor;
+    use auto_api_contract::ApiModule;
     use auto_web::api::AxumGenerator; // Plan 328 IPC
 
     // Collect #[api] endpoints from all .at source files
@@ -423,13 +423,10 @@ fn generate_api_server(t: &Target) -> Result<(), String> {
     for path in t.autos.iter() {
         let content = std::fs::read_to_string(path.as_str())
             .map_err(|e| format!("Failed to read '{}': {}", path, e))?;
-        // Parse the source file to get AST
-        let mut parser = auto_lang_core::parser::Parser::new(&content);
-        let code = match parser.parse() {
-            Ok(c) => c,
+        let api_module = match extractor.extract_from_source("api", &content) {
+            Ok(m) => m,
             Err(_) => continue, // skip unparseable files
         };
-        let api_module = extractor.extract("api", &code.stmts);
         for endpoint in api_module.endpoints {
             combined_module.add_endpoint(endpoint);
         }

@@ -53,17 +53,17 @@ fn run_default(dir: &PathBuf, name: &str) -> std::process::Output {
 /// sidecar JSON → 行级映射函数（消费公开缝 `source_line_for_output`）。
 fn line_mapper(map_text: &str) -> impl Fn(usize) -> Option<usize> {
     let value: serde_json::Value = serde_json::from_str(map_text).expect("map sidecar json");
-    let entries: Vec<auto_lang_core::s2s::SourceMapEntry> = value
+    let entries: Vec<auto_s2s::SourceMapEntry> = value
         .as_array()
         .expect("map sidecar is an array")
         .iter()
-        .map(|e| auto_lang_core::s2s::SourceMapEntry {
+        .map(|e| auto_s2s::SourceMapEntry {
             output_line: e["output_line"].as_u64().expect("output_line") as usize,
             source_line: e["source_line"].as_u64().expect("source_line") as usize,
             source_file: None,
         })
         .collect();
-    move |output_line| auto_lang_core::s2s::emit::source_line_for_output(&entries, output_line)
+    move |output_line| auto_s2s::emit::source_line_for_output(&entries, output_line)
 }
 
 /// (1) 实际改写（规范形）＋可执行（默认 sys 车道）＋值 oracle。

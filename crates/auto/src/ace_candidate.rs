@@ -8,7 +8,7 @@
 //! product's actual command consumption to be served by **one SDK**, with no
 //! silent fallback to a different engine. Two facts shape the A slice:
 //!
-//! 1. The ACE door (`auto_lang_core::ace_entry` / `run_ace`) is the explicit,
+//! 1. The ACE door (`auto_host_runtime::ace_entry` / `run_ace`) is the explicit,
 //!    host-installed execution engine (`AceEngineChoice::AceAV`).
 //! 2. The configuration *engine* for `pac.at` / `am.at` documents is still the
 //!    SDK's designated **legacy owner** — PLAN-969's verified facade spec
@@ -215,7 +215,7 @@ pub(crate) fn run_script(
 /// leg, run the script through the ACE door and record the witness.
 #[cfg(windows)]
 fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
-    use auto_lang_core::{run_ace, run_ace_text, AceEngineChoice, AceOutcome, AceRequest};
+    use auto_host_runtime::{run_ace, run_ace_text, AceEngineChoice, AceOutcome, AceRequest};
 
     use crate::diag::output_success;
 
@@ -242,20 +242,20 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
     };
 
     // ---- Leg 1: configuration through the SDK's designated config owner ----
-    let config_leg = auto_lang_core::sdk_identity::config_owner_identity();
-    let execution_leg = auto_lang_core::sdk_identity::execution_owner_identity();
+    let config_leg = auto_host_runtime::sdk_identity::config_owner_identity();
+    let execution_leg = auto_host_runtime::sdk_identity::execution_owner_identity();
     // The identity predicate is a build-consistency check, not a claim about
     // engine semantics: it only becomes meaningful together with the engine
     // the bridge ACTUALLY served (checked below against the reported engine).
-    let legs_same_sdk = auto_lang_core::sdk_identity::same_sdk(&config_leg, &execution_leg);
+    let legs_same_sdk = auto_host_runtime::sdk_identity::same_sdk(&config_leg, &execution_leg);
     let config = match read_project_config(path) {
         Ok(config) => config,
         Err(e) => {
             // A bad configuration refuses BEFORE anything runs (and writes
             // nothing inside the project tree — see the A-slice discipline).
             let receipt = json!({
-                "schema": auto_lang_core::sdk_identity::SDK_IDENTITY_SCHEMA,
-                "sdk": auto_lang_core::sdk_identity::sdk_identity(),
+                "schema": auto_host_runtime::sdk_identity::SDK_IDENTITY_SCHEMA,
+                "sdk": auto_host_runtime::sdk_identity::sdk_identity(),
                 "same_sdk": legs_same_sdk,
                 "config": {
                     "owner": config_leg,
@@ -300,7 +300,7 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
     // One SDK means: both legs mint their identity from this crate AND the
     // engine that actually served the run is the engine that identity names.
     let same_sdk =
-        legs_same_sdk && report.engine == auto_lang_core::sdk_identity::EXECUTION_ENGINE_ID;
+        legs_same_sdk && report.engine == auto_host_runtime::sdk_identity::EXECUTION_ENGINE_ID;
 
     let (stdout, stderr) = report
         .console
@@ -326,8 +326,8 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
     };
 
     let receipt = json!({
-        "schema": auto_lang_core::sdk_identity::SDK_IDENTITY_SCHEMA,
-        "sdk": auto_lang_core::sdk_identity::sdk_identity(),
+        "schema": auto_host_runtime::sdk_identity::SDK_IDENTITY_SCHEMA,
+        "sdk": auto_host_runtime::sdk_identity::sdk_identity(),
         "same_sdk": same_sdk,
         "config": {
             "owner": config_leg,
@@ -354,7 +354,7 @@ fn run_script_on_ace(ai_mode: bool, path: &str) -> miette::Result<()> {
             "owner": execution_leg,
             "engine": report.engine,
             "engine_is_identity_engine":
-                report.engine == auto_lang_core::sdk_identity::EXECUTION_ENGINE_ID,
+                report.engine == auto_host_runtime::sdk_identity::EXECUTION_ENGINE_ID,
             "outcome": outcome_tag,
             "detail": value_repr,
             "steps": match &report.outcome {
@@ -492,7 +492,7 @@ fn run_sys_script_lane(
     explicit_sys: bool,
 ) -> miette::Result<()> {
     use crate::diag::output_success;
-    use auto_lang_core::{AceOutcome, AceRequest};
+    use auto_host_runtime::{AceOutcome, AceRequest};
 
     let started_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -504,15 +504,15 @@ fn run_sys_script_lane(
 
     // ---- Leg 1: configuration through the SDK's designated config owner (the
     // same_sdk witness's config leg; a bad configuration refuses BEFORE the run).
-    let config_leg = auto_lang_core::sdk_identity::config_owner_identity();
-    let execution_leg = auto_lang_core::sdk_identity::execution_owner_identity();
-    let legs_same_sdk = auto_lang_core::sdk_identity::same_sdk(&config_leg, &execution_leg);
+    let config_leg = auto_host_runtime::sdk_identity::config_owner_identity();
+    let execution_leg = auto_host_runtime::sdk_identity::execution_owner_identity();
+    let legs_same_sdk = auto_host_runtime::sdk_identity::same_sdk(&config_leg, &execution_leg);
     let config = match read_project_config(path) {
         Ok(config) => config,
         Err(e) => {
             let receipt = json!({
-                "schema": auto_lang_core::sdk_identity::SDK_IDENTITY_SCHEMA,
-                "sdk": auto_lang_core::sdk_identity::sdk_identity(),
+                "schema": auto_host_runtime::sdk_identity::SDK_IDENTITY_SCHEMA,
+                "sdk": auto_host_runtime::sdk_identity::sdk_identity(),
                 "same_sdk": legs_same_sdk,
                 "lane": "sys",
                 "config": {
@@ -587,7 +587,7 @@ fn run_sys_script_lane(
     // One SDK means: both legs mint their identity from this crate AND the
     // engine that actually served the run is the engine that identity names.
     let same_sdk =
-        legs_same_sdk && report.engine == auto_lang_core::sdk_identity::EXECUTION_ENGINE_ID;
+        legs_same_sdk && report.engine == auto_host_runtime::sdk_identity::EXECUTION_ENGINE_ID;
 
     let (stdout, stderr) = report
         .console
@@ -613,8 +613,8 @@ fn run_sys_script_lane(
     };
 
     let receipt = json!({
-        "schema": auto_lang_core::sdk_identity::SDK_IDENTITY_SCHEMA,
-        "sdk": auto_lang_core::sdk_identity::sdk_identity(),
+        "schema": auto_host_runtime::sdk_identity::SDK_IDENTITY_SCHEMA,
+        "sdk": auto_host_runtime::sdk_identity::sdk_identity(),
         "same_sdk": same_sdk,
         "lane": "sys",
         "config": {
@@ -633,7 +633,7 @@ fn run_sys_script_lane(
             "owner": execution_leg,
             "engine": report.engine,
             "engine_is_identity_engine":
-                report.engine == auto_lang_core::sdk_identity::EXECUTION_ENGINE_ID,
+                report.engine == auto_host_runtime::sdk_identity::EXECUTION_ENGINE_ID,
             "outcome": outcome_tag,
             "detail": value_repr,
             "steps": match &report.outcome {
@@ -789,7 +789,7 @@ fn console_grants() -> Vec<String> {
 
 /// The project configuration values the candidate leg resolved, recorded for
 /// the one-SDK witness. Values are read through the SDK's config owner
-/// (`auto_lang_core::config::AutoConfig`), never through a second parser.
+/// (`auto_ace_config::config::AutoConfig`), never through a second parser.
 struct ProjectConfig {
     pac_path: Option<PathBuf>,
     present: bool,
@@ -873,8 +873,8 @@ fn env_millis(name: &str) -> Option<u64> {
 
 /// Map the ACE-visible value onto the CLI's printable representation.
 #[cfg(windows)]
-fn ace_value_repr(value: auto_lang_core::AceValue) -> String {
-    use auto_lang_core::AceValue;
+fn ace_value_repr(value: auto_host_runtime::AceValue) -> String {
+    use auto_host_runtime::AceValue;
     match value {
         AceValue::Unit => "nil".to_string(),
         AceValue::Bool(v) => v.to_string(),
@@ -953,7 +953,7 @@ pub(crate) fn run_tests(
     dir: Option<String>,
     filter: Option<&str>,
 ) -> miette::Result<()> {
-    use auto_lang_core::{
+    use auto_host_runtime::{
         run_ace_project_tests, AceEngineChoice, AceModuleSpec, AceTestRunRequest,
     };
 
@@ -1032,13 +1032,13 @@ pub(crate) fn run_tests(
     let report = run_ace_project_tests(AceEngineChoice::AceAV, &request);
     // 诊断可见性：非 Passed 终态把 outcome 具名带出（NoTestsDiscovered /
     // Diagnostic 的 message 是排障的第一现场）。
-    if !matches!(report.outcome, auto_lang_core::AceTestRunOutcome::Passed) {
+    if !matches!(report.outcome, auto_host_runtime::AceTestRunOutcome::Passed) {
         let detail = match &report.outcome {
-            auto_lang_core::AceTestRunOutcome::Failed { message } => format!("failed: {message}"),
-            auto_lang_core::AceTestRunOutcome::NoTestsDiscovered { message } => {
+            auto_host_runtime::AceTestRunOutcome::Failed { message } => format!("failed: {message}"),
+            auto_host_runtime::AceTestRunOutcome::NoTestsDiscovered { message } => {
                 format!("no tests discovered: {message}")
             }
-            auto_lang_core::AceTestRunOutcome::Diagnostic(d) => {
+            auto_host_runtime::AceTestRunOutcome::Diagnostic(d) => {
                 format!("diagnostic {}: {} ({:?})", d.code, d.message, d.span)
             }
             other => format!("{other:?}"),
@@ -1083,7 +1083,7 @@ pub(crate) fn run_tests(
 /// agent 协议保持具名拒绝（未迁移）。失败码：目标缺失/编译拒/资源/取消 ⇒
 /// 非零退出（与 test 的失败码纪律同族）。
 pub(crate) fn run_debug(ai_mode: bool, file: &str) -> miette::Result<()> {
-    use auto_lang_core::{
+    use auto_host_runtime::{
         start_ace_debug, AceDebugCommand, AceDebugRequest, AceEngineChoice, AceModuleSpec,
         AceProjectOutcome,
     };
@@ -1194,20 +1194,20 @@ pub(crate) fn run_serve(
     // 映射（两旗标的语义与默认值——20 会话／1800s 空闲——本就与
     // `AceSessionLimits::default()` 一致）；legacy `--timeout 0`＝不过期 ⇒
     // u64::MAX 秒（宿主清扫按秒比较）。
-    let limits = auto_lang_core::AceSessionLimits {
+    let limits = auto_host_runtime::AceSessionLimits {
         max_sessions: max_sessions.max(1),
         idle_timeout_secs: if timeout_secs == 0 {
             u64::MAX
         } else {
             timeout_secs
         },
-        ..auto_lang_core::AceSessionLimits::default()
+        ..auto_host_runtime::AceSessionLimits::default()
     };
     let _guard = install_session_host(limits)?;
     if stdio {
-        auto_lang_core::AceDaemon::new().run_stdio();
+        auto_host_runtime::AceDaemon::new().run_stdio();
     } else if foreground {
-        auto_lang_core::AceDaemon::new().run_pipe(pipe_name);
+        auto_host_runtime::AceDaemon::new().run_pipe(pipe_name);
     } else {
         // 后台形态：与 legacy serve 同一 spawn 纪律（分离进程、管道名与
         // 限额旗标透传给前台子进程）。
@@ -1241,7 +1241,7 @@ pub(crate) fn run_serve(
 /// Install the ACE session host (named failure on install — never a legacy
 /// route). Round 190：serve 腿带 CLI 限额；one-shot 腿用默认限额。
 fn install_session_host(
-    limits: auto_lang_core::AceSessionLimits,
+    limits: auto_host_runtime::AceSessionLimits,
 ) -> miette::Result<auto_lang_ace_host::session_bridge::SessionHostGuard> {
     auto_lang_ace_host::session_bridge::install_session_host(limits)
         .map_err(|e| miette::miette!("ace.session/host-install: {e}"))
@@ -1254,17 +1254,17 @@ fn install_session_host(
 /// --list/--new-session）不经此——它们是 wire 客户端，talks to whichever
 /// daemon answers the pipe（ACE daemon 由 `run_serve` 起）。
 pub(crate) fn run_req_one_shot(json: bool, code: &str) -> miette::Result<()> {
-    use auto_lang_core::{AceSessionOp, AceSessionOutcome, AceSessionValue};
+    use auto_host_runtime::{AceSessionOp, AceSessionOutcome, AceSessionValue};
 
-    let _guard = install_session_host(auto_lang_core::AceSessionLimits::default())?;
-    let created = auto_lang_core::ace_session_create(None, None);
+    let _guard = install_session_host(auto_host_runtime::AceSessionLimits::default())?;
+    let created = auto_host_runtime::ace_session_create(None, None);
     let Some(session) = created.session.clone() else {
         return Err(miette::miette!(
             "ace.session/create: no session id in report (outcome={:?})",
             created.outcome
         ));
     };
-    let report = auto_lang_core::ace_session_op(
+    let report = auto_host_runtime::ace_session_op(
         &session,
         AceSessionOp::Eval {
             input: code,
@@ -1272,7 +1272,7 @@ pub(crate) fn run_req_one_shot(json: bool, code: &str) -> miette::Result<()> {
             cancel: None,
         },
     );
-    let _ = auto_lang_core::ace_session_op(&session, AceSessionOp::Close);
+    let _ = auto_host_runtime::ace_session_op(&session, AceSessionOp::Close);
     let ok = matches!(report.outcome, AceSessionOutcome::Ok);
     let value = match report.value {
         AceSessionValue::Int(n) => n.to_string(),

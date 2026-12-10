@@ -17,7 +17,7 @@ pub fn ace_template_selected() -> bool {
     match std::env::var(TEMPLATE_ENGINE_ENV).as_deref() {
         Ok("1") | Ok("true") | Ok("yes") | Ok("ace") | Ok("a2r") => true,
         Ok("0") | Ok("false") | Ok("no") | Ok("legacy") => false,
-        _ => auto_lang_core::ace_executor_installed(),
+        _ => auto_host_runtime::ace_executor_installed(),
     }
 }
 
@@ -37,7 +37,7 @@ mod tests {
     #[test]
     fn p982_template_engine_env_is_explicit() {
         std::env::remove_var(TEMPLATE_ENGINE_ENV);
-        let default_expected = auto_lang_core::ace_executor_installed();
+        let default_expected = auto_host_runtime::ace_executor_installed();
         assert_eq!(ace_template_selected(), default_expected);
         std::env::set_var(TEMPLATE_ENGINE_ENV, "ace");
         assert!(ace_template_selected());

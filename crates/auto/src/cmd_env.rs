@@ -4,7 +4,7 @@
 use crate::cli_spec::{init_logger, println_logo, CacheCommands, EnvAction};
 use crate::diag::{format_error_json, format_success_json};
 use crate::load_am_config;
-use auto_lang_core::error::AutoError;
+use auto_diagnostics::error::AutoError;
 use serde_json::json;
 
 pub(crate) fn run(ai_mode: bool, action: EnvAction) -> miette::Result<()> {

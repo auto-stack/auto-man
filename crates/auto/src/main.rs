@@ -1,4 +1,4 @@
-use auto_lang_core::error::AutoError;
+use auto_diagnostics::error::AutoError;
 use clap::Parser;
 use log::info;
 use miette::{MietteHandlerOpts, Result};
@@ -85,7 +85,7 @@ fn main() -> Result<()> {
     // 与外部终止在 exit-audit.log 上一刀切开（Err 有 main_err 行，外部终止
     // 无任何行）。
     if let Err(ref e) = result {
-        auto_lang_core::host_runtime::exit_audit::exit_audit(1, "main_err");
+        auto_host_runtime::host_runtime::exit_audit::exit_audit(1, "main_err");
         eprintln!("[X9] main Err: {e:?}");
     }
     result
@@ -96,7 +96,7 @@ fn main() -> Result<()> {
 /// 不再进程级注入；Core 形态无本调用。
 #[cfg(feature = "ui-extra")]
 fn install_ui_host_capabilities() {
-    auto_lang_core::set_ui_host_install_hook(|| {
+    auto_host_runtime::set_ui_host_install_hook(|| {
         auto_ui_runtime::install_ui_host_capabilities();
     });
     auto_ui_runtime::install_ui_host_capabilities();
@@ -296,7 +296,7 @@ fn real_main(cli: Cli) -> Result<()> {
 
     // Set error limit from CLI if provided
     if let Some(limit) = cli.error_limit {
-        auto_lang_core::set_error_limit(limit);
+        auto_host_runtime::set_error_limit(limit);
     }
 
     if cli.debug {
@@ -474,8 +474,8 @@ fn real_main(cli: Cli) -> Result<()> {
         }) => {
             // PLAN-781 T-15: 宿主可信预算配置 fail-fast——非法值指名报错 +
             // 非零退出，先于任何业务 dispatch（决策报告 D-1；serve 面）。
-            if let Err(e) = auto_lang_core::host_runtime::budget_policy::parse_http_step_budget(
-                std::env::var(auto_lang_core::host_runtime::budget_policy::HTTP_STEP_BUDGET_ENV)
+            if let Err(e) = auto_host_runtime::host_runtime::budget_policy::parse_http_step_budget(
+                std::env::var(auto_host_runtime::host_runtime::budget_policy::HTTP_STEP_BUDGET_ENV)
                     .ok()
                     .as_deref(),
             ) {
@@ -1111,7 +1111,7 @@ fn real_main(cli: Cli) -> Result<()> {
             let headers = ["string.h", "math.h", "stdio.h", "stdlib.h", "time.h"];
             if let Some(h) = header {
                 // Show functions for a specific header
-                match auto_lang_core::host_runtime::c_ffi_manifest::load_builtin_manifest(&h) {
+                match auto_host_runtime::host_runtime::c_ffi_manifest::load_builtin_manifest(&h) {
                     Some(manifest) => {
                         println!("=== C FFI: {} ===", manifest.header);
                         println!("Library: {}", manifest.library);
@@ -1141,7 +1141,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 println!("=== C FFI Bindings (Plan 216) ===");
                 println!();
                 for h in &headers {
-                    match auto_lang_core::host_runtime::c_ffi_manifest::load_builtin_manifest(h) {
+                    match auto_host_runtime::host_runtime::c_ffi_manifest::load_builtin_manifest(h) {
                         Some(manifest) => {
                             println!("  {} — {} functions", h, manifest.functions.len());
                         }
@@ -1155,7 +1155,7 @@ fn real_main(cli: Cli) -> Result<()> {
 
         // ========== MCP Server (Plan 265) ==========
         Some(Commands::Mcp) => {
-            let mut server = auto_lang_core::mcp::McpServer::new();
+            let mut server = auto_ace_config::McpServer::new();
             server.run();
         }
 

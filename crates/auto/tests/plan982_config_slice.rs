@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use auto_lang_core::ace_config::ConfigEngineChoice;
+use auto_host_runtime::ace_config::ConfigEngineChoice;
 use auto_val::Obj;
 
 fn repo_root() -> PathBuf {
@@ -77,7 +77,7 @@ fn rel(path: &Path, root: &Path) -> String {
 }
 
 /// 产品投影：(name, deps, targets)。`Pac::new` 是真实消费面，不是解析器的形状。
-fn projection(config: auto_lang_core::config::AutoConfig) -> (String, usize, usize) {
+fn projection(config: auto_ace_config::config::AutoConfig) -> (String, usize, usize) {
     let pac = auto_man_runtime::Pac::new(config);
     (
         pac.name.as_str().to_string(),
@@ -100,7 +100,7 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
     );
 
     // Legacy config engine strings refuse with `ace.config/vm-retired`.
-    let legacy_err = auto_lang_core::ace_config::parse_config_engine("legacy-vm")
+    let legacy_err = auto_host_runtime::ace_config::parse_config_engine("legacy-vm")
         .expect_err("legacy-vm must refuse");
     assert!(
         legacy_err.contains("ace.config/vm-retired"),
@@ -119,7 +119,7 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
         let args = Obj::new();
 
         auto_man_runtime::config_engine::set_choice_for_test(Some(ConfigEngineChoice::AceAv));
-        let ace = auto_lang_core::config::AutoConfig::from_file_with_engine(
+        let ace = auto_ace_config::config::AutoConfig::from_file_with_engine(
             file,
             &args,
             ConfigEngineChoice::AceAv,

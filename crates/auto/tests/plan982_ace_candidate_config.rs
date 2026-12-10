@@ -185,7 +185,11 @@ fn p982_a_config_and_execution_share_one_sdk() {
     assert_eq!(receipt["config"]["values"]["pac_name"], "p982-a");
     let config_owner = receipt["config"]["owner"].as_str().unwrap();
     assert!(
-        config_owner.contains("leg=config") && config_owner.contains("package=auto-lang-core"),
+        config_owner.contains("leg=config")
+            && config_owner.contains(&format!(
+                "package={}",
+                auto_host_runtime::sdk_identity::SDK_PACKAGE
+            )),
         "config leg identity: {config_owner}"
     );
     // PLAN-982 E7：配置求值实际由 ACE 引擎服务，且这次运行没有 legacy 派发。
@@ -232,13 +236,16 @@ fn p982_a_config_and_execution_share_one_sdk() {
 
     let sdk = receipt["sdk"].as_str().unwrap();
     assert!(
-        sdk.contains("package=auto-lang-core"),
+        sdk.contains(&format!(
+            "package={}",
+            auto_host_runtime::sdk_identity::SDK_PACKAGE
+        )),
         "sdk identity: {sdk}"
     );
     assert!(
         sdk.contains(&format!(
             "version={}",
-            auto_lang_core::sdk_identity::sdk_version()
+            auto_host_runtime::sdk_identity::sdk_version()
         )),
         "the receipt names this build's SDK version: {sdk}"
     );

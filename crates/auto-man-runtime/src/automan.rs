@@ -5,8 +5,8 @@ use crate::Pac;
 use crate::Port;
 use crate::TargetKind;
 use crate::{Index, IndexStore};
-use auto_lang_core::config::AutoConfig;
-use auto_lang_core::config::BackendType;
+use auto_ace_config::config::AutoConfig;
+use auto_ace_config::config::BackendType;
 use auto_val::shared;
 use auto_val::{AutoPath, AutoStr, Obj, Value};
 use colored::Colorize;
@@ -398,8 +398,8 @@ impl Automan {
 
     /// PR-6: Resolve the effective parser scenario as a CompilerSession.
     /// Priority: --scene CLI override > pac.at scene field > Core default.
-    pub fn effective_scenario(&self) -> auto_lang_core::session::CompilerSession {
-        use auto_lang_core::session::{CompilerSession, Scenario};
+    pub fn effective_scenario(&self) -> auto_parser_api::session::CompilerSession {
+        use auto_parser_api::session::{CompilerSession, Scenario};
         // 1. CLI --scene override
         if let Some(ref scene_str) = self.scene_override {
             let scenario = Scenario::from_str(scene_str).unwrap_or_default();
@@ -421,8 +421,8 @@ impl Automan {
     /// 1. --render CLI override (any valid BackendType)
     /// 2. pac.at render default
     /// 3. Interactive selection from all types
-    fn resolve_backend(&self) -> AutoResult<auto_lang_core::config::BackendType> {
-        use auto_lang_core::config::BackendType;
+    fn resolve_backend(&self) -> AutoResult<auto_ace_config::config::BackendType> {
+        use auto_ace_config::config::BackendType;
 
         // Priority 1: CLI --render override (any valid type)
         if let Some(ref render_name) = self.render_override {
@@ -457,7 +457,7 @@ impl Automan {
     /// resolve_backend 同优先级：CLI --render 覆盖 → pac 默认前端）。
     /// 交互选择路径（无覆盖且无 pac 默认）判 false（不弹交互去凑交付条件）。
     pub fn pac_backend_is_rust_only(&self) -> bool {
-        use auto_lang_core::config::BackendType;
+        use auto_ace_config::config::BackendType;
         if let Some(ref render_name) = self.render_override {
             return BackendType::from_str(render_name) == Some(BackendType::Rust);
         }
@@ -1132,9 +1132,9 @@ impl Automan {
 
     /// Build with multiple backends - let user select one
     /// Build a specific backend
-    fn build_backend(&mut self, backend: &auto_lang_core::config::BackendType) -> AutoResult<()> {
+    fn build_backend(&mut self, backend: &auto_ace_config::config::BackendType) -> AutoResult<()> {
         match backend {
-            auto_lang_core::config::BackendType::Vue => {
+            auto_ace_config::config::BackendType::Vue => {
                 if self.gen_only {
                     let root_dir = std::env::current_dir()
                         .map_err(|e| format!("Failed to get current directory: {}", e))?;
@@ -1147,7 +1147,7 @@ impl Automan {
                     self.build_vue()?;
                 }
             }
-            auto_lang_core::config::BackendType::Tauri => {
+            auto_ace_config::config::BackendType::Tauri => {
                 println!("Building Tauri project (backend: tauri)");
                 let root_dir = std::env::current_dir()
                     .map_err(|e| format!("Failed to get current directory: {}", e))?;
@@ -1158,15 +1158,15 @@ impl Automan {
                     crate::ui_ops::current().tauri_run(&root_dir, vec![], &req)?;
                 }
             }
-            auto_lang_core::config::BackendType::Jet => {
+            auto_ace_config::config::BackendType::Jet => {
                 println!("Building Jetpack Compose project (backend: jet)");
                 self.build_jet()?;
             }
-            auto_lang_core::config::BackendType::Arkts => {
+            auto_ace_config::config::BackendType::Arkts => {
                 println!("Building ArkTS/HarmonyOS project (backend: ark)");
                 self.build_ark()?;
             }
-            auto_lang_core::config::BackendType::Rust => {
+            auto_ace_config::config::BackendType::Rust => {
                 // UI projects (src/front/) use the rust_ui generator into the
                 // shared workspace — the pac transpile+builder path requires a
                 // declared rust target which UI projects don't have (it used to
@@ -1189,7 +1189,7 @@ impl Automan {
                     self.pac.build()?;
                 }
             }
-            auto_lang_core::config::BackendType::Iced => {
+            auto_ace_config::config::BackendType::Iced => {
                 let root_dir = self.root_dir.clone();
                 let req = self.gen_request()?;
                 if self.gen_only {
@@ -1200,7 +1200,7 @@ impl Automan {
                     crate::ui_ops::current().iced_build(&root_dir, &req)?;
                 }
             }
-            auto_lang_core::config::BackendType::Vscode => {
+            auto_ace_config::config::BackendType::Vscode => {
                 println!("Building VSCode extension project (backend: vscode)");
                 self.build_vscode()?;
             }
@@ -1293,9 +1293,9 @@ impl Automan {
                 println!("{} {}/", "→ Member:".bright_green(), member_path);
 
                 // Load member's pac.at to determine backend type
-                let member_config_kept = auto_lang_core::config::AutoConfig::read(&member_pac_path)
+                let member_config_kept = auto_ace_config::config::AutoConfig::read(&member_pac_path)
                     .map_err(|e| format!("Failed to read {}: {}", member_pac_path.display(), e))?;
-                let member_pac = Pac::new(auto_lang_core::config::AutoConfig {
+                let member_pac = Pac::new(auto_ace_config::config::AutoConfig {
                     code: member_config_kept.code.clone(),
                     root: member_config_kept.root.clone(),
                     args: member_config_kept.args.clone(),
@@ -1718,10 +1718,10 @@ impl Automan {
     /// Run a specific backend
     fn run_backend(
         &mut self,
-        backend: &auto_lang_core::config::BackendType,
+        backend: &auto_ace_config::config::BackendType,
         args: Vec<String>,
     ) -> AutoResult<()> {
-        use auto_lang_core::database::UICache;
+        use auto_host_runtime::database::UICache;
 
         let root_dir = std::env::current_dir()
             .map_err(|e| format!("Failed to get current directory: {}", e))?;
@@ -1751,29 +1751,29 @@ impl Automan {
         }
 
         match backend {
-            auto_lang_core::config::BackendType::Vue => {
+            auto_ace_config::config::BackendType::Vue => {
                 println!("Running Vue dev server (backend: vue)");
                 self.run_vue(args)
             }
-            auto_lang_core::config::BackendType::Tauri => {
+            auto_ace_config::config::BackendType::Tauri => {
                 println!("Running Tauri dev server (backend: tauri)");
                 self.run_tauri(args)
             }
-            auto_lang_core::config::BackendType::Jet => {
+            auto_ace_config::config::BackendType::Jet => {
                 println!("Running Jetpack Compose project (backend: jet)");
                 {
                     let req = self.gen_request_run()?;
                     crate::ui_ops::current().jet_run(&root_dir, args, &req)
                 }
             }
-            auto_lang_core::config::BackendType::Arkts => {
+            auto_ace_config::config::BackendType::Arkts => {
                 println!("Running ArkTS/HarmonyOS project (backend: ark)");
                 {
                     let req = self.gen_request_run()?;
                     crate::ui_ops::current().ark_run(&root_dir, args, &req)
                 }
             }
-            auto_lang_core::config::BackendType::Rust => {
+            auto_ace_config::config::BackendType::Rust => {
                 // Check if this is a UI project (has front/ dir)
                 if root_dir.join("src").join("front").exists() {
                     {
@@ -1794,7 +1794,7 @@ impl Automan {
                     Ok(())
                 }
             }
-            auto_lang_core::config::BackendType::Vm => {
+            auto_ace_config::config::BackendType::Vm => {
                 // PLAN-005：`-r av` = 显式受检 AV 桌面入口（vm 臂上的独立
                 // UI ops 臂；请求的有效后端名 `av` 即工具侧接收标识）。
                 if self.render_override.as_deref().is_some_and(is_av_render) {
@@ -1806,7 +1806,7 @@ impl Automan {
                     // flattening. Find back/api.at (or main entry), run via
                     // run_file which flattens use deps + starts serve_async.
                     // Plan 061:统一契约定位(本地 back/ 或外部后端项目)
-                    let api_path = auto_lang_core::config::resolve_back_api(&root_dir)
+                    let api_path = auto_ace_config::config::resolve_back_api(&root_dir)
                         .unwrap_or_else(|| root_dir.join("src/back/api.at"));
                     // PLAN-046 F-2: a UI project (src/front/) must also boot
                     // the VM renderer + MCP — the old server-only path joined
@@ -1875,12 +1875,12 @@ impl Automan {
                     }
                 }
             }
-            auto_lang_core::config::BackendType::Iced => {
+            auto_ace_config::config::BackendType::Iced => {
                 println!("Running Iced A2R desktop project (backend: iced)");
                 let req = self.gen_request_run()?;
                 crate::ui_ops::current().iced_run(&root_dir, args, &req)
             }
-            auto_lang_core::config::BackendType::Vscode => {
+            auto_ace_config::config::BackendType::Vscode => {
                 println!("Running VSCode extension (backend: vscode)");
                 {
                     let req = self.gen_request_run()?;
@@ -1960,7 +1960,7 @@ impl Automan {
 
                 for frontend in frontends {
                     match frontend {
-                        auto_lang_core::config::BackendType::Vue => {
+                        auto_ace_config::config::BackendType::Vue => {
                             println!("  Building Vue frontend");
                             // Pass workspace root (parent of front/) to Vue builder
                             {
@@ -1968,7 +1968,7 @@ impl Automan {
                                 crate::ui_ops::current().vue_build(&root_dir, &req)?;
                             }
                         }
-                        auto_lang_core::config::BackendType::Tauri => {
+                        auto_ace_config::config::BackendType::Tauri => {
                             println!("  Building Tauri frontend");
                             // Tauri uses Vue as base, then adds Tauri wrapper
                             {
@@ -1976,7 +1976,7 @@ impl Automan {
                                 crate::ui_ops::current().vue_build(&root_dir, &req)?;
                             }
                         }
-                        auto_lang_core::config::BackendType::Jet => {
+                        auto_ace_config::config::BackendType::Jet => {
                             println!("  Building Jetpack project");
                             // TODO: Implement jet build
                         }
@@ -1989,7 +1989,7 @@ impl Automan {
                 // Default scene - check backend type
                 if let Some(backend_type) = member_pac.backend_type() {
                     match backend_type {
-                        auto_lang_core::config::BackendType::Rust => {
+                        auto_ace_config::config::BackendType::Rust => {
                             println!("  Building Rust backend");
                             // TODO: Implement rust build (cargo build)
                         }
@@ -2011,12 +2011,12 @@ impl Automan {
 
     /// Run a member's frontend (helper for run_workspace)
     fn run_member_frontend(
-        frontend: &auto_lang_core::config::BackendType,
+        frontend: &auto_ace_config::config::BackendType,
         root_dir: &Path,
         args: Vec<String>,
         req: &auto_project_model::generation_request::GenerationRequest,
     ) -> AutoResult<()> {
-        use auto_lang_core::config::BackendType;
+        use auto_ace_config::config::BackendType;
 
         match frontend {
             BackendType::Vue => {
@@ -2112,7 +2112,7 @@ impl Automan {
 
             // Load member's pac.at
             let config = AutoConfig::read(&member_pac_path)?;
-            let member_pac = Pac::new(auto_lang_core::config::AutoConfig {
+            let member_pac = Pac::new(auto_ace_config::config::AutoConfig {
                 code: config.code.clone(),
                 root: config.root.clone(),
                 args: config.args.clone(),

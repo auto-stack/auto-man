@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use auto_lang_core::ace_config::ConfigEngineChoice;
+use auto_host_runtime::ace_config::ConfigEngineChoice;
 use auto_val::{Obj, Value};
 
 fn repo_root() -> PathBuf {

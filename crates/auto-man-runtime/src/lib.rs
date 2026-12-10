@@ -3,7 +3,7 @@
 //! 自 auto-man 析出的**非 UI**管理核心：包管理（pac/lock/resolver）、
 //! 构建编排（builder/ninja/cargo）、目标生成（target/exporter）、Git
 //! adapter、服务入口（http_service）与 Man 编排（automan）。语言面经
-//! [`auto_lang_core`]（814 语言 SDK adapter）；进程操作经
+//! neutral SDK crates（814+1319 拆分）；进程操作经
 //! [`auto_tool_execution`]（本 Plan 统一 owned 设施）。
 //!
 //! **闭包无 UI 实现**：不依赖 auto-lang 兼容大包/auto-ui-compiler/
@@ -92,8 +92,8 @@ pub use pac::*;
 pub use auto_val::AutoError;
 pub use auto_val::AutoResult;
 
-// 语言 adapter 单源转发（旧 pac 等模块以 auto_lang_core::config 消费的类型）
-pub use auto_lang_core::config::BackendType;
+// 语言 adapter 单源转发（neutral config crate 类型）
+pub use auto_ace_config::config::BackendType;
 
 /// AutoMan 版本（compat 门面同值转发）。
 pub const AUTOMAN_VERSION: &str = env!("CARGO_PKG_VERSION");

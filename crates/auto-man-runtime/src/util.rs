@@ -81,7 +81,7 @@ pub fn select_or_default_port(
 /// 3. Non-TTY → auto-select first
 /// 4. Print numbered list, read number input from user
 pub fn select_backend(
-    frontends: &[auto_lang_core::config::BackendType],
+    frontends: &[auto_ace_config::config::BackendType],
     action: &str,
 ) -> AutoResult<usize> {
     // 1. Auto-select if only one option

@@ -1,7 +1,7 @@
 //! 非 UI 语言执行入口（委托已安装的 ACE AV 执行桥）。
 
 use crate::AutoResult;
-use auto_lang_core::{AceEngineChoice, AceOutcome, AceRequest, AceValue};
+use auto_host_runtime::{AceEngineChoice, AceOutcome, AceRequest, AceValue};
 
 fn render_ace_value(v: AceValue) -> String {
     match v {
@@ -22,14 +22,14 @@ fn render_ace_value(v: AceValue) -> String {
 
 /// 复位脚本 argv 后，通过已安装的 ACE AV 执行器运行指定 `.at` 文件。
 pub fn run_language_file(path: &str) -> AutoResult<String> {
-    auto_lang_core::set_script_args(Vec::new());
+    auto_host_runtime::set_script_args(Vec::new());
     let code =
         std::fs::read_to_string(path).map_err(|e| format!("Failed to read file {path}: {e}"))?;
-    if !auto_lang_core::ace_executor_installed() {
+    if !auto_host_runtime::ace_executor_installed() {
         return Err("ace.run/no-executor: ACE executor bridge is not installed".into());
     }
     let req = AceRequest::simple(&code);
-    let report = auto_lang_core::run_ace(AceEngineChoice::AceAV, &req);
+    let report = auto_host_runtime::run_ace(AceEngineChoice::AceAV, &req);
     match report.outcome {
         AceOutcome::Success { value, .. } => Ok(render_ace_value(value)),
         AceOutcome::Diagnostic {
@@ -58,24 +58,24 @@ mod tests {
         let ok = dir.path().join("ok.at");
         std::fs::write(&ok, "return 1\n").unwrap();
 
-        auto_lang_core::set_script_args(vec!["previous-invocation-only".into()]);
+        auto_host_runtime::set_script_args(vec!["previous-invocation-only".into()]);
         assert_eq!(
-            auto_lang_core::script_args(),
+            auto_host_runtime::script_args(),
             vec!["previous-invocation-only".to_string()]
         );
         let err = run_language_file(ok.to_str().unwrap()).unwrap_err();
         assert!(err.to_string().contains("ace.run/no-executor"), "{err}");
         assert!(
-            auto_lang_core::script_args().is_empty(),
+            auto_host_runtime::script_args().is_empty(),
             "出口不得残留先前 argv"
         );
 
         // 读失败出口同样复位。
-        auto_lang_core::set_script_args(vec!["previous-invocation-only".into()]);
+        auto_host_runtime::set_script_args(vec!["previous-invocation-only".into()]);
         let missing = dir.path().join("missing.at");
         assert!(run_language_file(missing.to_str().unwrap()).is_err());
         assert!(
-            auto_lang_core::script_args().is_empty(),
+            auto_host_runtime::script_args().is_empty(),
             "读失败出口不得残留先前 argv"
         );
     }

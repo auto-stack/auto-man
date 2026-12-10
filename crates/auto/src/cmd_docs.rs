@@ -51,7 +51,7 @@ pub fn run(action: DocsAction) -> Result<()> {
                 // PLAN-590:画廊已迁 auto-os 顶层——落点经解析序定位,未解析
                 // (solo 检出)即报错引导,不落回 CWD 相对旧路径(避免在本仓
                 // 复活已迁目录)。
-                let gallery = auto_lang_core::os_paths::resolve_os_top_dir(
+                let gallery = auto_host_runtime::os_paths::resolve_os_top_dir(
                     std::path::Path::new(".."),
                     "widgets-gallery",
                 )

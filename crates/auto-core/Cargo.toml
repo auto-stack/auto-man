@@ -25,7 +25,13 @@ path = "../auto/tests/plan006_install_cli.rs"
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 clap = { workspace = true }
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-ast = { path = "../../../auto-lang/crates/auto-ast" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
+auto-s2s = { path = "../../../auto-lang/crates/auto-s2s" }
+auto-stdlib-assembly = { path = "../../../auto-lang/crates/auto-stdlib-assembly" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 auto-man-runtime = { path = "../auto-man-runtime" }
 auto-man-install = { path = "../auto-man-install" }
@@ -48,7 +54,7 @@ default = []
 core = []
 ape = []
 ui-extra = []
-python = ["auto-lang-core/python"]
+python = []
 autodown = []
 mpv-native = []
 mpv-gpu = ["mpv-native"]

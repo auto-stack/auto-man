@@ -6,7 +6,7 @@ edition = "2021"
 # PLAN-816 T-03（M816-B）：非 UI 管理服务/执行实现包（合同基线 §4 DAG）。
 # 自 auto-man 析出全部非 UI 模块（resolver/pac/target/git/builder/lock/
 # http_service/fs/scanner/cache/exporter/automan 编排等），语言面走
-# auto-lang-core（814 语言 SDK adapter），进程操作走 auto-tool-execution
+# neutral SDK runtime/config/AST/API crates，进程操作走 auto-tool-execution
 # （本 Plan 设施）。**闭包无 UI 实现**：不依赖 auto-lang（兼容大包）/
 # auto-ui-compiler/auto-ui-runtime/auto-ui-tools/iced；UI 操作经 UiOps
 # seam 由上层 compat（auto-man）注入。旧 auto-man 仅保 UI 门面转发与
@@ -19,8 +19,14 @@ test-http-e2e = ["auto-web/test-http-e2e"]
 
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
-# 语言 adapter（814 M814-A：纯 SDK——parse/compile/VM/trans/config）
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+# 语言 adapter（PLAN-1319: neutral SDK runtime/config/AST/API crates）
+auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-api-contract = { path = "../../../auto-lang/crates/auto-api-contract" }
+auto-ast = { path = "../../../auto-lang/crates/auto-ast" }
+auto-atom = { path = "../../../auto-lang/crates/auto-atom" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
 auto-project-model = { path = "../../../auto-lang/crates/auto-project-model" }
 auto-val = { path = "../../../auto-lang/crates/auto-val" }
 

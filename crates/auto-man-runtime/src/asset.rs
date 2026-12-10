@@ -183,7 +183,7 @@ impl Templates {
                 let code = String::from_utf8_lossy(&std::fs::read(&src)?).to_string();
                 let text = if out_rel.ends_with("pac.at")
                     && crate::template_engine::ace_template_selected()
-                    && auto_lang_core::ace_executor_installed()
+                    && auto_host_runtime::ace_executor_installed()
                 {
                     let mut args = auto_val::Obj::new();
                     args.set("name", Value::from(pac_name));
@@ -220,7 +220,7 @@ impl Templates {
             // 其余文件仍按旧模板内插（它们不是配置文档）。
             let code = if sub_path.ends_with("pac.at")
                 && crate::template_engine::ace_template_selected()
-                && auto_lang_core::ace_executor_installed()
+                && auto_host_runtime::ace_executor_installed()
             {
                 let mut args = auto_val::Obj::new();
                 args.set("name", Value::from(pac_name));

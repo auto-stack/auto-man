@@ -1,7 +1,7 @@
 // PLAN-816 T-03：本 crate 自本起是 **auto-man-runtime 的纯 re-export 门面 +
 // UI 门面**（单源分层）：
 // - Pac/Target/Automan/所有非 UI 模块**单源在 auto-man-runtime**
-//   （语言面 auto-lang-core、进程面 auto-tool-execution、闭包无 UI 实现）；
+//   （语言面 neutral SDK crates、进程面 auto-tool-execution、闭包无 UI 实现）；
 // - UI 公开门面（vue/rust_ui/jet/ark/tauri/vscode/gallery/...）经
 //   auto-ui-tools 转发（815-T04 已迁；run 家族随 815-T05 迁
 //   auto-ui-tools::run_vue / run_vm，M814-B 门解除，历史路径保持）；

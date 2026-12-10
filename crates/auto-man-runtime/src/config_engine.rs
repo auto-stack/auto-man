@@ -15,9 +15,9 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-use auto_lang_core::ace_config::ConfigEngineChoice;
-use auto_lang_core::config::AutoConfig;
-use auto_lang_core::AutoResult;
+use auto_host_runtime::ace_config::ConfigEngineChoice;
+use auto_ace_config::config::AutoConfig;
+use auto_diagnostics::error::AutoResult;
 use auto_val::Obj;
 
 /// 覆盖值：0 = 按环境/桥自动，1 = 强制 ACE。

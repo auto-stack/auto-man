@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 default-run = "auto"
 
-# PLAN-816 T-05：薄 CLI 组合——基座（Core 形态）= 语言 SDK（auto-lang-core）
+# PLAN-816 T-05：薄 CLI 组合——基座（Core 形态）= 语言 SDK（neutral crates）
 # + 管理服务（auto-man-runtime）+ I-TOOL 客户端（auto-tool-client）；
 # UI 工程 build/run/gen 一律经工具进程（无 auto-ui-tools 静态链接）；
 # `ui-extra` 承载五操作协议面之外的 UI 静态面（ui_gen 注册表/蓝图、
@@ -14,7 +14,13 @@ default-run = "auto"
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 clap = { workspace = true }
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-ast = { path = "../../../auto-lang/crates/auto-ast" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+auto-parser-api = { path = "../../../auto-lang/crates/auto-parser-api" }
+auto-s2s = { path = "../../../auto-lang/crates/auto-s2s" }
+auto-stdlib-assembly = { path = "../../../auto-lang/crates/auto-stdlib-assembly" }
 auto-ape = { path = "../../../auto-lang/crates/auto-ape", optional = true }
 # PLAN-036 T-03（D4）：编译壳装配点——cmd_autodesk --autodesk-shell 缺省编译轨
 #（mount_face 工厂注入；显式 AUTO_SHELL_PACK = 解释双轨）。PLAN-816 T-05：
@@ -79,10 +85,10 @@ ui-extra = [
     "dep:auto-ui-runtime",
     "dep:shell-pack",
 ]
-python = ["auto-lang-core/python"]
+python = []
 # PLAN-982 A 切片（route C）：显式 ACE 候选执行腿（opt-in，不进 default）。
 ace-candidate = ["dep:auto-lang-ace-host"]
-# with-file-history alias removed (PLAN-014 T-03 superseding fix-cli-stale-feat): auto-lang-core dropped the dead feature (auto-lang PLAN-901).
+# with-file-history alias removed (PLAN-014 T-03 superseding fix-cli-stale-feat): feature dropped per auto-lang PLAN-901.
 autodown = ["ui-extra", "auto-ui-runtime/autodown"]
 
 # PLAN-617 T-19/T-20: `video` 元素的 VM 原生命中播放面（libmpv DLL 运行时加载）。

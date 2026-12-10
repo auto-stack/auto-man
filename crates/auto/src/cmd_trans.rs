@@ -25,12 +25,12 @@ fn stem_of(path: &str) -> String {
 }
 
 #[cfg(all(windows, feature = "ace-candidate"))]
-fn transpile_c_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+fn transpile_c_via_ace(path: &str) -> auto_diagnostics::error::AutoResult<String> {
     let source = std::fs::read_to_string(path)
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
     let stem = stem_of(path);
     let fileset = auto_lang_ace_host::c_transpile::transpile_package_c(&[(stem, source)], "main")
-        .map_err(|(code, msg)| auto_lang_core::AutoError::Msg(format!("{code}: {msg}")))?;
+        .map_err(|(code, msg)| auto_diagnostics::error::AutoError::Msg(format!("{code}: {msg}")))?;
     let mut out = String::new();
     for f in &fileset.files {
         if f.name.ends_with(".h") {
@@ -54,19 +54,19 @@ fn transpile_c_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
 }
 
 #[cfg(not(all(windows, feature = "ace-candidate")))]
-fn transpile_c_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
-    Err(auto_lang_core::AutoError::Msg(
+fn transpile_c_via_ace(_path: &str) -> auto_diagnostics::error::AutoResult<String> {
+    Err(auto_diagnostics::error::AutoError::Msg(
         "ace.c/renderer-unavailable: A2C renderer requires Windows and `ace-candidate` feature".into(),
     ))
 }
 
 #[cfg(all(windows, feature = "ace-candidate"))]
-fn transpile_py_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+fn transpile_py_via_ace(path: &str) -> auto_diagnostics::error::AutoResult<String> {
     let source = std::fs::read_to_string(path)
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
     let stem = stem_of(path);
     let fileset = auto_lang_ace_host::python_transpile::transpile_scalar_source(&source, &stem, "main")
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
     Ok(fileset
         .files
         .iter()
@@ -77,19 +77,19 @@ fn transpile_py_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
 }
 
 #[cfg(not(all(windows, feature = "ace-candidate")))]
-fn transpile_py_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
-    Err(auto_lang_core::AutoError::Msg(
+fn transpile_py_via_ace(_path: &str) -> auto_diagnostics::error::AutoResult<String> {
+    Err(auto_diagnostics::error::AutoError::Msg(
         "ace.py/renderer-unavailable: Python ACE renderer requires Windows and `ace-candidate` feature".into(),
     ))
 }
 
 #[cfg(all(windows, feature = "ace-candidate"))]
-fn transpile_js_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+fn transpile_js_via_ace(path: &str) -> auto_diagnostics::error::AutoResult<String> {
     let source = std::fs::read_to_string(path)
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
     let stem = stem_of(path);
     let fileset = auto_lang_ace_host::script_transpile::transpile_scalar_source(&source, &stem, "main")
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
     Ok(fileset
         .files
         .iter()
@@ -100,19 +100,19 @@ fn transpile_js_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
 }
 
 #[cfg(not(all(windows, feature = "ace-candidate")))]
-fn transpile_js_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
-    Err(auto_lang_core::AutoError::Msg(
+fn transpile_js_via_ace(_path: &str) -> auto_diagnostics::error::AutoResult<String> {
+    Err(auto_diagnostics::error::AutoError::Msg(
         "ace.js/renderer-unavailable: JS ACE renderer requires Windows and `ace-candidate` feature".into(),
     ))
 }
 
 #[cfg(all(windows, feature = "ace-candidate"))]
-fn transpile_ts_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
+fn transpile_ts_via_ace(path: &str) -> auto_diagnostics::error::AutoResult<String> {
     let source = std::fs::read_to_string(path)
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("Failed to read {path}: {e}")))?;
     let stem = stem_of(path);
     let fileset = auto_lang_ace_host::script_transpile::transpile_typescript_source(&source, &stem, "main")
-        .map_err(|e| auto_lang_core::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
+        .map_err(|e| auto_diagnostics::error::AutoError::Msg(format!("{}: {}", e.code, e.message)))?;
     Ok(fileset
         .files
         .iter()
@@ -123,8 +123,8 @@ fn transpile_ts_via_ace(path: &str) -> auto_lang_core::AutoResult<String> {
 }
 
 #[cfg(not(all(windows, feature = "ace-candidate")))]
-fn transpile_ts_via_ace(_path: &str) -> auto_lang_core::AutoResult<String> {
-    Err(auto_lang_core::AutoError::Msg(
+fn transpile_ts_via_ace(_path: &str) -> auto_diagnostics::error::AutoResult<String> {
+    Err(auto_diagnostics::error::AutoError::Msg(
         "ace.ts/renderer-unavailable: TS ACE renderer requires Windows and `ace-candidate` feature".into(),
     ))
 }
@@ -189,7 +189,7 @@ fn rust_merged_via_a2r(_ai_mode: bool, _path: &str, _output: Option<&str>) -> mi
 #[cfg(feature = "ace-candidate")]
 fn rust_via_a2r(ai_mode: bool, path: String) -> miette::Result<()> {
     let source = std::fs::read_to_string(&path).map_err(|e| {
-        let err = auto_lang_core::error::AutoError::Io(format!("Failed to read file: {e}"));
+        let err = auto_diagnostics::error::AutoError::Io(format!("Failed to read file: {e}"));
         if ai_mode {
             eprintln!("{}", format_error_json(&err));
             std::process::exit(1);
@@ -431,12 +431,12 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
         // Plan 555 T07: Auto → Auto（s2s 改写器；W1 identity passthrough）
         // PLAN-982（982/REVERSE · round 202）：`--map` ⇒ 977 面——**ACE 规范
         // 方言**产物＋行级 source map sidecar（诊断位置经
-        // `auto_lang_core::s2s::emit::source_line_for_output` 映回原源行）。
+        // `auto_s2s::emit::source_line_for_output` 映回原源行）。
         TransTarget::Auto { output, map } => {
             if let Some(map_path) = map {
                 let src_text = std::fs::read_to_string(&path)
                     .map_err(|e| miette::miette!("Failed to read {}: {}", path, e))?;
-                let (canonical, entries) = auto_lang_core::s2s::auto_s2s::lower_source_for_ace(
+                let (canonical, entries) = auto_s2s::auto_s2s::lower_source_for_ace(
                     &src_text,
                 )
                 .map_err(|e| {
@@ -470,7 +470,7 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
             let src_text = std::fs::read_to_string(&path)
                 .map_err(|e| miette::miette!("Failed to read {}: {}", path, e))?;
             let (lowered, _) =
-                auto_lang_core::s2s::auto_s2s::lower_source_for_ace(&src_text).map_err(|e| {
+                auto_s2s::auto_s2s::lower_source_for_ace(&src_text).map_err(|e| {
                     if ai_mode {
                         eprintln!("{}", format_error_json(&e));
                         std::process::exit(1);
@@ -491,7 +491,7 @@ pub(crate) fn trans(ai_mode: bool, path: String, target: TransTarget) -> miette:
 
 pub(crate) fn r2a(ai_mode: bool, path: String, output: Option<String>) -> miette::Result<()> {
     let _ = (path, output);
-    let err = auto_lang_core::error::AutoError::Msg(
+    let err = auto_diagnostics::error::AutoError::Msg(
         "ace.trans/retired: legacy r2a transpiler retired by PLAN-1317".into(),
     );
     if ai_mode {

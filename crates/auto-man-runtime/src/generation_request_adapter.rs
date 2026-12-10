@@ -336,8 +336,8 @@ fn node_to_raw_decl(n: &auto_val::Node) -> auto_project_model::descriptor::RawNo
 }
 
 fn render_spec_of(pac: &Pac) -> auto_project_model::descriptor::RenderSpec {
-    use auto_lang_core::config::BackendConfig;
-    let to_spec_name = |b: &auto_lang_core::config::BackendType| {
+    use auto_ace_config::config::BackendConfig;
+    let to_spec_name = |b: &auto_ace_config::config::BackendType| {
         BackendName::from_str(b.as_str()).expect("BackendType as_str round-trips")
     };
     match &pac.backend_config {
@@ -386,7 +386,7 @@ mod tests {
     /// V-02 字段完备性：求值 Pac 的全部 A 组字段无损进入请求。
     #[test]
     fn request_from_pac_carries_all_fields() {
-        let config = auto_lang_core::config::AutoConfig::new(
+        let config = auto_ace_config::config::AutoConfig::new(
             r#"
             name: "demo"
             version: "0.2.0"
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(req.dep_roots[0].path.as_deref(), Some("../common"));
         // 窗口 fit 覆盖分支
         let pac2 = Pac::new(
-            auto_lang_core::config::AutoConfig::new("name: \"f\"\nwindow: \"fit\"\n").unwrap(),
+            auto_ace_config::config::AutoConfig::new("name: \"f\"\nwindow: \"fit\"\n").unwrap(),
         );
         let req2 = request_from_pac(&pac2, SourceInfo::inline());
         assert!(req2.window_fit());
@@ -482,7 +482,7 @@ front: \"custom/front\"
         .unwrap();
         let pac_path = root.join("pac.at");
         let config =
-            auto_lang_core::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new())
+            auto_ace_config::config::AutoConfig::from_file(&pac_path, &auto_val::Obj::new())
                 .unwrap();
         let pac = Pac::new(config);
         let req = request_of(&pac, &pac_path);
@@ -511,7 +511,7 @@ front: \"custom/front\"
     /// B 组键经求值 root 追加（npm_deps/exe_name/theme 块/sidecar）。
     #[test]
     fn apply_evaluated_root_b_group() {
-        let config = auto_lang_core::config::AutoConfig::new(
+        let config = auto_ace_config::config::AutoConfig::new(
             r#"
             name: "g"
             render: "vue"
@@ -527,7 +527,7 @@ front: \"custom/front\"
         )
         .unwrap();
         // Pac::new 只读 root/args（core 规则半），求值 root 复用同一份
-        let pac = Pac::new(auto_lang_core::config::AutoConfig {
+        let pac = Pac::new(auto_ace_config::config::AutoConfig {
             code: config.code.clone(),
             root: config.root.clone(),
             args: config.args.clone(),

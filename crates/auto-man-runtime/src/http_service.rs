@@ -1,7 +1,7 @@
 //! PLAN-736: 工程级 HTTP 服务独立启动（`auto serve`）。
 //!
 //! 两条服务轨，同一份解析后的 [HttpServiceConfig]：
-//! - **vm**：进程内 VM 网络轨（`auto_lang_core::run_file` + 服务配置 seam），
+//! - **vm**：进程内 VM 网络轨（`host_runtime / ace_entry` + 服务配置 seam），
 //!   不启动任何 UI/Vite/桌面。
 //! - **rust**：真实生成链（`api_gen::generate_api`，strict 门）→ 子进程
 //!   `cargo run`，配置经 `AUTO_HTTP_SERVICE_JSON` 注入，子进程自行
@@ -115,13 +115,13 @@ fn serve_av_direct(project_dir: &Path, config: HttpServiceConfig) -> Result<i32,
 
     // 桥必须**由产品装配**（`auto` 启动时已 `install()`；本 crate 不依赖宿主桥，
     // 分层同 `rust_engine`/`script_engine`）。无桥 ⇒ 同一具名拒绝，绝不静默回退。
-    if !auto_lang_core::ace_executor_installed() {
+    if !auto_host_runtime::ace_executor_installed() {
         return Err(
             "ace.service/bridge-unavailable: the ACE bridge could not be installed in this build"
                 .to_string(),
         );
     }
-    let api_path = auto_lang_core::config::resolve_back_api(project_dir).ok_or_else(|| {
+    let api_path = auto_ace_config::config::resolve_back_api(project_dir).ok_or_else(|| {
         format!(
             "ace.service/no-api: no back API found under {} (expected src/back/api.at); \
              `auto service --server av` never falls back to the legacy VM track",
@@ -296,7 +296,7 @@ fn serve_av(
 ) -> Result<i32, String> {
     let api_path = match api_override {
         Some(path) => path.to_path_buf(),
-        None => auto_lang_core::config::resolve_back_api(project_dir).ok_or_else(|| {
+        None => auto_ace_config::config::resolve_back_api(project_dir).ok_or_else(|| {
             format!(
                 "ace.service/no-api: no back API found under {} (expected src/back/api.at); \
                  `auto service --server av` never falls back to the legacy VM track",
@@ -1033,7 +1033,7 @@ fn av_handle_text(
     query: &str,
     body: &str,
 ) -> (&'static str, String, bool) {
-    use auto_lang_core::{run_ace_text, AceEngineChoice, AceOutcome, AceRequest};
+    use auto_host_runtime::{run_ace_text, AceEngineChoice, AceOutcome, AceRequest};
     let wall = wall_ms.map(std::time::Duration::from_millis);
     let request = AceRequest {
         entry_def_id: entry,
@@ -1083,7 +1083,7 @@ fn av_handle(
     wall_ms: Option<u64>,
     path: &str,
 ) -> (&'static str, String, bool) {
-    use auto_lang_core::{run_ace, AceEngineChoice, AceOutcome, AceRequest};
+    use auto_host_runtime::{run_ace, AceEngineChoice, AceOutcome, AceRequest};
     let wall = wall_ms.map(std::time::Duration::from_millis);
     let request = AceRequest {
         entry_def_id: entry,
@@ -1138,8 +1138,8 @@ fn av_handle(
 }
 
 /// `AceValue` → 响应体文本（只做最小渲染：数值与文本；其它给 debug 形）。
-fn render_ace_value(value: &auto_lang_core::AceValue) -> String {
-    use auto_lang_core::AceValue as V;
+fn render_ace_value(value: &auto_host_runtime::AceValue) -> String {
+    use auto_host_runtime::AceValue as V;
     match value {
         V::Unit => String::new(),
         V::Bool(b) => b.to_string(),
@@ -1161,7 +1161,7 @@ fn render_ace_value(value: &auto_lang_core::AceValue) -> String {
 
 #[allow(dead_code)]
 fn serve_vm(project_dir: &Path, config: HttpServiceConfig) -> Result<i32, String> {
-    let api_path = auto_lang_core::config::resolve_back_api(project_dir).ok_or_else(|| {
+    let api_path = auto_ace_config::config::resolve_back_api(project_dir).ok_or_else(|| {
         format!(
             "no back API found under {} (expected src/back/api.at)",
             project_dir.display()
@@ -1197,7 +1197,7 @@ fn serve_vm(project_dir: &Path, config: HttpServiceConfig) -> Result<i32, String
         .stack_size(32 * 1024 * 1024)
         .name("auto-vm-http-service".into())
         .spawn(move || {
-            auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(
+            auto_host_runtime::host_runtime::http_service_launch::with_http_service_launch(
                 Some(launch),
                 || crate::language::run_language_file(&api_str),
             )
@@ -1554,7 +1554,7 @@ mod tests {
         let c = resolve_config(None, None).unwrap();
         assert_eq!(
             c.profile,
-            auto_lang_core::http_service_config::ServiceProfile::Development
+            auto_host_runtime::http_service_config::ServiceProfile::Development
         );
         assert_eq!(c.listen_port, 8080);
     }

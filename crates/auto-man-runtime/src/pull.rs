@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
-    use auto_lang_core::parse;
-    use auto_lang_core::util::pretty;
+    use auto_ace_config::parse_atom;
+    use auto_host_runtime::util::pretty;
 
     #[test]
     fn test_read_config() {
@@ -15,8 +15,8 @@ mod tests {
             }
         "#;
 
-        let auto = parse(config).unwrap();
-        println!("{}", auto);
-        println!("{}", pretty(&auto.to_string()));
+        let auto = parse_atom(config).unwrap();
+        println!("{:?}", auto);
+        println!("{}", pretty(&format!("{:?}", auto)));
     }
 }

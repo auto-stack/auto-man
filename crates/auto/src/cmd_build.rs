@@ -5,7 +5,7 @@ use crate::cli_spec::{init_logger, println_logo};
 use crate::diag::{format_error_json, format_success_json};
 use crate::load_am_config;
 use crate::tool_ui_ops;
-use auto_lang_core::error::AutoError;
+use auto_diagnostics::error::AutoError;
 use serde_json::json;
 
 /// Build 臂参数（clap 变体字段一一对应；main.rs 以字段简写构造）。

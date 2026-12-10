@@ -4,7 +4,7 @@
 //! 注：命令臂内联的 `if ai_mode { eprintln!; exit(1) }` 错误出口仍随臂
 //! 分布（Run 臂带专属 exit_audit 挂点）；本层为其唯一格式化来源，
 //! 出口收编留后续有审计语义核时再做，不属本任务行为面。
-use auto_lang_core::error::AutoError;
+use auto_diagnostics::error::AutoError;
 use miette::Diagnostic;
 use serde_json::{json, Value};
 
