@@ -33,6 +33,18 @@ pub struct Resolution {
     pub detail: Value,
 }
 
+/// Live events are for interactive callers. Persistent task documents are
+/// written separately and retain their versioned schema.
+#[derive(Clone, Copy, Debug)]
+pub enum InstallProgress {
+    CheckingIndex,
+    Connecting { total: u64 },
+    Downloading { bytes: u64, total: u64 },
+    Verifying,
+    Extracting,
+    Activating,
+}
+
 pub trait InstallProvider: Send + Sync {
     /// Catalog `provider` identity this adapter serves.
     fn id(&self) -> &'static str;
@@ -73,6 +85,14 @@ pub trait InstallProvider: Send + Sync {
 
     /// Perform the operation. Only called with the profile lock held.
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome>;
+    fn execute_with_progress(
+        &self,
+        task: &Task,
+        resolution: &Resolution,
+        _progress: &mut dyn FnMut(InstallProgress),
+    ) -> Result<ProcessOutcome> {
+        self.execute(task, resolution)
+    }
 
     /// Give the adapter the per-user state directory before first use.
     fn bind(&mut self, _state_dir: &std::path::Path) {}

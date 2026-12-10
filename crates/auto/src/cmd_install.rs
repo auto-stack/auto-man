@@ -12,8 +12,7 @@
 //!
 //! Exit codes: 0 = done; 1 = refused, failed or interrupted; 2 = usage.
 
-use std::io::{IsTerminal, Read};
-use std::time::Instant;
+use std::io::IsTerminal;
 
 use clap::Subcommand;
 use serde::Serialize;
@@ -22,6 +21,9 @@ use auto_man_install::contract::*;
 use auto_man_install::service::{default_catalog_path, default_state_dir, InstallService};
 #[cfg(windows)]
 use auto_man_install::provider::pacs;
+
+mod terminal;
+use terminal::InstallTerminal;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
@@ -252,6 +254,9 @@ pub fn run(action: InstallAction, format: Option<crate::OutputFormat>) -> i32 {
 
 /// `auto install <app>`: preview, confirm, submit, read back.
 pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Option<String>, format: Option<crate::OutputFormat>) -> i32 {
+    let human = matches!(format, Some(crate::OutputFormat::Text))
+        || format.is_none() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    let mut terminal = InstallTerminal::new(human);
     let op = match parse_op(&op) {
         Ok(op) => op,
         Err(m) => return usage(m),
@@ -260,119 +265,60 @@ pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Op
         Ok(s) => s,
         Err(m) => return usage(m),
     };
-    let svc = service();
     let request = PlanRequest { op, id, scope };
-    let plan = match svc.plan(&request) {
-        Ok(p) => p,
+    let task = match run_app_task(&request, yes, key.as_deref(), human, &mut terminal) {
+        Ok(task) => task,
+        Err(e) if human => {
+            terminal.error(&format!("{} {}", op.as_str(), request.id), e.code, &e.message);
+            return EXIT_FAILED;
+        }
         Err(e) => return fail(e),
     };
-    if !yes && !std::io::stdin().is_terminal() {
-        eprintln!("refused: no terminal to confirm; pass --yes");
-        return EXIT_FAILED;
+    if human {
+        terminal.result(&task);
+    } else {
+        emit(&task, format);
+    }
+    task_exit(&task)
+}
+
+fn run_app_task(
+    request: &PlanRequest,
+    yes: bool,
+    key: Option<&str>,
+    human: bool,
+    terminal: &mut InstallTerminal,
+) -> Result<Task> {
+    let svc = InstallService::open(default_state_dir(), default_catalog_path())?;
+    let plan = svc.plan(request)?;
+    if !yes && !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(InstallError::new(Code::InvalidArgument, "A terminal is required to confirm; pass --yes."));
     }
     #[cfg(windows)]
-    let plan = if !yes && op == Op::Install && plan.target.provider == pacs::PROVIDER {
-        match pacs::configured_root(&svc.store.dir) {
-            Ok(None) => {
-                let root = match prompt_install_root() {
-                    Ok(root) => root,
-                    Err(e) => return fail(e),
-                };
-                if plan.install_path.as_deref().and_then(std::path::Path::parent) == Some(root.as_path()) {
-                    plan
-                } else {
-                    match svc.plan_at(&request, Some(&root)) {
-                        Ok(plan) => plan,
-                        Err(e) => return fail(e),
-                    }
-                }
-            }
-            Ok(Some(_)) => plan,
-            Err(e) => return fail(e),
+    let plan = if !yes && request.op == Op::Install && plan.target.provider == pacs::PROVIDER
+        && pacs::configured_root(&svc.store.dir)?.is_none()
+    {
+        let root = terminal.install_root()?;
+        if plan.install_path.as_deref().and_then(std::path::Path::parent) == Some(root.as_path()) {
+            plan
+        } else {
+            svc.plan_at(request, Some(&root))?
         }
     } else {
         plan
     };
-    if !yes {
-        let v = serde_json::to_value(&plan).unwrap_or_default();
-        eprintln!(
-            "{} {} {} {} ({}/{}, {} scope){}",
-            op.as_str(),
-            v["id"].as_str().unwrap_or("?"),
-            if op == Op::Install { "version" } else { "to" },
-            v["target_version"].as_str().unwrap_or("latest"),
-            v["target"]["provider"].as_str().unwrap_or("?"),
-            v["target"]["package_id"].as_str().unwrap_or("?"),
-            v["target"]["scope"].as_str().unwrap_or("?"),
-            if v["requires_elevation"].as_bool().unwrap_or(false) { ", requires elevation" } else { "" }
-        );
-        if let Some(path) = &plan.install_path {
-            eprintln!("Install to: {}", path.display());
-        }
-        eprint!("proceed? [y/N] ");
-        let mut answer = String::new();
-        if std::io::stdin().read_line(&mut answer).is_err() || !answer.trim().eq_ignore_ascii_case("y") {
-            eprintln!("cancelled; nothing was changed");
-            return EXIT_FAILED;
+    if human || !yes {
+        terminal.preview(&plan);
+        if !yes && !terminal.confirm("Proceed with this operation?")? {
+            return Err(InstallError::new(Code::Interrupted, "Operation cancelled."));
         }
     }
-    let receipt = match svc.submit(&plan.plan_id, key.as_deref(), true) {
-        Ok(r) => r,
-        Err(e) => return fail(e),
-    };
-    let task = match svc.task(&receipt.task_id) {
-        Ok(t) => t,
-        Err(e) => return fail(e),
-    };
-    let code = task_exit(&task);
-    emit(&task, format);
-    code
-}
-
-#[cfg(windows)]
-fn prompt_install_root() -> Result<std::path::PathBuf> {
-    use std::io::Write;
-    use std::path::PathBuf;
-
-    let ask = |prompt: &str| -> Result<String> {
-        eprint!("{prompt}");
-        std::io::stderr().flush().map_err(|e| InstallError::new(Code::ReadFailed, e.to_string()))?;
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).map_err(|e| InstallError::new(Code::ReadFailed, e.to_string()))? == 0 {
-            return Err(InstallError::new(Code::Interrupted, "installation cancelled"));
-        }
-        Ok(line.trim().to_owned())
-    };
-    let drives = pacs::drives();
-    let default = pacs::default_root()?;
-    let default_drive = pacs::drive_letter(&default).filter(|drive| drives.contains(drive))
-        .or_else(|| drives.first().copied())
-        .ok_or_else(|| InstallError::new(Code::ReadFailed, "no local fixed drive is available"))?;
-    let options = drives.iter().map(|drive| format!("{drive}:")).collect::<Vec<_>>().join(", ");
-    let drive = loop {
-        let answer = ask(&format!("AutoPacs install drive ({options}) [{default_drive}:]: "))?;
-        if answer.is_empty() {
-            break default_drive;
-        }
-        let letter = answer.trim_end_matches(':').to_ascii_uppercase();
-        if let Some(drive) = letter.chars().next().filter(|d| letter.len() == 1 && drives.contains(d)) {
-            break drive;
-        }
-        eprintln!("Enter one of the listed drive letters.");
-    };
-    let suggested = if pacs::drive_letter(&default) == Some(drive) {
-        default
+    let receipt = if human {
+        svc.submit_with_progress(&plan.plan_id, key, true, &mut |event| terminal.progress(event))?
     } else {
-        PathBuf::from(format!(r"{drive}:\Auto\Apps"))
+        svc.submit(&plan.plan_id, key, true)?
     };
-    loop {
-        let answer = ask(&format!("AutoPacs install directory [{}]: ", suggested.display()))?;
-        let directory = if answer.is_empty() { suggested.clone() } else { PathBuf::from(answer.trim_matches('"')) };
-        if pacs::drive_letter(&directory) == Some(drive) && pacs::validate_root(&directory).is_ok() {
-            return Ok(directory);
-        }
-        eprintln!("Enter an absolute directory on {drive}:.");
-    }
+    svc.task(&receipt.task_id)
 }
 
 /// Whether a run failed: one of the tasks waiting for it ended failed or
@@ -410,6 +356,7 @@ mod tests {
     use super::*;
     use crate::cli_spec::{Cli, Commands};
     use clap::Parser;
+    use std::time::Instant;
 
     fn parse(args: &[&str]) -> InstallAction {
         match Cli::try_parse_from(args.iter().copied()).expect("parses").command.expect("command") {

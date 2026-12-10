@@ -146,6 +146,10 @@ JSON，`--format text` 为人类摘要。
 
 安装检查签名、到期时间、索引序号、运行时、ZIP 长度与 SHA-256，并逐项核对清单。ZIP 在激活前清理。同一卷内的暂存目录通过一次重命名发布，安装记录与载荷一起激活。该阶段开放原生安装，更新和卸载待后续验收。
 
+交互式 `auto install <app>` 使用终端选单和确认卡。下载进度显示已接收字节、文件大小、速度和预计剩余时间，终端不支持动态刷新的场景按阶段输出。成功和失败用文本展示，`--format json` 和结构化子命令保留 `auto.install/1`。
+
+AutoPacs 的 HTTPS 请求使用标准 `HTTPS_PROXY` 和 `NO_PROXY`，Windows 支持系统代理。若 v2rayN 的本地 HTTP 监听端口为 10809，可在当前 PowerShell 设置 `$env:HTTPS_PROXY = 'http://127.0.0.1:10809'`。配置 `NO_PROXY` 含 `pacs.auto-lang.cn` 时，索引走直连；GitHub Release 和附件跳转仍使用代理。
+
 ## 8. 验证锚点
 
 - `cargo nextest run -p auto-man-install`：`tests/core.rs`（假 provider，

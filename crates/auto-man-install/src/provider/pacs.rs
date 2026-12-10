@@ -11,7 +11,7 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 
 use self::index::{Artifact, Index};
-use super::{managed_entry, InstallProvider, Observation, Resolution};
+use super::{managed_entry, InstallProgress, InstallProvider, Observation, Resolution};
 use crate::contract::*;
 use crate::store::write_atomic;
 
@@ -282,8 +282,18 @@ impl InstallProvider for PacsProvider {
     }
 
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome> {
+        self.execute_with_progress(task, resolution, &mut |_| {})
+    }
+
+    fn execute_with_progress(
+        &self,
+        task: &Task,
+        resolution: &Resolution,
+        progress: &mut dyn FnMut(InstallProgress),
+    ) -> Result<ProcessOutcome> {
         let selection = Self::selection(resolution)?;
         let artifact = &selection.artifact;
+        progress(InstallProgress::CheckingIndex);
         let index = Index::fetch(&self.profile)?;
         if task.op != Op::Install
             || task.target.package_id != artifact.id
@@ -299,7 +309,7 @@ impl InstallProvider for PacsProvider {
         }
         #[cfg(windows)]
         windows::verify_runtime(&artifact.runtime_requirements)?;
-        let path = archive::install(&selection.root, artifact, &selection.source)?;
+        let path = archive::install(&selection.root, artifact, &selection.source, progress)?;
         Ok(ProcessOutcome {
             program: PROVIDER.into(),
             argv: vec![artifact.id.clone()],

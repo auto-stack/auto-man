@@ -157,10 +157,22 @@ pub fn client() -> Result<Client> {
 }
 
 pub fn network(e: reqwest::Error) -> InstallError {
-    InstallError::new(
-        Code::ProviderUnavailable,
-        format!("AutoPacs HTTPS request failed: {e}"),
-    )
+    let host = e
+        .url()
+        .and_then(reqwest::Url::host_str)
+        .unwrap_or("AutoPacs");
+    let message = if let Some(status) = e.status() {
+        format!("{host} returned HTTP {}", status.as_u16())
+    } else if e.is_timeout() {
+        format!("HTTPS request to {host} timed out")
+    } else if e.is_connect() {
+        format!("Could not establish an HTTPS connection to {host}")
+    } else if e.is_redirect() {
+        format!("Could not follow the HTTPS redirect from {host}")
+    } else {
+        format!("HTTPS request to {host} failed")
+    };
+    InstallError::new(Code::ProviderUnavailable, message)
 }
 
 fn invalid(message: impl Into<String>) -> InstallError {

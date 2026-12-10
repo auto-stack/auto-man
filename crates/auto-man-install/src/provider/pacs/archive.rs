@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::index::{self, Artifact};
 use crate::contract::{Code, InstallError, Result};
+use crate::provider::InstallProgress;
 
 pub const RECEIPT: &str = ".auto-install.json";
 const MAX_UNPACKED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -51,6 +52,7 @@ fn copy_checked(
     mut input: impl Read,
     mut output: impl Write,
     limit: u64,
+    mut progress: impl FnMut(u64),
 ) -> io::Result<(u64, String)> {
     let mut buffer = [0; 64 * 1024];
     let mut hash = Context::new(&SHA256);
@@ -69,19 +71,44 @@ fn copy_checked(
         }
         output.write_all(&buffer[..count])?;
         hash.update(&buffer[..count]);
+        progress(bytes);
     }
     Ok((bytes, hex::encode(hash.finish())))
 }
 
-fn verify_zip(path: &Path, artifact: &Artifact) -> Result<()> {
+fn verify_zip(
+    path: &Path,
+    artifact: &Artifact,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<()> {
+    let total = artifact.bytes;
+    progress(InstallProgress::Connecting { total });
     let response = index::client()?
         .get(&artifact.url)
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(index::network)?;
     let mut file = File::create_new(path).map_err(|e| io_at(path, e))?;
-    let (bytes, hash) =
-        copy_checked(response, &mut file, artifact.bytes).map_err(|e| io_at(path, e))?;
+    progress(InstallProgress::Downloading { bytes: 0, total });
+    let (bytes, hash) = copy_checked(response, &mut file, total, |bytes| {
+        progress(InstallProgress::Downloading { bytes, total });
+    })
+    .map_err(|e| {
+        if let Some(network) = e
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<reqwest::Error>())
+        {
+            let message = if network.is_timeout() {
+                "Download from github.com timed out while receiving the ZIP"
+            } else {
+                "Connection to github.com was interrupted while receiving the ZIP"
+            };
+            InstallError::new(Code::ProviderUnavailable, message)
+        } else {
+            io_at(path, e)
+        }
+    })?;
+    progress(InstallProgress::Verifying);
     if bytes != artifact.bytes || hash != artifact.sha256 {
         return Err(failure(
             "downloaded ZIP does not match the signed length and SHA-256",
@@ -141,7 +168,8 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
         let parent = output.parent().expect("ZIP output has a parent");
         fs::create_dir_all(parent).map_err(|e| io_at(parent, e))?;
         let mut output_file = File::create_new(&output).map_err(|e| io_at(&output, e))?;
-        let file = copy_checked(entry, &mut output_file, size).map_err(|e| io_at(&output, e))?;
+        let file =
+            copy_checked(entry, &mut output_file, size, |_| {}).map_err(|e| io_at(&output, e))?;
         if file.0 != size {
             return Err(failure(format!("truncated ZIP entry {relative}")));
         }
@@ -198,7 +226,12 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
 
 /// Stage under the destination volume so publishing the verified directory
 /// is a single rename; the ZIP is removed before the directory becomes live.
-pub fn install(root: &Path, artifact: &Artifact, index_url: &str) -> Result<PathBuf> {
+pub fn install(
+    root: &Path,
+    artifact: &Artifact,
+    index_url: &str,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<PathBuf> {
     let destination = root.join(&artifact.id);
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
@@ -215,7 +248,8 @@ pub fn install(root: &Path, artifact: &Artifact, index_url: &str) -> Result<Path
         .tempdir_in(root)
         .map_err(|e| io_at(root, e))?;
     let zip = staging.path().join("download.zip");
-    verify_zip(&zip, artifact)?;
+    verify_zip(&zip, artifact, progress)?;
+    progress(InstallProgress::Extracting);
     extract_zip(&zip, staging.path(), artifact)?;
     fs::remove_file(&zip).map_err(|e| io_at(&zip, e))?;
 
@@ -240,6 +274,7 @@ pub fn install(root: &Path, artifact: &Artifact, index_url: &str) -> Result<Path
         .and_then(|_| file.sync_all())
         .map_err(|e| io_at(&record_path, e))?;
     drop(file);
+    progress(InstallProgress::Activating);
     fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
     Ok(destination)
 }
@@ -247,6 +282,19 @@ pub fn install(root: &Path, artifact: &Artifact, index_url: &str) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_progress_counts_bytes_written() {
+        let data = vec![7; 128 * 1024 + 3];
+        let mut received = Vec::new();
+        let mut written = Vec::new();
+        let (size, _) = copy_checked(&data[..], &mut written, data.len() as u64, |bytes| {
+            received.push(bytes)
+        })
+        .unwrap();
+        assert_eq!(received, [65_536, 131_072, size]);
+        assert_eq!(written, data);
+    }
 
     #[test]
     fn escaping_zip_does_not_write_outside_payload() {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::catalog::{self, Target};
 use crate::contract::*;
-use crate::provider::{self, InstallProvider};
+use crate::provider::{self, InstallProgress, InstallProvider};
 use crate::store::{ProfileLock, StoreFile, TaskRecord, TaskStore};
 use crate::util::{digest, new_id, now_ms};
 
@@ -500,6 +500,16 @@ impl InstallService {
     /// Enqueue a task for a preview. The same idempotency key yields one
     /// logical task; a stale preview is rejected before the host manager runs.
     pub fn submit(&self, plan_id: &str, idempotency_key: Option<&str>, drive: bool) -> Result<SubmitReceipt> {
+        self.submit_with_progress(plan_id, idempotency_key, drive, &mut |_| {})
+    }
+
+    pub fn submit_with_progress(
+        &self,
+        plan_id: &str,
+        idempotency_key: Option<&str>,
+        drive: bool,
+        progress: &mut dyn FnMut(InstallProgress),
+    ) -> Result<SubmitReceipt> {
         let created = {
             let _lock = ProfileLock::acquire(&self.store.lock_path(), self.lock_timeout)?;
             self.store.prune_plans(self.plan_ttl_ms);
@@ -615,7 +625,13 @@ impl InstallService {
             }
         };
         if drive {
-            return settle_created(created, self.drive());
+            let task_id = created.task_id.clone();
+            let result = self.drive_observed(&mut |task, event| {
+                if task.task_id == task_id {
+                    progress(event);
+                }
+            });
+            return settle_created(created, result);
         }
         Ok(created)
     }
@@ -648,12 +664,16 @@ impl InstallService {
     /// A caller may hold the lock for a long time: other processes wait up to
     /// `lock_timeout` and then get `ProfileBusy`.
     pub fn drive(&self) -> Result<TaskList> {
+        self.drive_observed(&mut |_, _| {})
+    }
+
+    fn drive_observed(&self, progress: &mut dyn FnMut(&Task, InstallProgress)) -> Result<TaskList> {
         let _lock = ProfileLock::acquire(&self.store.lock_path(), self.lock_timeout)?;
         let mut file = self.store.load()?;
         self.recover(&mut file)?;
         self.store.save(&file)?;
         while let Some(index) = file.tasks.iter().position(|r| r.task.state == TaskState::Queued) {
-            self.run_task(&mut file, index)?;
+            self.run_task(&mut file, index, progress)?;
             self.store.save(&file)?;
         }
         Ok(TaskList {
@@ -756,7 +776,7 @@ impl InstallService {
         self.event(task, state, note);
     }
 
-    fn run_task(&self, file: &mut StoreFile, index: usize) -> Result<()> {
+    fn run_task(&self, file: &mut StoreFile, index: usize, progress: &mut dyn FnMut(&Task, InstallProgress)) -> Result<()> {
         let (mapping, resolution) = (file.tasks[index].mapping.clone(), file.tasks[index].resolution.clone());
         let task = &mut file.tasks[index].task;
         let provider = match self.provider_for(&mapping) {
@@ -804,7 +824,7 @@ impl InstallService {
         // Write-ahead boundary. On a failed save no external call is made.
         self.store.save(file)?;
         let snapshot = file.tasks[index].task.clone();
-        match provider.execute(&snapshot, &resolution) {
+        match provider.execute_with_progress(&snapshot, &resolution, &mut |event| progress(&snapshot, event)) {
             Ok(outcome) => file.tasks[index].task.outcome = Some(outcome),
             Err(e) => {
                 let task = &mut file.tasks[index].task;
@@ -812,7 +832,11 @@ impl InstallService {
                     task,
                     TaskState::Failed,
                     Some(Failure { code: e.code, message: e.message, retryable: true }),
-                    Some("the host manager could not run".into()),
+                    Some(if snapshot.target.provider == provider::pacs::PROVIDER {
+                        "AutoPacs installation failed"
+                    } else {
+                        "the host manager could not run"
+                    }.into()),
                 );
                 return Ok(());
             }
