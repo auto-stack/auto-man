@@ -206,10 +206,21 @@ fn candidate_unsupported_command(command: Option<&Commands>) -> Option<&'static 
             // auto-ui-tool ACE 通道；若 `pac.at` 存在但求值失败则放行至 `cmd_run`
             // 显式报出真实配置诊断（不吞错冒充 unsupported-command）；缺 pac 或
             // 其它未迁移目标（vm 等）保持具名拒绝。
-            Some(Commands::Run { dir, render, .. }) => {
-                match resolve_candidate_ui_render(dir.as_deref(), render.as_deref()) {
-                    Ok(Some(_)) | Err(_) => None,
-                    Ok(None) => Some("run"),
+            Some(Commands::Run {
+                dir, render, args, ..
+            }) => {
+                if args.iter().any(|a| {
+                    a == "--autodesk-shell"
+                        || a == "--autodesk-incubate"
+                        || a == "--autodesk-launcher"
+                        || a.starts_with("--autodesk-client=")
+                }) {
+                    None
+                } else {
+                    match resolve_candidate_ui_render(dir.as_deref(), render.as_deref()) {
+                        Ok(Some(_)) | Err(_) => None,
+                        Ok(None) => Some("run"),
+                    }
                 }
             }
             Some(Commands::Service { .. }) => Some("service"),
