@@ -13,7 +13,7 @@ use crate::pac::Pac;
 use auto_man_core::BackendName;
 use auto_project_model::descriptor::SourceInfo;
 use auto_project_model::generation_request::{
-    DepRoot, GenerationRequest, PackageAssets, RequestMode, ThemeDeclLite,
+    GenerationRequest, PackageAssets, RequestMode, ThemeDeclLite,
 };
 use auto_val::Node;
 
@@ -72,20 +72,7 @@ pub fn request_from_pac(pac: &Pac, source: SourceInfo) -> GenerationRequest {
         mode: d.mode.clone(),
         colors: d.colors.clone(),
     });
-    // dep 根（本地依赖）
-    req.dep_roots = pac
-        .targets
-        .iter()
-        .filter(|t| t.origin == crate::TargetOrigin::Local)
-        .map(|t| DepRoot {
-            name: t.name.to_string(),
-            path: if t.from.is_empty() {
-                None
-            } else {
-                Some(t.from.to_string())
-            },
-        })
-        .collect();
+    req.dep_roots = pac.generation_deps.clone();
     req
 }
 
@@ -454,6 +441,35 @@ mod tests {
         );
         let req2 = request_from_pac(&pac2, SourceInfo::inline());
         assert!(req2.window_fit());
+    }
+
+    #[test]
+    fn ui_dependencies_survive_native_target_selection() {
+        let config = auto_ace_config::config::AutoConfig::new(
+            r#"
+name: "demo"
+scene: "ui"
+render: "rust"
+dep components {
+    path: "../components"
+}
+"#,
+        )
+        .unwrap();
+        let mut pac = Pac::new(config);
+        let mut native_targets = pac
+            .targets
+            .iter()
+            .cloned()
+            .map(|target| (target.name.clone(), target))
+            .collect();
+        pac.targets = auto_man_core::assemble_major_targets(&mut native_targets);
+        assert!(pac.targets.is_empty());
+
+        let request = request_from_pac(&pac, SourceInfo::inline());
+        assert_eq!(request.dep_roots.len(), 1);
+        assert_eq!(request.dep_roots[0].name, "components");
+        assert_eq!(request.dep_roots[0].path.as_deref(), Some("../components"));
     }
 
     /// R3-03：input_sources 用请求自身 front 解析（front 声明优先、递归、
