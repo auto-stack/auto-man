@@ -20,6 +20,8 @@ use serde::Serialize;
 
 use auto_man_install::contract::*;
 use auto_man_install::service::{default_catalog_path, default_state_dir, InstallService};
+#[cfg(windows)]
+use auto_man_install::provider::pacs;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
@@ -259,9 +261,37 @@ pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Op
         Err(m) => return usage(m),
     };
     let svc = service();
-    let plan = match svc.plan(&PlanRequest { op, id, scope }) {
+    let request = PlanRequest { op, id, scope };
+    let plan = match svc.plan(&request) {
         Ok(p) => p,
         Err(e) => return fail(e),
+    };
+    if !yes && !std::io::stdin().is_terminal() {
+        eprintln!("refused: no terminal to confirm; pass --yes");
+        return EXIT_FAILED;
+    }
+    #[cfg(windows)]
+    let plan = if !yes && op == Op::Install && plan.target.provider == pacs::PROVIDER {
+        match pacs::configured_root(&svc.store.dir) {
+            Ok(None) => {
+                let root = match prompt_install_root() {
+                    Ok(root) => root,
+                    Err(e) => return fail(e),
+                };
+                if plan.install_path.as_deref().and_then(std::path::Path::parent) == Some(root.as_path()) {
+                    plan
+                } else {
+                    match svc.plan_at(&request, Some(&root)) {
+                        Ok(plan) => plan,
+                        Err(e) => return fail(e),
+                    }
+                }
+            }
+            Ok(Some(_)) => plan,
+            Err(e) => return fail(e),
+        }
+    } else {
+        plan
     };
     if !yes {
         let v = serde_json::to_value(&plan).unwrap_or_default();
@@ -276,9 +306,8 @@ pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Op
             v["target"]["scope"].as_str().unwrap_or("?"),
             if v["requires_elevation"].as_bool().unwrap_or(false) { ", requires elevation" } else { "" }
         );
-        if !std::io::stdin().is_terminal() {
-            eprintln!("refused: no terminal to confirm; pass --yes");
-            return EXIT_FAILED;
+        if let Some(path) = &plan.install_path {
+            eprintln!("Install to: {}", path.display());
         }
         eprint!("proceed? [y/N] ");
         let mut answer = String::new();
@@ -298,6 +327,52 @@ pub fn run_app(id: String, op: String, scope: Option<String>, yes: bool, key: Op
     let code = task_exit(&task);
     emit(&task, format);
     code
+}
+
+#[cfg(windows)]
+fn prompt_install_root() -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let ask = |prompt: &str| -> Result<String> {
+        eprint!("{prompt}");
+        std::io::stderr().flush().map_err(|e| InstallError::new(Code::ReadFailed, e.to_string()))?;
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).map_err(|e| InstallError::new(Code::ReadFailed, e.to_string()))? == 0 {
+            return Err(InstallError::new(Code::Interrupted, "installation cancelled"));
+        }
+        Ok(line.trim().to_owned())
+    };
+    let drives = pacs::drives();
+    let default = pacs::default_root()?;
+    let default_drive = pacs::drive_letter(&default).filter(|drive| drives.contains(drive))
+        .or_else(|| drives.first().copied())
+        .ok_or_else(|| InstallError::new(Code::ReadFailed, "no local fixed drive is available"))?;
+    let options = drives.iter().map(|drive| format!("{drive}:")).collect::<Vec<_>>().join(", ");
+    let drive = loop {
+        let answer = ask(&format!("AutoPacs install drive ({options}) [{default_drive}:]: "))?;
+        if answer.is_empty() {
+            break default_drive;
+        }
+        let letter = answer.trim_end_matches(':').to_ascii_uppercase();
+        if let Some(drive) = letter.chars().next().filter(|d| letter.len() == 1 && drives.contains(d)) {
+            break drive;
+        }
+        eprintln!("Enter one of the listed drive letters.");
+    };
+    let suggested = if pacs::drive_letter(&default) == Some(drive) {
+        default
+    } else {
+        PathBuf::from(format!(r"{drive}:\Auto\Apps"))
+    };
+    loop {
+        let answer = ask(&format!("AutoPacs install directory [{}]: ", suggested.display()))?;
+        let directory = if answer.is_empty() { suggested.clone() } else { PathBuf::from(answer.trim_matches('"')) };
+        if pacs::drive_letter(&directory) == Some(drive) && pacs::validate_root(&directory).is_ok() {
+            return Ok(directory);
+        }
+        eprintln!("Enter an absolute directory on {drive}:.");
+    }
 }
 
 /// Whether a run failed: one of the tasks waiting for it ended failed or

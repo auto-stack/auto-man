@@ -2,8 +2,8 @@
 //! worker that drives queued tasks. UI-free; the CLI and the graphical host
 //! both call this.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::catalog::{self, Target};
@@ -138,6 +138,32 @@ impl InstallService {
         catalog::load_catalog(&self.catalog_path)
     }
 
+    fn catalog_for(&self, id: Option<&str>) -> Result<Catalog> {
+        let host = self.catalog();
+        if id.is_some_and(|id| host.as_ref().is_ok_and(|catalog| catalog.items.iter().any(|item| item.id == id))) {
+            return host;
+        }
+        let Some(pacs) = provider::find(&self.providers, provider::pacs::PROVIDER) else { return host };
+        let mut catalog = match host {
+            Ok(catalog) => catalog,
+            Err(e) if e.code == Code::ReadFailed && std::env::var_os("AUTO_INSTALL_CATALOG").is_none()
+                && self.catalog_path == self.store.dir.join("catalog.json") && matches!(self.catalog_path.try_exists(), Ok(false))
+                && (id.is_some() || pacs.catalog_enabled()) =>
+            {
+                Catalog { schema: CATALOG_SCHEMA.into(), revision: "no-host-catalog".into(), items: Vec::new() }
+            }
+            Err(e) => return Err(e),
+        };
+        if id.is_none() && !pacs.catalog_enabled() {
+            return Ok(catalog);
+        }
+        let Some(native) = pacs.catalog_source()? else { return Ok(catalog) };
+        let host_ids: BTreeSet<_> = catalog.items.iter().map(|item| item.id.clone()).collect();
+        catalog.items.extend(native.items.into_iter().filter(|item| !host_ids.contains(&item.id)));
+        catalog.revision = format!("{}:{}", catalog.revision, native.revision);
+        Ok(catalog)
+    }
+
     /// The provider that reads back actual state on this target.
     fn active_provider(&self) -> Result<&dyn InstallProvider> {
         self.providers.first().map(|p| p.as_ref()).ok_or_else(|| {
@@ -165,7 +191,21 @@ impl InstallService {
     pub fn inventory(&self) -> Result<Inventory> {
         let p = self.active_provider()?;
         let provider_id = p.id();
-        let mut entries = p.inventory()?;
+        let native = provider::find(&self.providers, provider::pacs::PROVIDER)
+            .filter(|native| native.id() != provider_id)
+            .map(InstallProvider::inventory)
+            .transpose()?
+            .unwrap_or_default();
+        let mut notes = Vec::new();
+        let mut entries = match p.inventory() {
+            Ok(entries) => entries,
+            Err(e) if !native.is_empty() => {
+                notes.push(format!("{provider_id}: {}", e.message));
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
+        entries.extend(native);
         let managed = self.managed_set()?;
         for e in &mut entries {
             // A host manager that cannot tell who installed an entry still
@@ -187,7 +227,7 @@ impl InstallService {
             platform: self.target.platform.clone(),
             state_token: digest(&[provider_id, &fingerprint.join(",")]),
             entries,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -230,7 +270,7 @@ impl InstallService {
     /// Catalog joined with actual state: what can be searched, what is
     /// installed, and which actions are really available.
     pub fn catalog_view(&self, query: &str) -> Result<CatalogView> {
-        let catalog = self.catalog()?;
+        let catalog = self.catalog_for(None)?;
         let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
         let need_inventory = catalog.items.iter().any(|i| self.target.select(i).is_some());
         let inventory = if need_inventory { Some(self.inventory()?) } else { None };
@@ -260,13 +300,17 @@ impl InstallService {
             })
             .map(|(i, _)| i)
             .collect();
-        let mappings: Vec<&Mapping> =
-            wanted.iter().filter_map(|i| entries[*i].mapping.as_ref()).collect();
-        
-        if !mappings.is_empty() {
+        let mut groups = BTreeMap::<String, Vec<usize>>::new();
+        for index in wanted {
+            if let Some(mapping) = &entries[index].mapping {
+                groups.entry(mapping.provider.clone()).or_default().push(index);
+            }
+        }
+        for indexes in groups.into_values() {
+            let mappings: Vec<_> = indexes.iter().filter_map(|i| entries[*i].mapping.as_ref()).collect();
             let observed = self.provider_for(mappings[0])?.catalog_state(&mappings)?;
-            for (index, state) in wanted.iter().zip(observed) {
-                let entry = &mut entries[*index];
+            for (index, state) in indexes.into_iter().zip(observed) {
+                let entry = &mut entries[index];
                 entry.installed = state;
                 if entry.installed.is_some() {
                     entry.actions.retain(|op| *op != Op::Install);
@@ -339,7 +383,11 @@ impl InstallService {
     /// Produce a preview. Writes only inside the state directory; never
     /// downloads or builds.
     pub fn plan(&self, req: &PlanRequest) -> Result<Plan> {
-        let catalog = self.catalog()?;
+        self.plan_at(req, None)
+    }
+
+    pub fn plan_at(&self, req: &PlanRequest, root: Option<&Path>) -> Result<Plan> {
+        let catalog = self.catalog_for(Some(&req.id))?;
         let item = catalog.items.iter().find(|i| i.id == req.id).ok_or_else(|| {
             InstallError::new(Code::UnknownId, format!("`{}` is not in the catalog", req.id))
         })?;
@@ -401,7 +449,7 @@ impl InstallService {
             }
             _ => {}
         }
-        let resolution = provider.resolve(req.op, mapping, &observed)?;
+        let resolution = provider.resolve_at(req.op, mapping, &observed, root)?;
         let now = now_ms();
         let state_token = self.state_token(provider.id(), &mapping.package_id, mapping.scope, &observed, &catalog);
         let plan = Plan {
@@ -423,6 +471,7 @@ impl InstallService {
             catalog_revision: catalog.revision.clone(),
             estimated_download_bytes: resolution.estimated_download_bytes,
             requires_elevation: resolution.requires_elevation,
+            install_path: resolution.install_path.clone(),
             created_at_ms: now,
             expires_at_ms: now + self.plan_ttl_ms,
             mapping: mapping.clone(),
@@ -493,7 +542,7 @@ impl InstallService {
                 let provider = self.provider_for(&plan.mapping)?;
                 let observed = provider.observe(&plan.mapping)?;
                 // Bind the re-check to the catalog the plan was made from.
-                let catalog = self.catalog()?;
+                let catalog = self.catalog_for(Some(&plan.id))?;
                 if catalog.revision != plan.catalog_revision {
                     return Err(InstallError::new(
                         Code::StateChanged,
@@ -513,6 +562,19 @@ impl InstallService {
                         format!("the state of `{}` changed since preview `{plan_id}`; run plan again", plan.id),
                     ));
                 }
+                let task_state_token = if plan.op == Op::Install {
+                    provider.prepare_install(&plan.resolution)?;
+                    let after_prepare = provider.observe(&plan.mapping)?;
+                    self.state_token(
+                        provider.id(),
+                        &plan.mapping.package_id,
+                        plan.mapping.scope,
+                        &after_prepare,
+                        &catalog,
+                    )
+                } else {
+                    plan.state_token.clone()
+                };
                 let now = now_ms();
                 let task_id = new_id("job");
                 let task = Task {
@@ -526,10 +588,11 @@ impl InstallService {
                     title: plan.title.clone(),
                     target: plan.target.clone(),
                     state: TaskState::Queued,
+                    target_version: plan.target_version.clone().filter(|_| plan.target.provider == provider::pacs::PROVIDER),
                     created_at_ms: now,
                     updated_at_ms: now,
                     attempts: 0,
-                    state_token: Some(plan.state_token.clone()),
+                    state_token: Some(task_state_token),
                     before: None,
                     after: None,
                     outcome: None,
@@ -710,7 +773,7 @@ impl InstallService {
         // The profile lock now protects the actual write, possibly long
         // after submission. Never apply a stored resolution to a new target.
         let checked = provider.observe(&mapping).and_then(|obs| {
-            let catalog = self.catalog()?;
+            let catalog = self.catalog_for(Some(&task.id))?;
             let token = self.state_token(provider.id(), &mapping.package_id, mapping.scope, &obs, &catalog);
             let writable = match (task.op, &obs.installed) {
                 (Op::Install, None) => true,

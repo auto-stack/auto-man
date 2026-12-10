@@ -191,6 +191,7 @@ impl WingetProvider {
             catalog_id: None,
             version: entry.display_version.clone(),
             display_name: Some(entry.display_name.clone()),
+            install_path: None,
             ownership: Ownership::External,
             actions: vec![Op::Update, Op::Uninstall],
         })
@@ -314,6 +315,7 @@ impl WingetProvider {
             catalog_id: None,
             version: None,
             display_name: None,
+            install_path: None,
             ownership: Ownership::External,
             actions: Vec::new(),
         });
@@ -396,6 +398,7 @@ impl InstallProvider for WingetProvider {
                     catalog_id: None,
                     version: None,
                     display_name: None,
+                    install_path: None,
                     ownership: Ownership::External,
                     actions: Vec::new(),
                 })
@@ -429,6 +432,7 @@ impl InstallProvider for WingetProvider {
             target_version: Some(target.clone()),
             estimated_download_bytes: None,
             requires_elevation: false,
+            install_path: None,
             detail: serde_json::json!({ "target_version": target }),
         })
     }
@@ -539,6 +543,7 @@ fn raw_entry(prefix: &str, key: &str, e: &ArpEntry, scope: Scope) -> InstalledEn
         catalog_id: None,
         version: e.display_version.clone(),
         display_name: Some(e.display_name.clone()),
+        install_path: None,
         ownership: Ownership::External,
         actions: Vec::new(),
     }

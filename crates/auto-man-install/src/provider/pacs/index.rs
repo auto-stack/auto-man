@@ -1,0 +1,486 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+
+use base64::prelude::*;
+use reqwest::blocking::Client;
+use ring::{digest, signature};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+use crate::contract::*;
+use crate::store::{write_atomic, ProfileLock, LOCK_TIMEOUT};
+
+pub const PROVIDER: &str = "auto-pacs";
+const ORIGIN: &str = "https://pacs.auto-lang.cn";
+const PREVIEW_KEY_ID: &str = "preview-20261210";
+const PREVIEW_KEY: &str = "+CUHS+w3/Tk4jqw9l+EUx11bX/Dcy0fTa+K1FgIm1WA=";
+const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeRequirement {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub source_commit: String,
+    pub url: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub archive: String,
+    pub manifest_path: String,
+    pub entrypoint: String,
+    pub runtime_requirements: Vec<RuntimeRequirement>,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    schema: String,
+    key_id: String,
+    payload_b64: String,
+    signature_b64: String,
+}
+
+#[derive(Deserialize)]
+struct Payload {
+    schema: String,
+    channel: String,
+    sequence: u64,
+    expires_at: String,
+    artifacts: Vec<Artifact>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Accepted {
+    sequence: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct Key {
+    key_id: String,
+    public_key_b64: String,
+}
+
+#[derive(Clone, Copy)]
+enum Channel {
+    Preview,
+    Stable,
+}
+
+impl Channel {
+    fn current() -> Self {
+        if std::env::var("AUTO_PACS_PREVIEW").as_deref() == Ok("1") {
+            Self::Preview
+        } else {
+            Self::Stable
+        }
+    }
+
+    fn route(self) -> &'static str {
+        match self {
+            Self::Preview => "preview",
+            Self::Stable => "stable",
+        }
+    }
+
+    fn key(self, profile: &Path) -> Result<Key> {
+        match self {
+            Self::Preview => Ok(Key {
+                key_id: PREVIEW_KEY_ID.into(),
+                public_key_b64: PREVIEW_KEY.into(),
+            }),
+            Self::Stable => read_json(&profile.join("pacs-trust.json"))?.ok_or_else(|| {
+                InstallError::new(
+                    Code::ProviderUnavailable,
+                    "AutoPacs official signing key is not configured",
+                )
+            }),
+        }
+    }
+}
+
+pub fn enabled(profile: &Path) -> bool {
+    matches!(Channel::current(), Channel::Preview) || profile.join("pacs-trust.json").is_file()
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(InstallError::new(
+                Code::ReadFailed,
+                format!("cannot read {}: {e}", path.display()),
+            ))
+        }
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+        InstallError::new(
+            Code::CorruptState,
+            format!("invalid {}: {e}", path.display()),
+        )
+    })
+}
+
+pub fn client() -> Result<Client> {
+    Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(180))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            match attempt.url().host_str() {
+                Some(
+                    "pacs.auto-lang.cn"
+                    | "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com",
+                ) if attempt.url().scheme() == "https" && attempt.previous().len() < 5 => {
+                    attempt.follow()
+                }
+                _ => attempt.error("unexpected AutoPacs redirect"),
+            }
+        }))
+        .build()
+        .map_err(network)
+}
+
+pub fn network(e: reqwest::Error) -> InstallError {
+    InstallError::new(
+        Code::ProviderUnavailable,
+        format!("AutoPacs HTTPS request failed: {e}"),
+    )
+}
+
+fn invalid(message: impl Into<String>) -> InstallError {
+    InstallError::new(Code::InvalidSchema, message)
+}
+
+pub fn is_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+pub fn is_hex(s: &str, length: usize) -> bool {
+    s.len() == length
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|part| {
+            let base = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+            let device = matches!(
+                base.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            ) || (base.starts_with("COM") || base.starts_with("LPT"))
+                && matches!(
+                    base.get(3..),
+                    Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+                );
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !device
+                && !part.chars().any(|c| {
+                    c.is_control() || matches!(c, '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*')
+                })
+        })
+}
+
+fn verify(
+    raw: &[u8],
+    channel: Channel,
+    key: &Key,
+    now: OffsetDateTime,
+) -> Result<(Payload, String)> {
+    let envelope: Envelope = serde_json::from_slice(raw)
+        .map_err(|e| invalid(format!("invalid AutoPacs envelope: {e}")))?;
+    if envelope.schema != "auto-pacs-index-envelope/1" || envelope.key_id != key.key_id {
+        return Err(invalid("untrusted AutoPacs envelope schema or key ID"));
+    }
+    let decode = |value: &str| {
+        BASE64_STANDARD
+            .decode(value)
+            .map_err(|_| invalid("invalid AutoPacs base64"))
+    };
+    let public_key = decode(&key.public_key_b64)?;
+    let payload_bytes = decode(&envelope.payload_b64)?;
+    let signature_bytes = decode(&envelope.signature_b64)?;
+    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
+        .verify(&payload_bytes, &signature_bytes)
+        .map_err(|_| invalid("AutoPacs index signature did not verify"))?;
+
+    let payload: Payload = serde_json::from_slice(&payload_bytes)
+        .map_err(|e| invalid(format!("invalid AutoPacs payload: {e}")))?;
+    let expiry = OffsetDateTime::parse(&payload.expires_at, &Rfc3339)
+        .map_err(|_| invalid("invalid AutoPacs expiry"))?;
+    // The published preview fixture uses the stable payload schema and channel.
+    // Its URL, signing key and replay state are still distinct from stable.
+    let valid_channel = payload.channel == "stable"
+        || matches!(channel, Channel::Preview) && payload.channel == "preview";
+    if payload.schema != "auto-pacs-index/1"
+        || !valid_channel
+        || !(1..=9_007_199_254_740_991).contains(&payload.sequence)
+        || payload.expires_at.len() != 20
+        || !payload.expires_at.ends_with('Z')
+        || now >= expiry
+    {
+        return Err(invalid(
+            "AutoPacs index schema, sequence, channel or expiry is invalid",
+        ));
+    }
+
+    let mut seen = BTreeSet::new();
+    for entry in &payload.artifacts {
+        let url = reqwest::Url::parse(&entry.url)
+            .map_err(|_| invalid("invalid AutoPacs artifact URL"))?;
+        let segments = url
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if !is_id(&entry.id)
+            || !valid_path(&entry.id)
+            || Version::parse(&entry.version).is_err()
+            || entry.os.is_empty()
+            || entry.arch.is_empty()
+            || entry.archive != "zip"
+            || !(1..=MAX_ARCHIVE_BYTES).contains(&entry.bytes)
+            || !is_hex(&entry.source_commit, 40)
+            || !is_hex(&entry.sha256, 64)
+            || !valid_path(&entry.manifest_path)
+            || !valid_path(&entry.entrypoint)
+            || !entry.manifest_path.starts_with("payload/")
+            || !entry.entrypoint.starts_with("payload/")
+            || entry.manifest_path == entry.entrypoint
+            || url.scheme() != "https"
+            || url.host_str() != Some("github.com")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || segments.len() != 6
+            || segments[2..4] != ["releases", "download"]
+            || segments[4].is_empty()
+            || !segments[5].ends_with(".zip")
+            || !seen.insert((&entry.id, &entry.version, &entry.os, &entry.arch))
+        {
+            return Err(invalid(format!(
+                "invalid or duplicate artifact in AutoPacs index: {}",
+                entry.id
+            )));
+        }
+    }
+    Ok((
+        payload,
+        hex::encode(digest::digest(&digest::SHA256, &payload_bytes)),
+    ))
+}
+
+pub struct Index {
+    pub source: String,
+    pub revision: String,
+    artifacts: Vec<Artifact>,
+}
+
+impl Index {
+    pub fn fetch(profile: &Path) -> Result<Self> {
+        let channel = Channel::current();
+        let key = channel.key(profile)?;
+        let source = format!("{ORIGIN}/v1/{}/index.json", channel.route());
+        let response = client()?
+            .get(&source)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(network)?;
+        if response.url().as_str() != source {
+            return Err(invalid("AutoPacs redirected the signed index URL"));
+        }
+        let mut raw = Vec::new();
+        response
+            .take(MAX_INDEX_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| {
+                InstallError::new(
+                    Code::ReadFailed,
+                    format!("cannot read signed AutoPacs index: {e}"),
+                )
+            })?;
+        if raw.len() as u64 > MAX_INDEX_BYTES {
+            return Err(invalid("AutoPacs index exceeds the size limit"));
+        }
+        let (payload, sha256) = verify(&raw, channel, &key, OffsetDateTime::now_utc())?;
+        let path = profile.join(format!("pacs-{}-sequence.json", channel.route()));
+        accept_sequence(&path, payload.sequence, &sha256)?;
+        Ok(Self {
+            source,
+            revision: format!("pacs-{}-{}-{sha256}", channel.route(), payload.sequence),
+            artifacts: payload.artifacts,
+        })
+    }
+
+    pub fn catalog(&self) -> Catalog {
+        let mut items = BTreeMap::new();
+        let mut latest = BTreeMap::<_, (Version, &Artifact)>::new();
+        for artifact in &self.artifacts {
+            let version = Version::parse(&artifact.version).expect("validated version");
+            let key = (&artifact.id, &artifact.os, &artifact.arch);
+            let slot = latest
+                .entry(key)
+                .or_insert_with(|| (version.clone(), artifact));
+            if version > slot.0 {
+                *slot = (version, artifact);
+            }
+        }
+        for (_, artifact) in latest.into_values() {
+            let item = items.entry(&artifact.id).or_insert_with(|| CatalogItem {
+                id: artifact.id.clone(),
+                title: artifact.title.clone(),
+                summary: artifact.summary.clone(),
+                keywords: Vec::new(),
+                item_kind: ItemKind::Application,
+                mappings: Vec::new(),
+            });
+            item.mappings.push(Mapping {
+                provider: PROVIDER.into(),
+                package_id: artifact.id.clone(),
+                source: Some(self.source.clone()),
+                scope: Scope::User,
+                platform: Some(Platform {
+                    os: artifact.os.clone(),
+                    arch: artifact.arch.clone(),
+                    distro: None,
+                }),
+                support: Support {
+                    install: true,
+                    update: false,
+                    uninstall: false,
+                },
+                version: Some(artifact.version.clone()),
+            });
+        }
+        Catalog {
+            schema: CATALOG_SCHEMA.into(),
+            revision: self.revision.clone(),
+            items: items.into_values().collect(),
+        }
+    }
+
+    pub fn select(&self, id: &str, version: &str) -> Result<&Artifact> {
+        self.artifacts
+            .iter()
+            .find(|entry| {
+                entry.id == id
+                    && entry.version == version
+                    && entry.os == std::env::consts::OS
+                    && entry.arch == std::env::consts::ARCH
+            })
+            .ok_or_else(|| {
+                InstallError::new(
+                    Code::StateChanged,
+                    format!("AutoPacs no longer offers {id} {version} for this target"),
+                )
+            })
+    }
+}
+
+fn accept_sequence(path: &Path, sequence: u64, sha256: &str) -> Result<()> {
+    let _lock = ProfileLock::acquire(&path.with_extension("lock"), LOCK_TIMEOUT)?;
+    let previous: Option<Accepted> = read_json(path)?;
+    if let Some(old) = previous {
+        if old.sequence == sequence && old.sha256 == sha256 {
+            return Ok(());
+        }
+        if old.sequence >= sequence {
+            return Err(InstallError::new(
+                Code::StateChanged,
+                "AutoPacs index sequence went backwards or was reused",
+            ));
+        }
+    }
+    let accepted = Accepted {
+        sequence,
+        sha256: sha256.to_owned(),
+    };
+    write_atomic(
+        path,
+        &serde_json::to_vec(&accepted).map_err(|e| invalid(e.to_string()))?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    use super::*;
+
+    #[test]
+    fn signature_and_expiry_gate_signed_bytes() {
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
+        let key = Key {
+            key_id: "test".into(),
+            public_key_b64: BASE64_STANDARD.encode(signer.public_key().as_ref()),
+        };
+        let payload = br#"{"schema":"auto-pacs-index/1","channel":"stable","sequence":1,"expires_at":"2026-12-24T06:16:08Z","artifacts":[]}"#;
+        let mut envelope = serde_json::json!({
+            "schema": "auto-pacs-index-envelope/1",
+            "key_id": key.key_id,
+            "payload_b64": BASE64_STANDARD.encode(payload),
+            "signature_b64": BASE64_STANDARD.encode(signer.sign(payload).as_ref()),
+        });
+        let now = OffsetDateTime::parse("2026-12-24T06:16:07Z", &Rfc3339).unwrap();
+        let encoded = serde_json::to_vec(&envelope).unwrap();
+        assert!(verify(&encoded, Channel::Stable, &key, now).is_ok());
+        assert!(verify(
+            &encoded,
+            Channel::Stable,
+            &key,
+            now + time::Duration::SECOND
+        )
+        .is_err());
+        envelope["payload_b64"] = BASE64_STANDARD
+            .encode([payload.as_slice(), b" "].concat())
+            .into();
+        assert!(verify(
+            &serde_json::to_vec(&envelope).unwrap(),
+            Channel::Stable,
+            &key,
+            now
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn sequence_readback_preserves_latest_accepted_payload() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("sequence.json");
+        accept_sequence(&path, 2, "accepted").unwrap();
+        accept_sequence(&path, 2, "accepted").unwrap();
+        assert!(accept_sequence(&path, 1, "old").is_err());
+        assert!(accept_sequence(&path, 2, "changed").is_err());
+        assert_eq!(
+            read_json::<Accepted>(&path).unwrap().unwrap().sha256,
+            "accepted"
+        );
+        accept_sequence(&path, 3, "new").unwrap();
+    }
+}

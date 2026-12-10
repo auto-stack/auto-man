@@ -198,6 +198,7 @@ impl NixProvider {
                     catalog_id: None,
                     version: v.get("version").and_then(Value::as_str).map(str::to_string),
                     display_name: None,
+                    install_path: None,
                     ownership: Ownership::System,
                     actions: Vec::new(),
                 })
@@ -363,7 +364,7 @@ impl InstallProvider for NixProvider {
             detail["attr_path"] = Value::String(element.attr_path.clone());
             detail["store_paths"] = serde_json::to_value(element.store_paths).unwrap_or(Value::Null);
         }
-        Ok(Resolution { target_version: None, estimated_download_bytes: None, requires_elevation: false, detail })
+        Ok(Resolution { detail, ..Resolution::default() })
     }
 
     fn matches_destination(&self, resolution: &Resolution) -> Result<bool> {

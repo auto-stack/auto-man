@@ -329,6 +329,8 @@ pub struct InstalledEntry {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_path: Option<std::path::PathBuf>,
     pub ownership: Ownership,
     /// Actions the provider actually supports for this entry right now.
     pub actions: Vec<Op>,
@@ -422,6 +424,8 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_download_bytes: Option<u64>,
     pub requires_elevation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_path: Option<std::path::PathBuf>,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
     /// Provider-private facts, never serialized to clients.
@@ -490,6 +494,8 @@ pub struct Task {
     pub title: String,
     pub target: ProviderRef,
     pub state: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub attempts: u32,

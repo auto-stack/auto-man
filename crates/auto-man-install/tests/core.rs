@@ -49,6 +49,7 @@ fn entry(package_id: &str, version: &str, ownership: Ownership) -> InstalledEntr
         catalog_id: None,
         version: Some(version.to_string()),
         display_name: None,
+        install_path: None,
         ownership,
         actions: match ownership {
             Ownership::Managed => vec![Op::Update, Op::Uninstall],
@@ -99,6 +100,7 @@ impl InstallProvider for FakeProvider {
             target_version: Some("2.0.0".to_string()),
             estimated_download_bytes: Some(4096),
             requires_elevation: false,
+            install_path: None,
             detail: Value::Null,
         })
     }
@@ -422,6 +424,7 @@ fn seed_in_flight(f: &Fixture, op: Op, package_id: &str, state: TaskState) -> St
         created_at_ms: now,
         updated_at_ms: now,
         attempts: 1,
+        target_version: None,
         state_token: None,
         before: None,
         after: None,

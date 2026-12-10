@@ -1,12 +1,14 @@
 //! Host-manager adapters.
 
 pub mod nix;
+pub mod pacs;
 pub mod winget;
 #[cfg(windows)]
 pub mod registry_win;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 use crate::contract::*;
 
@@ -25,6 +27,8 @@ pub struct Resolution {
     pub target_version: Option<String>,
     pub estimated_download_bytes: Option<u64>,
     pub requires_elevation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_path: Option<PathBuf>,
     /// Provider-private facts the provider wants back in `execute`.
     pub detail: Value,
 }
@@ -45,6 +49,21 @@ pub trait InstallProvider: Send + Sync {
 
     /// Resolve the concrete target of `op` against an observation.
     fn resolve(&self, op: Op, mapping: &Mapping, observed: &Observation) -> Result<Resolution>;
+    fn resolve_at(&self, op: Op, mapping: &Mapping, observed: &Observation, root: Option<&Path>) -> Result<Resolution> {
+        if root.is_some() {
+            return Err(InstallError::new(Code::UnsupportedScope, "this provider owns its installation location"));
+        }
+        self.resolve(op, mapping, observed)
+    }
+    fn prepare_install(&self, _resolution: &Resolution) -> Result<()> {
+        Ok(())
+    }
+    fn catalog_enabled(&self) -> bool {
+        false
+    }
+    fn catalog_source(&self) -> Result<Option<Catalog>> {
+        Ok(None)
+    }
 
     /// Stable destination, independent of mutable inventory or generation.
     /// Providers with a configurable profile must compare its saved identity.
@@ -89,7 +108,7 @@ pub fn default_providers() -> Vec<Box<dyn InstallProvider>> {
     }
     #[cfg(target_os = "windows")]
     {
-        vec![Box::new(winget::WingetProvider::default())]
+        vec![Box::new(winget::WingetProvider::default()), Box::new(pacs::PacsProvider::default())]
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
@@ -122,6 +141,7 @@ pub fn managed_entry(
         catalog_id: None,
         version,
         display_name,
+        install_path: None,
         ownership: Ownership::Managed,
         actions,
     }

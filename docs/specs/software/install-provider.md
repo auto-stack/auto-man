@@ -134,8 +134,17 @@ JSON，`--format text` 为人类摘要。
 |---|---|
 | `AUTO_INSTALL_CATALOG` | 可信目录路径；默认 Linux `/etc/autonix/software-catalog.json`，Windows 状态目录下 `catalog.json` |
 | `AUTO_INSTALL_STATE_DIR` | 状态目录 |
-| `AUTO_INSTALL_PROVIDER` | 指定本目标的适配（`nix`/`winget`）；默认取编译平台，未知值则无适配 |
+| `AUTO_INSTALL_PROVIDER` | 指定本目标的宿主适配（`nix`/`winget`）；默认取编译平台，未知值则无适配 |
 | `AUTO_INSTALL_DISTRO` | 目标 distro 限定 |
+| `AUTO_PACS_PREVIEW=1` | 显式使用 AutoPacs 预览入口与预览公钥 |
+
+### AutoPacs Windows x64 原生预览
+
+已有宿主目录 ID 继续走其声明的提供方。原生包按签名索引中的 ID、版本和目标平台精确匹配。正式入口为 `https://pacs.auto-lang.cn/v1/stable/index.json`，使用 profile 中预置的 `pacs-trust.json`，字段为 `key_id` 和标准 Base64 编码的 32 字节 Ed25519 公钥 `public_key_b64`。联调设置 `AUTO_PACS_PREVIEW=1` 后，CLI 读取同域的 `/v1/preview/index.json`，使用编入 CLI 的预览公钥与独立的防回退记录。
+
+首次交互式安装在最终确认前依次选择盘符和目录。系统盘默认 `%LOCALAPPDATA%\Auto\Apps`，其他盘默认 `<盘符>:\Auto\Apps`。`--yes` 使用已保存的目录或系统默认目录。确认后将路径保存为 profile 内的 `pacs-install-root.json`，应用目录按包 ID 命名。预览和 inventory 的可选 `install_path` 字段回读实际目的地。
+
+安装检查签名、到期时间、索引序号、运行时、ZIP 长度与 SHA-256，并逐项核对清单。ZIP 在激活前清理。同一卷内的暂存目录通过一次重命名发布，安装记录与载荷一起激活。该阶段开放原生安装，更新和卸载待后续验收。
 
 ## 8. 验证锚点
 
@@ -152,4 +161,4 @@ JSON，`--format text` 为人类摘要。
 
 - **双格式目录兼容（`catalog.rs` / `contract.rs`）**：同时支持 `autonix.software-catalog/v1`（Aunix 目标盘 `/etc/autonix/software-catalog.json` 默认发现）与原 `auto-install-catalog/1`，保留 `Scope::System` 只读隔离及拒绝码：`unsupported_action`（如只读项 `install`）、`not_managed`（系统托管项 `firefox` `uninstall`）、`unknown_id`（不在目录项）。
 - **已合入验证**：Windows `auto-man-install` 全套（lib 3/3、core 16/16、nix_adapter 6/6、winget_adapter 5/5）+ `plan006_install_cli` 7/7 + `cmd_install::tests` 3/3；Aunix 26.05 真机 Nix 2.34.9 用户 profile 全生命周期与目标盘 50 条目目录实测全部通过；[auto-os-distro software-baseline](../../../../auto-os-distro/docs/specs/software-baseline.md) 同步记入 SD-02 只读目录边界。
-- **仍留待后续计划**：WinGet 真实写入生命周期与 Windows 双入口（PLAN-008 T-02/T-03、PLAN-007）；签名制品（S3）、套件/环境（S2）、系统级安装。
+- **仍留待后续计划**：WinGet 真实写入生命周期与 Windows 双入口（PLAN-008 T-02/T-03、PLAN-007）；正式签名制品渠道待 AutoPacs PLAN-001 签发；套件/环境（S2）与系统级安装由各自的 Plan 维护。
