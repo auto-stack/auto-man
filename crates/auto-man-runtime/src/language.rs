@@ -1,13 +1,51 @@
-//! 非 UI 语言执行入口（legacy AutoVM 执行臂已于 PLAN-1317 退役）。
+//! 非 UI 语言执行入口（委托已安装的 ACE AV 执行桥）。
 
 use crate::AutoResult;
+use auto_lang_core::{AceEngineChoice, AceOutcome, AceRequest, AceValue};
 
-/// 复位脚本 argv 后，具名拒绝已退役的 legacy AutoVM 文件执行路径。
+fn render_ace_value(v: AceValue) -> String {
+    match v {
+        AceValue::Unit => String::new(),
+        AceValue::Bool(b) => b.to_string(),
+        AceValue::I8(n) => n.to_string(),
+        AceValue::U8(n) => n.to_string(),
+        AceValue::I32(n) => n.to_string(),
+        AceValue::U32(n) => n.to_string(),
+        AceValue::I64(n) => n.to_string(),
+        AceValue::U64(n) => n.to_string(),
+        AceValue::F32(n) => n.to_string(),
+        AceValue::F64(n) => n.to_string(),
+        AceValue::Char(c) => c.to_string(),
+        AceValue::Opaque(kind) => format!("<{kind}>"),
+    }
+}
+
+/// 复位脚本 argv 后，通过已安装的 ACE AV 执行器运行指定 `.at` 文件。
 pub fn run_language_file(path: &str) -> AutoResult<String> {
     auto_lang_core::set_script_args(Vec::new());
-    let _code =
+    let code =
         std::fs::read_to_string(path).map_err(|e| format!("Failed to read file {path}: {e}"))?;
-    Err("ace.run/vm-retired: legacy AutoVM language runner retired by PLAN-1317".into())
+    if !auto_lang_core::ace_executor_installed() {
+        return Err("ace.run/no-executor: ACE executor bridge is not installed".into());
+    }
+    let req = AceRequest::simple(&code);
+    let report = auto_lang_core::run_ace(AceEngineChoice::AceAV, &req);
+    match report.outcome {
+        AceOutcome::Success { value, .. } => Ok(render_ace_value(value)),
+        AceOutcome::Diagnostic {
+            stage,
+            code,
+            message,
+            ..
+        } => Err(format!("{code} ({stage}): {message}").into()),
+        AceOutcome::Denied { code, message } | AceOutcome::HostFailure { code, message } => {
+            Err(format!("{code}: {message}").into())
+        }
+        AceOutcome::ResourceDenied { kind, message } => {
+            Err(format!("ace.resource/{kind}: {message}").into())
+        }
+        AceOutcome::Cancelled => Err("ace.cancelled: execution cancelled".into()),
+    }
 }
 
 #[cfg(test)]
@@ -15,7 +53,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_language_file_resets_script_args_and_reports_vm_retired() {
+    fn run_language_file_resets_script_args_and_requires_executor() {
         let dir = tempfile::tempdir().unwrap();
         let ok = dir.path().join("ok.at");
         std::fs::write(&ok, "return 1\n").unwrap();
@@ -26,7 +64,7 @@ mod tests {
             vec!["previous-invocation-only".to_string()]
         );
         let err = run_language_file(ok.to_str().unwrap()).unwrap_err();
-        assert!(err.to_string().contains("ace.run/vm-retired"), "{err}");
+        assert!(err.to_string().contains("ace.run/no-executor"), "{err}");
         assert!(
             auto_lang_core::script_args().is_empty(),
             "出口不得残留先前 argv"

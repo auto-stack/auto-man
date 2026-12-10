@@ -20,7 +20,7 @@ use auto_lang_core::config::AutoConfig;
 use auto_lang_core::AutoResult;
 use auto_val::Obj;
 
-/// 覆盖值：0 = 按环境/桥自动，1 = 强制 ACE，2 = 强制 legacy。
+/// 覆盖值：0 = 按环境/桥自动，1 = 强制 ACE。
 static OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static ACE_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 static LEGACY_DISPATCHES: AtomicU64 = AtomicU64::new(0);
@@ -29,7 +29,6 @@ static LEGACY_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 pub fn validated_choice() -> AutoResult<ConfigEngineChoice> {
     match OVERRIDE.load(Ordering::Relaxed) {
         1 => return Ok(ConfigEngineChoice::AceAv),
-        2 => return Ok(ConfigEngineChoice::LegacyVm),
         _ => {}
     }
     if let Ok(v) = std::env::var("AUTO_CONFIG_ENGINE") {
@@ -56,11 +55,10 @@ pub fn choice() -> ConfigEngineChoice {
     validated_choice().unwrap_or(ConfigEngineChoice::AceAv)
 }
 
-/// 当前选择的引擎名（`av` / `legacy`），收据与日志用。
+/// 当前选择的引擎名（`av`），收据与日志用。
 pub fn engine_name() -> &'static str {
     match choice() {
         ConfigEngineChoice::AceAv => "av",
-        ConfigEngineChoice::LegacyVm => "legacy",
     }
 }
 
@@ -69,7 +67,6 @@ pub fn set_choice_for_test(choice: Option<ConfigEngineChoice>) {
     let v = match choice {
         None => 0,
         Some(ConfigEngineChoice::AceAv) => 1,
-        Some(ConfigEngineChoice::LegacyVm) => 2,
     };
     OVERRIDE.store(v, Ordering::Relaxed);
 }
@@ -105,9 +102,6 @@ fn note(choice: ConfigEngineChoice) {
         ConfigEngineChoice::AceAv => {
             ACE_DISPATCHES.fetch_add(1, Ordering::Relaxed);
         }
-        ConfigEngineChoice::LegacyVm => {
-            LEGACY_DISPATCHES.fetch_add(1, Ordering::Relaxed);
-        }
     }
 }
 
@@ -138,8 +132,6 @@ mod tests {
         // 显式覆盖优先于环境与桥。
         set_choice_for_test(Some(ConfigEngineChoice::AceAv));
         assert_eq!(engine_name(), "av");
-        set_choice_for_test(Some(ConfigEngineChoice::LegacyVm));
-        assert_eq!(engine_name(), "legacy");
         set_choice_for_test(None);
         // 默认选择 ACE AV（不再静默回退 legacy）。
         assert_eq!(engine_name(), "av");
@@ -149,16 +141,17 @@ mod tests {
     fn p982_engine_observation_counts_real_dispatches() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_observation();
-        set_choice_for_test(Some(ConfigEngineChoice::LegacyVm));
+        std::env::set_var("AUTO_CONFIG_ENGINE", "legacy");
         let err = parse_code("name: \"observed\"\n", &Obj::new())
             .map(|_| ())
-            .expect_err("legacy VM config engine is retired in PLAN-1317");
+            .expect_err("legacy VM config engine is retired");
+        std::env::remove_var("AUTO_CONFIG_ENGINE");
         assert!(
-            format!("{err}").contains("ace.config/vm-retired"),
-            "expected ace.config/vm-retired, got {err}"
+            format!("{err}").contains("ace.config/legacy-retired"),
+            "expected ace.config/legacy-retired, got {err}"
         );
         let obs = observation();
-        assert_eq!(obs.legacy_dispatches, 1, "a legacy dispatch is counted");
+        assert_eq!(obs.legacy_dispatches, 0, "no legacy dispatch is attempted");
         assert_eq!(obs.ace_dispatches, 0, "no ACE dispatch was attempted");
         set_choice_for_test(None);
     }

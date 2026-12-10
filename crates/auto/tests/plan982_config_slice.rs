@@ -99,16 +99,11 @@ fn p982_config_slice_corpus_projections_agree_between_engines() {
         files.len()
     );
 
-    // LegacyVm was retired in PLAN-1317; confirm it returns `ace.config/vm-retired`.
-    let legacy_err = auto_lang_core::config::AutoConfig::from_code_with_engine(
-        "name: \"probe\"\n",
-        &Obj::new(),
-        ConfigEngineChoice::LegacyVm,
-    )
-    .map(|_| ())
-    .expect_err("LegacyVm must refuse after PLAN-1317");
+    // Legacy config engine strings refuse with `ace.config/vm-retired`.
+    let legacy_err = auto_lang_core::ace_config::parse_config_engine("legacy-vm")
+        .expect_err("legacy-vm must refuse");
     assert!(
-        format!("{legacy_err}").contains("ace.config/vm-retired"),
+        legacy_err.contains("ace.config/vm-retired"),
         "expected ace.config/vm-retired refusal, got: {legacy_err}"
     );
 

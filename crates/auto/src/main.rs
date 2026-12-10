@@ -988,31 +988,60 @@ fn real_main(cli: Cli) -> Result<()> {
 
         // ========== Legacy / Dev Tools ==========
         Some(Commands::Parse { code }) => {
-            let _ = code;
-            let err = AutoError::Msg(
-                "ace.cli/vm-retired: legacy AutoVM parse-eval retired by PLAN-1317".into(),
-            );
-            if ai_mode {
-                eprintln!("{}", format_error_json(&err));
-                std::process::exit(1);
+            #[cfg(all(windows, feature = "ace-candidate"))]
+            {
+                match auto_lang_ace_host::parse_source_ast_debug(&code) {
+                    Ok(ast) => {
+                        if ai_mode {
+                            println!(
+                                "{}",
+                                json!({ "status": "ok", "engine": "ace", "ast": ast })
+                            );
+                        } else {
+                            println!("{ast}");
+                        }
+                        return Ok(());
+                    }
+                    Err(msg) => {
+                        let err = AutoError::Msg(format!("ace.parse/diagnostic: {msg}"));
+                        if ai_mode {
+                            eprintln!("{}", format_error_json(&err));
+                            std::process::exit(1);
+                        }
+                        return Err(to_miette_err(err));
+                    }
+                }
             }
-            return Err(to_miette_err(err));
-        }
-        Some(Commands::Eval { code: _ }) => {
-            let err = AutoError::Msg(
-                "ace.cli/vm-retired: legacy AutoVM expression evaluation retired by PLAN-1317"
-                    .into(),
-            );
-            if ai_mode {
-                eprintln!("{}", format_error_json(&err));
-                std::process::exit(1);
+            #[cfg(not(all(windows, feature = "ace-candidate")))]
+            {
+                let _ = code;
+                let err = AutoError::Msg(
+                    "ace.cli/no-ace-host: auto parse requires the ace-candidate feature".into(),
+                );
+                if ai_mode {
+                    eprintln!("{}", format_error_json(&err));
+                    std::process::exit(1);
+                }
+                return Err(to_miette_err(err));
             }
-            return Err(to_miette_err(err));
         }
-        Some(Commands::OldRepl) => {
-            return Err(miette::miette!(
-                "ace.cli/vm-retired: legacy AutoVM REPL retired by PLAN-1317"
-            ));
+        Some(Commands::Eval { code }) => {
+            #[cfg(feature = "ace-candidate")]
+            {
+                return crate::ace_candidate::run_req_one_shot(ai_mode, &code);
+            }
+            #[cfg(not(feature = "ace-candidate"))]
+            {
+                let _ = code;
+                let err = AutoError::Msg(
+                    "ace.cli/no-ace-host: auto eval requires the ace-candidate feature".into(),
+                );
+                if ai_mode {
+                    eprintln!("{}", format_error_json(&err));
+                    std::process::exit(1);
+                }
+                return Err(to_miette_err(err));
+            }
         }
         Some(Commands::Config { path }) => {
             let code = std::fs::read_to_string(path.as_str()).map_err(|e| {
@@ -1222,15 +1251,21 @@ fn real_main(cli: Cli) -> Result<()> {
             } else {
                 #[cfg(feature = "ace-candidate")]
                 {
-                    if crate::ace_candidate::selected() {
-                        crate::ace_candidate::run_debug(ai_mode, &file)?;
-                        return Ok(());
+                    if crate::ace_candidate::legacy_explicitly_requested() {
+                        return Err(miette::miette!(
+                            "ace.cli/vm-retired: legacy AutoVM debugger retired by PLAN-1317"
+                        ));
                     }
+                    crate::ace_candidate::run_debug(ai_mode, &file)?;
+                    return Ok(());
                 }
-                let _ = file;
-                return Err(miette::miette!(
-                    "ace.cli/vm-retired: legacy AutoVM debugger retired by PLAN-1317"
-                ));
+                #[cfg(not(feature = "ace-candidate"))]
+                {
+                    let _ = file;
+                    return Err(miette::miette!(
+                        "ace.cli/no-ace-host: auto debug requires the ace-candidate feature"
+                    ));
+                }
             }
         }
 

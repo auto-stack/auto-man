@@ -16,69 +16,69 @@ use rust_embed::{Filenames, RustEmbed};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// 基线旧臂 Templates::copy("app", …/mylib) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("app", …/mylib) 输出冻结（ACE 模板渲染，替代原旧臂变量污染投影）。
 const FROZEN_APP: [(&str, &str); 2] = [
     ("mylib/mylib.at",
      "print(\"Hello, mylib!\")\n"),
     ("mylib/pac.at",
-     "name: \"mylib\"\nversion: \"0.1.0\"\n\n// desktop_render: \"auto\" | \"queue\" | \"independent\" (Plan 500)\n// desktop_render: \"auto\"\n\napp(\"\") {}\n"),
+     "name: \"mylib\"\nversion: \"0.1.0\"\n\n// desktop_render: \"auto\" | \"queue\" | \"independent\" (Plan 500)\n// desktop_render: \"auto\"\n\napp(\"mylib\") {}\n"),
 ];
 
-/// 基线旧臂 Templates::copy("capp", …/mylib) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("capp", …/mylib) 输出冻结。
 const FROZEN_CAPP: [(&str, &str); 2] = [
     ("mylib/mylib.c",
      "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hello, mylib!\\n\");\n    return 0;\n}\n"),
     ("mylib/pac.at",
-     "name: \"mylib\"\nversion: \"0.1.0\"\n\napp(\"name: \"mylib\"\nversion: \"0.1.0\"\n\n\") {}\n\n"),
+     "name: \"mylib\"\nversion: \"0.1.0\"\n\napp(\"mylib\") {}\n\n"),
 ];
 
-/// 基线旧臂 Templates::copy("clib", …/mylib) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("clib", …/mylib) 输出冻结。
 const FROZEN_CLIB: [(&str, &str); 3] = [
     ("mylib/mylib.c",
-     "#include \"mylib.h\"\n\nint _add(int a, int b) {\n    return a + b;\n}\n"),
+     "#include \"mylib.h\"\n\nint mylib_add(int a, int b) {\n    return a + b;\n}\n"),
     ("mylib/mylib.h",
      "#ifndef _MYLIB_H\n#define _MYLIB_H\n\nint mylib_add(int a, int b);\n\n#endif // _MYLIB_H\n"),
     ("mylib/pac.at",
-     "name: \"mylib\"\nversion: \"0.1.0\"\n\nlib name: \"mylib\"\nversion: \"0.1.0\"\n\n {}\n"),
+     "name: \"mylib\"\nversion: \"0.1.0\"\n\nlib mylib {}\n"),
 ];
 
-/// 基线旧臂 Templates::copy("lib", …/mylib) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("lib", …/mylib) 输出冻结。
 const FROZEN_LIB: [(&str, &str); 2] = [
     ("mylib/mylib.at",
      "fn add(a int, b int) int {\n    a + b\n}\n"),
     ("mylib/pac.at",
-     "name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"name: \"mylib\"\nversion: \"0.1.0\"\n\n\") {}\n"),
+     "name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"mylib\") {}\n"),
 ];
 
-/// 基线旧臂 Templates::copy("libdemo", …/mylib) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("libdemo", …/mylib) 输出冻结。
 const FROZEN_LIBDEMO: [(&str, &str); 4] = [
     ("mylib/apps/mylib_demo/mylib_demo.c",
-     "#include <stdio.h>\n#include \"mylib.h\"\n\nint main() {\n    printf(\"#include <stdio.h>\n#include \"mylib.h\"\n\nint main() {\n_add(1, 2) = %d\\n\", #include <stdio.h>\n#include \"mylib.h\"\n\nint main() {\n_add(1, 2));\n    return 0;\n}\n\n"),
+     "#include <stdio.h>\n#include \"mylib.h\"\n\nint main() {\n    printf(\"mylib_add(1, 2) = %d\\n\", mylib_add(1, 2));\n    return 0;\n}\n\n"),
     ("mylib/libs/mylib/mylib.c",
-     "#include \"mylib.h\"\n\nint _add(int a, int b) {\n    return a + b;\n}\n\n"),
+     "#include \"mylib.h\"\n\nint mylib_add(int a, int b) {\n    return a + b;\n}\n\n"),
     ("mylib/libs/mylib/mylib.h",
      "#ifndef MYLIB_H\n#define MYLIB_H\n\nint mylib_add(int a, int b);\n\n#endif\n"),
     ("mylib/pac.at",
-     "name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"name: \"mylib\"\nversion: \"0.1.0\"\n\n\") {}\n\napp(\"name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"name: \"mylib\"\nversion: \"0.1.0\"\n\n\") {}\n\n_demo\") {\n    srcs: [\"apps//_demo.c\"]\n    links: [\"name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"name: \"mylib\"\nversion: \"0.1.0\"\n\n\") {}\n\napp(\"name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"name: \"mylib\"\nversion: \"0.1.0\"\n\n\") {}\n\n_demo\") {\n    srcs: [\"apps//_demo.c\"]\n\"]\n}\n"),
+     "name: \"mylib\"\nversion: \"0.1.0\"\n\nlib(\"mylib\") {}\n\napp(\"mylib_demo\") {\n    srcs: [\"apps/mylib/mylib_demo.c\"]\n    links: [\"mylib\"]\n}\n"),
 ];
 
-/// 基线旧臂 Templates::copy("app", …/组件) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("app", …/组件) 输出冻结。
 const FROZEN_UNI_APP: [(&str, &str); 2] = [
     ("组件/pac.at",
-     "name: \"组件\"\nversion: \"0.1.0\"\n\n// desktop_render: \"auto\" | \"queue\" | \"independent\" (Plan 500)\n// desktop_render: \"auto\"\n\napp(\"\") {}\n"),
+     "name: \"组件\"\nversion: \"0.1.0\"\n\n// desktop_render: \"auto\" | \"queue\" | \"independent\" (Plan 500)\n// desktop_render: \"auto\"\n\napp(\"组件\") {}\n"),
     ("组件/组件.at",
      "print(\"Hello, 组件!\")\n"),
 ];
 
-/// 基线旧臂 Templates::copy("clib", …/组件) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("clib", …/组件) 输出冻结。
 const FROZEN_UNI_CLIB: [(&str, &str); 3] = [
     (
         "组件/pac.at",
-        "name: \"组件\"\nversion: \"0.1.0\"\n\nlib name: \"组件\"\nversion: \"0.1.0\"\n\n {}\n",
+        "name: \"组件\"\nversion: \"0.1.0\"\n\nlib 组件 {}\n",
     ),
     (
         "组件/组件.c",
-        "#include \"组件.h\"\n\nint _add(int a, int b) {\n    return a + b;\n}\n",
+        "#include \"组件.h\"\n\nint 组件_add(int a, int b) {\n    return a + b;\n}\n",
     ),
     (
         "组件/组件.h",
@@ -86,16 +86,16 @@ const FROZEN_UNI_CLIB: [(&str, &str); 3] = [
     ),
 ];
 
-/// 基线旧臂 Templates::copy("libdemo", …/组件) 输出冻结（attachments/803 t01 探针实测，非新 repr 合成）。
+/// Templates::copy("libdemo", …/组件) 输出冻结。
 const FROZEN_UNI_LIBDEMO: [(&str, &str); 4] = [
     ("组件/apps/组件_demo/组件_demo.c",
-     "#include <stdio.h>\n#include \"组件.h\"\n\nint main() {\n    printf(\"#include <stdio.h>\n#include \"组件.h\"\n\nint main() {\n_add(1, 2) = %d\\n\", #include <stdio.h>\n#include \"组件.h\"\n\nint main() {\n_add(1, 2));\n    return 0;\n}\n\n"),
+     "#include <stdio.h>\n#include \"组件.h\"\n\nint main() {\n    printf(\"组件_add(1, 2) = %d\\n\", 组件_add(1, 2));\n    return 0;\n}\n\n"),
     ("组件/libs/组件/组件.c",
-     "#include \"组件.h\"\n\nint _add(int a, int b) {\n    return a + b;\n}\n\n"),
+     "#include \"组件.h\"\n\nint 组件_add(int a, int b) {\n    return a + b;\n}\n\n"),
     ("组件/libs/组件/组件.h",
      "#ifndef 组件_H\n#define 组件_H\n\nint 组件_add(int a, int b);\n\n#endif\n"),
     ("组件/pac.at",
-     "name: \"组件\"\nversion: \"0.1.0\"\n\nlib(\"name: \"组件\"\nversion: \"0.1.0\"\n\n\") {}\n\napp(\"name: \"组件\"\nversion: \"0.1.0\"\n\nlib(\"name: \"组件\"\nversion: \"0.1.0\"\n\n\") {}\n\n_demo\") {\n    srcs: [\"apps//_demo.c\"]\n    links: [\"name: \"组件\"\nversion: \"0.1.0\"\n\nlib(\"name: \"组件\"\nversion: \"0.1.0\"\n\n\") {}\n\napp(\"name: \"组件\"\nversion: \"0.1.0\"\n\nlib(\"name: \"组件\"\nversion: \"0.1.0\"\n\n\") {}\n\n_demo\") {\n    srcs: [\"apps//_demo.c\"]\n\"]\n}\n"),
+     "name: \"组件\"\nversion: \"0.1.0\"\n\nlib(\"组件\") {}\n\napp(\"组件_demo\") {\n    srcs: [\"apps/组件/组件_demo.c\"]\n    links: [\"组件\"]\n}\n"),
 ];
 
 // ---------------------------------------------------------------------------

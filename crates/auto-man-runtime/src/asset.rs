@@ -246,7 +246,9 @@ impl Templates {
 }
 
 fn render_scaffold_template(code: &str, pac_name: &str) -> String {
-    code.replace("${name}", pac_name).replace("$name", pac_name)
+    code.replace("${name.upper()}", &pac_name.to_uppercase())
+        .replace("${name}", pac_name)
+        .replace("$name", pac_name)
 }
 
 // inherent get/iter/compressed：旧 derive 除 trait impl 外还生成同名

@@ -711,11 +711,6 @@ pub(crate) enum Commands {
     },
 
     // ========== Legacy / Dev Tools ==========
-    #[command(
-        about = "AutoLang REPL (deprecated - uses TreeWalker Interpreter)",
-        hide = true
-    )]
-    OldRepl,
     #[command(about = "Parse Auto to JSON", hide = true)]
     Parse { code: String },
     #[command(about = "Evaluate Auto expression", hide = true)]
