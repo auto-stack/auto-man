@@ -27,6 +27,7 @@ UI = GROUP / "auto-ui"
 DOWN = GROUP / "auto-down"
 WEB = GROUP / "auto-web"
 MANIFEST = "install-manifest.json"
+TERMINAL_RUNTIME_FILES = ("autoterm_core.dll", "autoterm-ctrlc.exe")
 ROOT_INPUTS = [
     "stdlib/assembly-providers.json",
     "stdlib/auto/image.at",
@@ -486,6 +487,11 @@ def verify(root: Path, expected_profile: str | None = None, *, ignore_backup_mar
             stamp = actual.get("ace-candidate.json")
             if stamp is not None and cand.get("candidate_manifest_sha256") != stamp["sha256"]:
                 raise RuntimeError("ace-candidate identity mismatch against ace-candidate.json")
+            terminal_runtimes = {name: actual[name]["sha256"] for name in TERMINAL_RUNTIME_FILES if name in actual}
+            if terminal_runtimes or "terminal_runtimes_sha256" in cand:
+                if (len(terminal_runtimes) != len(TERMINAL_RUNTIME_FILES)
+                        or cand.get("terminal_runtimes_sha256") != terminal_runtimes):
+                    raise RuntimeError("ace-candidate terminal runtime identity mismatch")
     return {"profile": profile, "files": len(actual), "sources": doc["sources"]}
 
 
@@ -580,11 +586,14 @@ def install(
     skip_build: bool,
     candidate_dir: Path | None = None,
     ac_runtime_dir: Path | None = None,
+    terminal_runtime_dir: Path | None = None,
 ) -> dict:
     if candidate_dir is not None and profile != "ace-candidate":
         raise RuntimeError("--candidate-dir is only supported with --profile ace-candidate")
     if ac_runtime_dir is not None and profile != "ace-candidate":
         raise RuntimeError("--ac-runtime-dir is only supported with --profile ace-candidate")
+    if terminal_runtime_dir is not None and (profile != "ace-candidate" or os.name != "nt"):
+        raise RuntimeError("--terminal-runtime-dir requires a Windows ace-candidate install")
 
     def prepare(stage):
         candidate_meta = None
@@ -631,6 +640,14 @@ def install(
             if desktop_bin is not None and desktop_bin.is_file():
                 shutil.copy2(desktop_bin, stage / exe("ui-desktop"))
                 (stage / "ace-candidate.json").write_bytes(candidate_meta["manifest_bytes"])
+        terminal_runtimes = {}
+        if terminal_runtime_dir is not None:
+            for name in TERMINAL_RUNTIME_FILES:
+                runtime = terminal_runtime_dir / name
+                if not runtime.is_file() or runtime.stat().st_size == 0:
+                    raise RuntimeError(f"missing or empty terminal runtime: {runtime}")
+                shutil.copy2(runtime, stage / name)
+                terminal_runtimes[name] = sha256(stage / name)
         ac_runtimes = {}
         if ac_runtime_dir is not None:
             rt_dst = stage / "sdk" / "runtimes" / "ac"
@@ -670,6 +687,8 @@ def install(
                 cand_block["candidate_artifacts_blake3"] = candidate_meta["artifacts"]
             if ac_runtimes:
                 cand_block["ac_runtimes_sha256"] = ac_runtimes
+            if terminal_runtimes:
+                cand_block["terminal_runtimes_sha256"] = terminal_runtimes
             doc["ace_candidate"] = cand_block
         (stage / MANIFEST).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return install_payload(install_root, prepare, lambda path: verify(path, profile), fail_point,
@@ -779,6 +798,7 @@ def main(argv=None) -> int:
     install_parser.add_argument("--skip-build", action="store_true")
     install_parser.add_argument("--candidate-dir", type=Path)
     install_parser.add_argument("--ac-runtime-dir", type=Path)
+    install_parser.add_argument("--terminal-runtime-dir", type=Path)
     rollback_parser = sub.add_parser("rollback")
     rollback_parser.add_argument("--install-root", type=Path, required=True)
     rollback_parser.add_argument("--backup-root", type=Path)
@@ -795,6 +815,7 @@ def main(argv=None) -> int:
                 args.skip_build,
                 args.candidate_dir.resolve() if args.candidate_dir else None,
                 args.ac_runtime_dir.resolve() if args.ac_runtime_dir else None,
+                args.terminal_runtime_dir.resolve() if args.terminal_runtime_dir else None,
             )
         elif args.command == "rollback":
             result = rollback(

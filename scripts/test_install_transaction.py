@@ -229,6 +229,17 @@ class ThemeStagingTests(unittest.TestCase):
         doc['ace_candidate']['candidate_manifest_sha256'] = doc['files'][stamp.name]['sha256']
         (root / installer.MANIFEST).write_text(json.dumps(doc))
         self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
+        for name in installer.TERMINAL_RUNTIME_FILES:
+            (root / name).write_bytes(name.encode('ascii'))
+        doc['files'] = installer.manifest_files(root)
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        with self.assertRaisesRegex(RuntimeError, 'terminal runtime identity mismatch'):
+            installer.verify(root, 'ace-candidate')
+        doc['ace_candidate']['terminal_runtimes_sha256'] = {
+            name: doc['files'][name]['sha256'] for name in installer.TERMINAL_RUNTIME_FILES
+        }
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
         # Missing core Cargo.toml -> named refusal
         (root / 'sdk/crates/core/Cargo.toml').unlink()
         doc['files'] = installer.manifest_files(root)
