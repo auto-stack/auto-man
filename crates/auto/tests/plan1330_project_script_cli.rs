@@ -133,3 +133,48 @@ fn main(input str) int {
     );
     assert_eq!(output.stdout, b"input-ok\n");
 }
+
+#[test]
+fn p1334_project_script_reports_all_diagnostics_with_function_names() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("main.at"),
+        concat!(
+            "use lib: patch_items\n",
+            "fn main() int {\n",
+            "    return patch_items()\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("lib.at"),
+        concat!(
+            "pub type Item {\n",
+            "    name str\n",
+            "}\n",
+            "pub fn patch_items() int {\n",
+            "    var xs = [Item(\"a\")]\n",
+            "    let a = Item(\"b\")\n",
+            "    xs[0] = a\n",
+            "    var ys []Item = []\n",
+            "    let b = Item(\"c\")\n",
+            "    ys.push(b)\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let output = run(root.path(), true, &[], None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let normalized = stderr
+        .replace("\r\n", "\n")
+        .replace("\n  │ ", " ");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        normalized.contains("app::lib: [fn patch_items] storing an owned element")
+            && normalized.contains("app::lib: [fn patch_items] pushing an owned element"),
+        "expected both diagnostics with function name in stderr, got:\n{stderr}"
+    );
+}
