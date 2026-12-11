@@ -422,6 +422,7 @@ fn run_script_on_ace(
         "script": path,
         "script_bytes": source.len(),
         "started_unix_ms": started_unix_ms,
+        "diagnostics": diagnostics_json(&report),
     });
 
     match &report.outcome {
@@ -464,15 +465,21 @@ fn run_script_on_ace(
             code,
             message,
             span,
-        } => refuse(
-            ai_mode,
-            &format!("ace.diagnostic/{stage}/{code}"),
-            &format!(
-                "{message} (original span {:?})",
-                span.map(|s| (s.start, s.end))
-            ),
-            Some(receipt),
-        ),
+        } => {
+            let formatted = format_diagnostic_refusal(
+                &report,
+                "ace.diagnostic",
+                message,
+                *span,
+                true,
+            );
+            refuse(
+                ai_mode,
+                &format!("ace.diagnostic/{stage}/{code}"),
+                &formatted,
+                Some(receipt),
+            )
+        }
         AceOutcome::Denied { code, message } => refuse(ai_mode, code, message, Some(receipt)),
         AceOutcome::ResourceDenied { kind, message } => refuse(
             ai_mode,
@@ -715,6 +722,7 @@ fn run_sys_script_lane(
         "script": path,
         "script_bytes": source.len(),
         "started_unix_ms": started_unix_ms,
+        "diagnostics": diagnostics_json(&report),
     });
 
     match &report.outcome {
@@ -764,12 +772,21 @@ fn run_sys_script_lane(
             code,
             message,
             span,
-        } => refuse(
-            ai_mode,
-            &format!("ace.sys/{stage}/{code}"),
-            &format!("{message} (original span {span:?})"),
-            Some(receipt),
-        ),
+        } => {
+            let formatted = format_diagnostic_refusal(
+                &report,
+                "ace.sys",
+                message,
+                *span,
+                false,
+            );
+            refuse(
+                ai_mode,
+                &format!("ace.sys/{stage}/{code}"),
+                &formatted,
+                Some(receipt),
+            )
+        }
         AceOutcome::Denied { code, message } => refuse(ai_mode, code, message, Some(receipt)),
         AceOutcome::ResourceDenied { kind, message } => refuse(
             ai_mode,
@@ -981,6 +998,58 @@ pub(crate) fn refuse_unsupported_command(ai_mode: bool, command: &str) -> miette
         None,
     )
 }
+fn diagnostics_json(report: &auto_host_runtime::AceRunReport) -> serde_json::Value {
+    let items: Vec<serde_json::Value> = report
+        .diagnostics
+        .iter()
+        .map(|d| {
+            json!({
+                "module": d.module,
+                "function": d.function,
+                "stage": d.stage,
+                "code": d.code,
+                "message": d.message,
+                "span": d.span.map(|s| json!({ "start": s.start, "end": s.end })),
+            })
+        })
+        .collect();
+    json!(items)
+}
+
+fn format_diagnostic_refusal(
+    report: &auto_host_runtime::AceRunReport,
+    prefix: &str,
+    message: &str,
+    span: Option<auto_host_runtime::AceSpan>,
+    tuple_span: bool,
+) -> String {
+    let format_span = |sp: Option<auto_host_runtime::AceSpan>| -> String {
+        if tuple_span {
+            format!("{:?}", sp.map(|s| (s.start, s.end)))
+        } else {
+            format!("{sp:?}")
+        }
+    };
+    let mut out = format!("{message} (original span {})", format_span(span));
+    if report.diagnostics.len() > 1 {
+        for d in report.diagnostics.iter().skip(1) {
+            out.push_str(&format!("\n{prefix}/{}/{}: ", d.stage, d.code));
+            if !d.module.is_empty() {
+                out.push_str(&format!("{}: ", d.module));
+            }
+            if let Some(func) = &d.function {
+                out.push_str(&format!("[fn {func}] "));
+            }
+            out.push_str(&format!(
+                "{} (original span {})",
+                d.message,
+                format_span(d.span)
+            ));
+        }
+    }
+    out
+}
+
 fn refuse(
     ai_mode: bool,
     code: &str,
