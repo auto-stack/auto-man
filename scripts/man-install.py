@@ -483,6 +483,9 @@ def verify(root: Path, expected_profile: str | None = None, *, ignore_backup_mar
             for bin_key, bin_name in (("auto_sha256", exe("auto")), ("auto_ui_tool_sha256", exe("auto-ui-tool"))):
                 if cand.get(bin_key) != actual[bin_name]["sha256"]:
                     raise RuntimeError(f"ace-candidate {bin_key} mismatch against {bin_name}")
+            stamp = actual.get("ace-candidate.json")
+            if stamp is not None and cand.get("candidate_manifest_sha256") != stamp["sha256"]:
+                raise RuntimeError("ace-candidate identity mismatch against ace-candidate.json")
     return {"profile": profile, "files": len(actual), "sources": doc["sources"]}
 
 
@@ -540,7 +543,8 @@ def load_candidate_bundle(candidate_dir: Path) -> dict:
     if not manifest_path.is_file():
         raise RuntimeError(f"missing ace-candidate.json in {candidate_dir}")
     try:
-        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_bytes = manifest_path.read_bytes()
+        doc = json.loads(manifest_bytes.decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"invalid ace-candidate.json: {exc}") from exc
     if not isinstance(doc, dict) or doc.get("format") != 1:
@@ -562,7 +566,8 @@ def load_candidate_bundle(candidate_dir: Path) -> dict:
         if not art_path.is_file():
             raise RuntimeError(f"candidate artifact missing: {art_path}")
     return {
-        "manifest_sha256": sha256(manifest_path),
+        "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "manifest_bytes": manifest_bytes,
         "plan": doc.get("plan"),
         "artifacts": artifacts,
     }
@@ -625,6 +630,7 @@ def install(
             shutil.copy2(ui_bin, stage / exe("auto-ui-tool"))
             if desktop_bin is not None and desktop_bin.is_file():
                 shutil.copy2(desktop_bin, stage / exe("ui-desktop"))
+                (stage / "ace-candidate.json").write_bytes(candidate_meta["manifest_bytes"])
         ac_runtimes = {}
         if ac_runtime_dir is not None:
             rt_dst = stage / "sdk" / "runtimes" / "ac"

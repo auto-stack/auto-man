@@ -220,6 +220,15 @@ class ThemeStagingTests(unittest.TestCase):
         }
         (root / installer.MANIFEST).write_text(json.dumps(doc))
         self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
+        stamp = root / 'ace-candidate.json'
+        stamp.write_bytes(b'{"format":1}\n')
+        doc['files'] = installer.manifest_files(root)
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        with self.assertRaisesRegex(RuntimeError, 'identity mismatch against ace-candidate.json'):
+            installer.verify(root, 'ace-candidate')
+        doc['ace_candidate']['candidate_manifest_sha256'] = doc['files'][stamp.name]['sha256']
+        (root / installer.MANIFEST).write_text(json.dumps(doc))
+        self.assertEqual(installer.verify(root, 'ace-candidate')['profile'], 'ace-candidate')
         # Missing core Cargo.toml -> named refusal
         (root / 'sdk/crates/core/Cargo.toml').unlink()
         doc['files'] = installer.manifest_files(root)
@@ -261,6 +270,7 @@ class ThemeStagingTests(unittest.TestCase):
         (cand / 'ace-candidate.json').write_text(json.dumps(doc))
         meta = installer.load_candidate_bundle(cand)
         self.assertEqual(meta['plan'], 'PLAN-064/B-HOST-I')
+        self.assertEqual(meta['manifest_bytes'], (cand / 'ace-candidate.json').read_bytes())
         # Missing binary must be rejected by name before swap
         (cand / 'auto-ui-tool.exe').unlink()
         with self.assertRaisesRegex(RuntimeError, 'candidate binary missing'):
