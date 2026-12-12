@@ -66,9 +66,9 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 indicatif = { workspace = true }
 chrono = { workspace = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 auto-man-assets = { path = "../auto-man-assets" }
 
 [lib]

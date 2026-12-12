@@ -505,14 +505,14 @@ pub(crate) enum Commands {
     /// PLAN-736: HTTP 服务独立启动（server-only；不启 UI/Vite/桌面）。
     /// 命名注记：`auto serve` 已被 Plan 269 AutoVM daemon 占用，故为 `auto service`。
     #[command(
-        about = "Start the project's HTTP service standalone (no UI): --server av|av-direct|rust [--http-config <json file>]"
+        about = "Start the project's HTTP service standalone (no UI): --server av|av-direct|rust|native [--http-config <json file>]"
     )]
     Service {
         #[arg(short, long)]
         dir: Option<String>,
         #[arg(
             long,
-            help = "Service track: av (ACE AV HTTP host), av-direct, or rust (generated axum backend); vm is retired"
+            help = "Service track: av (ACE AV HTTP host), av-direct, rust (generated Axum), or native (Windows x64 ACE executable)"
         )]
         server: String,
         #[arg(
@@ -538,7 +538,7 @@ pub(crate) enum Commands {
         api: Option<String>,
         #[arg(
             long,
-            help = "Service stack alias: `web` = the AutoWeb AV engine (same lane as --server av with an explicit --api); omit = the pre-C0 host for av, the native d_main lane otherwise"
+            help = "Service stack alias: `web` selects the AutoWeb AV engine with an explicit --api"
         )]
         stack: Option<String>,
     },

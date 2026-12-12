@@ -81,19 +81,41 @@ pub fn serve_project_with_api(
 ) -> Result<i32, String> {
     match server {
         "vm" => Err(
-            "ace.service/vm-retired: `--server vm` is retired on Windows; use `--server av`, `av-direct`, or `rust`"
+            "ace.service/vm-retired: `--server vm` is retired on Windows; use `--server av`, `av-direct`, `rust`, or `native`"
                 .to_string(),
         ),
         "rust" => serve_rust(project_dir, config),
+        "native" if api.is_some() => {
+            Err("ace.service/native-source: --api is only available for AV".into())
+        }
+        "native" => serve_native(project_dir, config),
         // PLAN-983 C0（用户裁定）：`av` 轨=**auto-web AV 服务宿主**，同一份
         // `#[api]` AV 源经文件通道引擎执行；`--api` 可显式指定源。
         "av" | "ace" => serve_av(project_dir, config, api),
         // pre-C0 的 man 自带 TCP 宿主（文本入口/注入常量面），显式命名保留。
         "av-direct" => serve_av_direct(project_dir, config),
         other => Err(format!(
-            "unknown --server `{other}` (expected `vm`, `rust`, `av` or `av-direct`)"
+            "unknown --server `{other}` (expected `rust`, `av`, `av-direct` or `native`)"
         )),
     }
+}
+
+fn serve_native(project: &Path, config: HttpServiceConfig) -> Result<i32, String> {
+    let output = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let exe = auto_web::native_service::build(project, &output.path().join("service.exe"))?;
+    let mut spec = auto_tool_execution::ExecutionSpec::new([exe.into_os_string()]);
+    spec.cwd = Some(project.to_owned());
+    spec.env = vec![("AUTO_HTTP_SERVICE_JSON".into(), config.to_json().into())];
+    spec.stdout = auto_tool_execution::StdioPolicy::Inherit;
+    spec.stderr = auto_tool_execution::StdioPolicy::Inherit;
+    spec.tree_scope = auto_tool_execution::TreeScope::ProcessTree;
+    let mut child = auto_tool_execution::spawn(&spec)
+        .map_err(|error| format!("ace.service/native-launch: {error}"))?;
+    child
+        .wait()
+        .map_err(|error| format!("ace.service/native-wait: {error}"))?
+        .code()
+        .ok_or_else(|| "ace.service/native-wait: process exited without a status".into())
 }
 
 /// PLAN-982：`av` 轨——**真实 HTTP 宿主（Rust）＋ ACE AV 执行 handler**。

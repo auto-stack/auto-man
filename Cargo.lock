@@ -1564,6 +1564,7 @@ dependencies = [
  "ace-av-core",
  "ace-core",
  "ace-lowering",
+ "ace-native",
  "auto-ace-config",
  "auto-api-contract",
  "auto-diagnostics",
@@ -1571,6 +1572,7 @@ dependencies = [
  "auto-host-runtime",
  "auto-media-core",
  "auto-stdlib-assembly",
+ "auto-tool-execution",
  "auto-val",
  "auto-web-contract",
  "axum",
@@ -1587,6 +1589,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2 0.5.10",
+ "tempfile",
  "tokio",
  "toml 0.8.23",
 ]
