@@ -3,7 +3,7 @@
 //! 以 `CARGO_BIN_EXE_auto` 驱动**真实二进制**（真 CLI→语言/管理/服务/
 //! 工具链路，非单元层模拟）：
 //! - V-01 裸脚本/argv 透传（`--` 后强制透传，Plan 524 契约）；
-//! - V-04 serve/req 具名管道往返（daemon 协议真实入口）；
+//! - V-04 ACE daemon 具名管道往返，Core 检查退役命令拒绝；
 //! - V-04 watch 变更触发 SFC 再生（HMR 前置）+ 终止退出；
 //! - V-04 gen 经真实工具进程（I-TOOL 五操作链，AUTO_UI_TOOL_BIN 指向
 //!   UI owner 产物；缺工具=诚实红灯）。
@@ -408,12 +408,26 @@ fn bare_script_runs_and_argv_passthrough_survives() {
     let dir = std::env::temp_dir().join(format!("p816-argv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("argv.at");
-    std::fs::write(&script, "use auto.process\nreturn process.args().len()\n").unwrap();
+    std::fs::write(
+        &script,
+        "use std.process.args\nfn main() int {\n    let a = args()\n    return a.len()\n}\n",
+    )
+    .unwrap();
     let (code, out, err) = run(
         &[script.to_str().unwrap(), "--", "one", "two", "three"],
         &dir,
-        &[],
+        &[
+            ("AUTO_ACE_CANDIDATE", "1".into()),
+            ("AUTO_ACE_SCRIPT_SYS", "1".into()),
+        ],
     );
+    if Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("auto-core") {
+        // The minimal CLI intentionally has no script host.
+        assert_ne!(code, 0);
+        assert!(err.contains("ace.run/vm-retired"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
     assert_eq!(code, 0, "stdout={out} stderr={err}");
     let scalar = out
         .lines()
@@ -425,40 +439,59 @@ fn bare_script_runs_and_argv_passthrough_survives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// V-04：serve（前台 daemon）+ req 具名管道往返。
+/// V-04：ACE named pipe round trip. Legacy req flags must fail explicitly.
 #[test]
 fn serve_daemon_and_req_roundtrip() {
-    let pipe = format!("autovm-p816-driver-{}", std::process::id());
-    let mut daemon = Command::new(AUTO)
-        .args(["serve", "--foreground", "--pipe-name", &pipe])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn daemon");
-    std::thread::sleep(Duration::from_millis(1500));
-    let workdir = std::env::temp_dir();
-    let (code, out, err) = run_bounded(
-        &["req", "--pipe-name", &pipe, "--new-session"],
-        &workdir,
-        &[],
-        Duration::from_secs(20),
+    let pipe = format!("ace-p816-driver-{}", std::process::id());
+    let cwd = std::env::temp_dir();
+    let serve = ["serve", "--foreground", "--pipe-name", &pipe];
+    let env = [("AUTO_ACE_CANDIDATE", "1".to_string())];
+    for flag in ["--new-session", "--list"] {
+        let (code, _, err) = run_bounded(
+            &["req", "--pipe-name", &pipe, flag],
+            &cwd,
+            &env,
+            Duration::from_secs(20),
+        );
+        assert_ne!(code, 0);
+        assert!(err.contains("ace.req/vm-retired"), "{err}");
+    }
+    if Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("auto-core") {
+        let (code, _, err) = run_bounded(&serve, &cwd, &env, Duration::from_secs(20));
+        assert_ne!(code, 0);
+        assert!(err.contains("ace.req/vm-retired"), "{err}");
+        return;
+    }
+
+    struct Daemon(std::process::Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _daemon = Daemon(
+        Command::new(AUTO)
+            .args(serve)
+            .env("AUTO_ACE_CANDIDATE", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn ACE daemon"),
     );
-    assert_eq!(code, 0, "out={out} err={err}");
-    assert!(out.trim().starts_with("ses_"), "session id: {out}");
-    let (code, list, err) = run_bounded(
-        &["req", "--pipe-name", &pipe, "--list"],
-        &workdir,
-        &[],
-        Duration::from_secs(20),
-    );
-    assert_eq!(code, 0, "out={list} err={err}");
-    assert!(
-        list.contains("session_count") && !list.contains("\"session_count\":0"),
-        "created session must be listed: {list}"
-    );
-    let _ = daemon.kill();
-    let _ = daemon.wait();
+    let mut client = auto_host_runtime::AceSessionClient::connect(&pipe).expect("connect");
+    let created = client.new_session(None).expect("create");
+    assert_eq!(created["status"], "ok", "{created}");
+    let id = created["data"]["session"].as_str().expect("session id");
+    assert!(!id.is_empty());
+    let result = client.eval(id, "2 + 3 * 4").expect("eval");
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(result["value"], "14");
+    let list = client
+        .request(serde_json::json!({"method":"list"}))
+        .expect("list");
+    assert_eq!(list["status"], "ok", "{list}");
+    assert_eq!(list["data"], id, "created session must be listed");
 }
 
 /// 收尾保留预算（F-816-B-R7-04）：四个返回出口（超时/wait 失败/根退后
@@ -969,7 +1002,7 @@ fn watch_regenerates_sfc_on_change() {
             break;
         };
         last = line;
-        if last.contains("SFC") && last.contains("app.at") {
+        if last.contains("ACE vue lane") && last.contains("app.at") {
             regen = true;
             break;
         }
@@ -977,7 +1010,7 @@ fn watch_regenerates_sfc_on_change() {
     if !regen {
         panic!("change must regenerate the SFC within total budget: last={last}");
     }
-    let sfc_path = proj.path().join("gen/front/vue/src/components/App.vue");
+    let sfc_path = proj.path().join("gen/front/vue/src/App.vue");
     let sfc = std::fs::read_to_string(&sfc_path)
         .unwrap_or_else(|e| panic!("regenerated SFC must exist at {}: {e}", sfc_path.display()));
     if !sfc.contains("driver v2 marker-9f3a") {

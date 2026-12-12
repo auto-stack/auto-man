@@ -5,16 +5,16 @@
 
 use std::net::TcpListener;
 
-/// 有效 API 的 serve_project("vm") 未安装 UI 时须越过 UI seam，
+/// 有效 API 的 serve_project("av") 未安装 UI 时须越过 UI seam，
 /// 到达真实语言执行/HTTP bind（本测用占用端口的负控：bind 失败合法）。
 #[test]
-fn vm_service_without_ui_ops_reaches_language_not_ui_missing() {
-    let root = std::env::temp_dir().join(format!("p816-t03-f02-vm-{}", std::process::id()));
+fn av_service_without_ui_ops_reaches_language_not_ui_missing() {
+    let root = std::env::temp_dir().join(format!("p816-t03-f02-av-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("src/back")).unwrap();
     std::fs::write(
         root.join("src/back/api.at"),
-        "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() str { return \"ok\" }\n",
+        "#[api(method = \"GET\", path = \"/api/ping\")]\npub fn ping() Str { return \"ok\" }\nfn main() int { return 0 }\n",
     )
     .unwrap();
 
@@ -22,7 +22,7 @@ fn vm_service_without_ui_ops_reaches_language_not_ui_missing() {
     let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reserved.local_addr().unwrap().port();
     let cfg = auto_man_runtime::http_service::resolve_config(None, Some(port)).unwrap();
-    let result = auto_man_runtime::http_service::serve_project(&root, "vm", cfg);
+    let result = auto_man_runtime::http_service::serve_project(&root, "av", cfg);
 
     let err = result.expect_err("占用端口下应 bind 失败");
     assert!(

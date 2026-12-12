@@ -27,8 +27,8 @@ fn request(port: u16, wire: &[u8]) -> String {
 }
 
 #[test]
-fn cli_vm_service_uses_explicit_config_and_joins_after_shutdown() {
-    cli_service("vm");
+fn cli_av_service_uses_explicit_config_and_joins_after_shutdown() {
+    cli_service("av");
 }
 
 #[test]
@@ -44,11 +44,36 @@ fn cli_service(server: &str) {
         .unwrap();
     std::fs::write(project.path().join("pac.at"), "name: \"cliweb890\"\n").unwrap();
     std::fs::create_dir_all(project.path().join("src/back")).unwrap();
-    std::fs::write(
-        project.path().join("src/back/api.at"),
-        "#[api(method = \"GET\", path = \"/nonce\")]\npub fn nonce() str { \"cli-web-890\" }\n",
-    )
-    .unwrap();
+    let api = if server == "av" {
+        // Use the AutoWeb owner's real AV file-channel adapter, with enough
+        // UTF-16 staging space for an isolated, nested test directory.
+        let fixture = include_str!(
+            "../../../../auto-web/crates/auto-web/tests/fixtures/ace-p983/av-runtime-service.at"
+        );
+        let mut source = String::from(
+            "#[api(method = \"GET\", path = \"/nonce\")]\nfn nonce() Str { return \"cli-web-890\" }\n",
+        );
+        for (start, end) in [
+            ("fn digit_of(", "fn counter_path("),
+            ("fn stage_ascii_w16(", "fn open_counter("),
+            ("fn write_response_text(", "fn counter_body("),
+        ] {
+            source.push_str(&fixture[fixture.find(start).unwrap()..fixture.find(end).unwrap()]);
+        }
+        source.push_str(
+            r#"fn main() int {
+    let body Str = "\"" + nonce() + "\""
+    if write_response_text("200 OK", body) <= 0 { return 1 }
+    return 0
+}
+"#,
+        );
+        source.replace("mem_alloc(256)", "mem_alloc(2048)")
+    } else {
+        "#[api(method = \"GET\", path = \"/nonce\")]\npub fn nonce() str { \"cli-web-890\" }\n"
+            .into()
+    };
+    std::fs::write(project.path().join("src/back/api.at"), api).unwrap();
     let config =
         r#"{"profile":"development","listen":{"port":0},"limits":{"drain_timeout_ms":100}}"#;
     let mut child = OwnedChild(
@@ -62,7 +87,6 @@ fn cli_service(server: &str) {
                 "--http-config-inline",
                 config,
             ])
-            .env("AUTO_EXECUTION_ENGINE", "autovm")
             .env("AUTO_RUST_WORKSPACE", project.path().join("rust-workspace"))
             .env(
                 "CARGO_TARGET_DIR",
@@ -127,5 +151,12 @@ fn cli_service(server: &str) {
         std::thread::sleep(Duration::from_millis(20));
     }
     reader.join().unwrap();
+    if server == "av" {
+        assert!(
+            rx.try_iter()
+                .any(|line| line.contains("av_dispatches=1 legacy_dispatches=0")),
+            "expected one real AV dispatch"
+        );
+    }
     assert!(TcpListener::bind(addr).is_ok(), "listener leaked");
 }
