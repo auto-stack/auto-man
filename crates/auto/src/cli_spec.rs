@@ -7,6 +7,17 @@ use colored::Colorize;
 
 use crate::{cmd_docs, cmd_stdlib};
 
+// Reject retired renderers before script, project or desktop dispatch.
+// Build targets and backend selections have independent contracts.
+#[cfg(windows)]
+fn run_renderer(value: &str) -> Result<String, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "vm" => Err("ace.ui/vm-retired: use -r av on Windows".into()),
+        "rust" => Err("ace.ui/rust-retired: use -r rs on Windows".into()),
+        _ => Ok(value.to_owned()),
+    }
+}
+
 /// Full version: crate version + git stamp injected by build.rs
 /// (`git describe --always --dirty`). Two binaries both reporting `0.1.0`
 /// were indistinguishable until one misparsed the source (002-counter
@@ -431,13 +442,14 @@ pub(crate) enum Commands {
             help = "Frontend dev server port (default 3000)"
         )]
         front_port: Option<String>,
+        #[cfg_attr(windows, arg(value_parser = run_renderer))]
         #[arg(
             short,
             long,
-            help = "Render target to use (vue, rust, vm, jet, arkts, tauri, iced; `av` = checked AV desktop, `rs` = checked A2R desktop; both default to an in-process merged backend)"
+            help = "Render target to use (vue, jet, arkts, tauri, iced; `av` = checked AV desktop, `rs` = checked A2R desktop; both default to an in-process merged backend)"
         )]
         render: Option<String>,
-        #[arg(short = 'q', long = "render-queue", action = clap::ArgAction::SetTrue, help = "PLAN-031: render via shared rqhost compositor (native OS window; vm/rust tracks)")]
+        #[arg(short = 'q', long = "render-queue", action = clap::ArgAction::SetTrue, help = "Render via shared rqhost compositor for supported targets")]
         render_queue: bool,
         #[arg(
             long,
@@ -485,7 +497,7 @@ pub(crate) enum Commands {
             help = "Plan 465: apps directory for the desktop registry (default <workspace>/examples/ui; corpus owner auto-ui since PLAN-007)"
         )]
         apps: Option<String>,
-        #[arg(long, action = clap::ArgAction::SetTrue, help = "Plan 547: explicitly select Rust merged in-process mode (already the default for --render=rust)")]
+        #[arg(long, action = clap::ArgAction::SetTrue, help = "Explicitly select merged in-process mode")]
         merged: bool,
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
@@ -878,4 +890,24 @@ pub(crate) enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+}
+
+#[cfg(all(test, windows))]
+mod run_renderer_tests {
+    use super::*;
+
+    #[test]
+    fn retired_renderers_fail_before_dispatch() {
+        for (option, value, code) in [
+            ("-r", "vm", "ace.ui/vm-retired"),
+            ("--render", " Rust ", "ace.ui/rust-retired"),
+        ] {
+            let err = Cli::try_parse_from(["auto", "run", option, value]).unwrap_err();
+            assert!(err.to_string().contains(code), "{err}");
+        }
+        for target in ["av", "rs"] {
+            Cli::try_parse_from(["auto", "run", "-r", target]).unwrap();
+        }
+        Cli::try_parse_from(["auto", "run", "--server", "rust"]).unwrap();
+    }
 }
