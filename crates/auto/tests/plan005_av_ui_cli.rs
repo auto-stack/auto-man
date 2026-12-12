@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 /// Host/engine switches a case must set explicitly rather than inherit.
 const CLEAR_ENV: &[&str] = &[
     "AUTO_ACE_CANDIDATE",
+    "AUTO_HTTP_PORT",
+    "AUTO_HTTP_BASE",
     "AUTO_UI_ENGINE",
     "AUTO_UI_BACK_TOPOLOGY",
     "AUTO_UI_A2RMOD_DIR",
@@ -157,7 +159,18 @@ fn stage_backend_demo(tag: &str, ping_result: &str) -> PathBuf {
     let demo = root.join("av_backend_demo");
     copy_tree(&fixture(), &demo);
     let api = demo.join("src/back/api.at");
+    // PLAN-1324: the product manifest can declare a development port even
+    // when the checked desktop has its own session. Port zero cannot serve
+    // the result, so a mistaken rewrite to loopback must fail this test.
+    let pac = demo.join("pac.at");
+    let mut manifest = std::fs::read_to_string(&pac).unwrap();
+    manifest.push_str("\nback_port: 0\n");
+    std::fs::write(pac, manifest).unwrap();
     let text = std::fs::read_to_string(&api).unwrap();
+    assert!(text.contains(r#"#[api(method = "GET", path = "/api/ping")]"#));
+    assert!(std::fs::read_to_string(demo.join("src/front/app.at"))
+        .unwrap()
+        .contains(r#"Http.get_json("/api/ping")"#));
     std::fs::write(
         &api,
         text.replace("return 42", &format!("return {ping_result}")),
@@ -402,7 +415,11 @@ fn p005_av_allows_pac_rust_api_with_auto_back_and_refuses_rust_only_back() {
         "widget App { view { text \"ok\" } }\n",
     )
     .unwrap();
-    std::fs::write(auto_back.join("src/back/api.at"), "pub fn ping() str { return \"ok\" }\n").unwrap();
+    std::fs::write(
+        auto_back.join("src/back/api.at"),
+        "pub fn ping() str { return \"ok\" }\n",
+    )
+    .unwrap();
     let out = run_cli(
         &root,
         &["run", "-d", auto_back.to_str().unwrap(), "-r", "av"],
@@ -429,7 +446,11 @@ fn p005_av_allows_pac_rust_api_with_auto_back_and_refuses_rust_only_back() {
         "widget App { view { text \"ok\" } }\n",
     )
     .unwrap();
-    std::fs::write(rust_only.join("src/back/Cargo.toml"), "[package]\nname=\"back\"\n").unwrap();
+    std::fs::write(
+        rust_only.join("src/back/Cargo.toml"),
+        "[package]\nname=\"back\"\n",
+    )
+    .unwrap();
     let out = run_cli(
         &root,
         &["run", "-d", rust_only.to_str().unwrap(), "-r", "av"],
@@ -643,9 +664,7 @@ fn p005_v02_backend_demo_merged_reads_real_backend() {
     assert!(
         out.log
             .contains("[ace-desktop] topology: merged (in-process backend, zero TCP)")
-            && out
-                .log
-                .contains("[back-proxy:checked-desktop] REQ GET /api/ping"),
+            && !out.log.contains("Backend API server port:"),
         "the package lane must run the backend in-process:\n{}",
         out.log
     );
@@ -671,6 +690,10 @@ fn p005_v02_backend_demo_merged_reads_real_backend() {
         ["Value: 42"],
         "the window must show the backend value: {ev}"
     );
+    // The checked AV host no longer emits a legacy proxy REQ log. Check
+    // the GET through the actual button handler and the two independent
+    // backend values, including the state that drove the frame.
+    assert_eq!(ev["dispatch_log"][0]["msg"], "Ask", "{ev}");
     assert_eq!(ev["dispatch_log"][0]["states"][0][1], "42", "{ev}");
 
     // Independent copy: only the backend return value changes → the window reads it back.
@@ -695,6 +718,7 @@ fn p005_v02_backend_demo_merged_reads_real_backend() {
     let ev73: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&evidence73).expect("evidence json"))
             .unwrap();
+    assert_eq!(ev73["dispatch_log"][0]["states"][0][1], "73", "{ev73}");
     assert_eq!(ev73["frames"][0]["texts"][0], "Value: 73", "{ev73}");
     // Closing the window reclaims both package sessions.
     for record in [

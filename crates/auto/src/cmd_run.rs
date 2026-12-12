@@ -86,8 +86,7 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
             } else {
                 ""
             };
-            let body = auto_s2s::auto_s2s::lower_source(&source)
-                .map_err(to_miette_err)?;
+            let body = auto_s2s::auto_s2s::lower_source(&source).map_err(to_miette_err)?;
             println!("{header}{body}");
             return Ok(true);
         }
@@ -343,10 +342,11 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     } else {
         ""
     };
-    // CLI flag wins; else pac.at default. Both as owned Option<String>.
-    let effective_back = back_port
-        .clone()
-        .or_else(|| pac_back.map(|p| p.to_string()));
+    let effective_back = backend_port(
+        back_port.as_deref(),
+        pac_back,
+        desktop_profile.is_some() && has_auto_back,
+    );
     if let Some(p) = &effective_back {
         if p.trim().parse::<u16>().is_err() {
             return Err(miette::miette!(
@@ -655,4 +655,38 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         println!("------------- end --------------");
     }
     Ok(())
+}
+
+/// The checked desktop session dispatches relative URLs to its own backend
+/// (in-process or through the session proxy). A development port from pac.at
+/// would rewrite them to absolute URLs before the session could handle them.
+fn backend_port(cli: Option<&str>, pac: Option<u16>, checked_session: bool) -> Option<String> {
+    match (cli, checked_session) {
+        (Some(port), _) => Some(port.to_owned()),
+        (None, true) => None,
+        (None, false) => pac.map(|port| port.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::backend_port;
+
+    #[test]
+    fn checked_session_keeps_relative_urls_unless_the_user_selects_a_port() {
+        assert_eq!(backend_port(None, Some(17825), true), None);
+        assert_eq!(
+            backend_port(Some("9100"), Some(17825), true).as_deref(),
+            Some("9100")
+        );
+        assert_eq!(
+            backend_port(None, Some(17825), false).as_deref(),
+            Some("17825")
+        );
+        assert_eq!(
+            backend_port(Some("bad"), None, true).as_deref(),
+            Some("bad")
+        );
+        assert_eq!(backend_port(None, None, false), None);
+    }
 }
