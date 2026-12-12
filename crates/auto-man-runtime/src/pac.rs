@@ -33,7 +33,7 @@ fn select_port(input: Option<String>, ports: &Vec<AutoStr>) -> AutoResult<AutoSt
 
 /// Pac：效果承载者（builder/index 为效果字段，语言类型 backend_config/
 /// theme_decl 亦留此）；全部纯声明/选择/投影规则单源在
-/// `auto_man_core`（PLAN-809 T-03），本结构体的字段布局冻结不变。
+/// `auto_man_core`（PLAN-809 T-03）。
 pub struct Pac {
     pub name: AutoStr,
     /// Legacy backend string (for backwards compatibility with pac.at `backend:` field)
@@ -55,6 +55,8 @@ pub struct Pac {
     pub ports: Vec<Node>,
     pub builder: Option<Box<dyn Builder>>,
     pub targets: Vec<Target>,
+    /// Local declarations used by UI generation, before the native build selects its targets.
+    pub(crate) generation_deps: Vec<auto_project_model::generation_request::DepRoot>,
     pub index: Shared<Index>,
     pub device_index: Shared<Index>,
     pub props: Obj,
@@ -226,6 +228,15 @@ impl Pac {
 
         let mut port = Port::default();
         port.builder = decl.default_port_builder;
+        let generation_deps = decl
+            .targets
+            .iter()
+            .filter(|target| target.origin == TargetOrigin::Local)
+            .map(|target| auto_project_model::generation_request::DepRoot {
+                name: target.name.to_string(),
+                path: (!target.from.is_empty()).then(|| target.from.to_string()),
+            })
+            .collect();
 
         Self {
             name: decl.name,
@@ -237,6 +248,7 @@ impl Pac {
             ports: decl.ports,
             builder: None,
             targets: decl.targets,
+            generation_deps,
             props: decl.props,
             index: shared(Index::default()),
             device_index: shared(Index::default()),
