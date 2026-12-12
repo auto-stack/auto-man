@@ -39,6 +39,8 @@ auto build
 auto run
 ```
 
+On Windows, ACE runs a script's local imports as one project. A multi-module script's stdout carries the bytes written by the script, with diagnostics on stderr. Import `env.get` with `use env: get` or `use std.env.get` to read the process environment.
+
 Core rejects UI-only requests with a named profile/capability error. Full UI generation, build, and run use the real `auto-ui-tool` process; there is no static UI fallback.
 
 `auto install` previews, submits and reads back application installs through one versioned contract (`auto.install/1`): `auto install catalog`, `inventory`, `plan`, `submit`, `task`, `run`, or `auto install <app>` for the whole flow. `auto env install <file>` still installs an `am.at` configuration file. See [the install contract](docs/specs/software/install-provider.md); real Nix and WinGet installs are not verified yet.
