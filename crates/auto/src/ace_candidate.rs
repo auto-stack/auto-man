@@ -872,7 +872,6 @@ fn env_millis(name: &str) -> Option<u64> {
 }
 
 /// Map the ACE-visible value onto the CLI's printable representation.
-#[cfg(windows)]
 fn ace_value_repr(value: auto_host_runtime::AceValue) -> String {
     use auto_host_runtime::AceValue;
     match value {

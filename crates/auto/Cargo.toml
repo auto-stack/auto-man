@@ -52,13 +52,8 @@ notify = { workspace = true }
 auto-ui-compiler = { path = "../../../auto-ui/crates/auto-ui-compiler", optional = true }
 auto-ui-runtime = { path = "../../../auto-ui/crates/auto-ui-runtime", optional = true }
 
-# ---- ace-candidate：PLAN-982 A 切片（route C）显式 ACE 候选执行腿 ----
-# 参考执行桥只在显式特性下链接：默认/Core 形态闭包不含 ACE（与 ui-extra
-# 同纪律）。候选腿由 AUTO_ACE_CANDIDATE 显式选择，任何拒绝具名返回，绝不
-# 回退旧执行器。桥 crate 本身是 Windows-only（ace-abi 模式：非 Windows
-# 编译为空 crate），故依赖只在 Windows 目标声明；非 Windows 上候选腿给出
-# 具名平台拒绝（`ace.host/unsupported-platform`），不静默走旧引擎。
-[target.'cfg(windows)'.dependencies]
+# The candidate renderers and CLI value formatting are cross-platform.
+# The bridge gates platform-specific providers at their actual call sites.
 auto-lang-ace-host = { path = "../../../auto-lang/crates/auto-lang-ace-host", optional = true }
 
 [features]
