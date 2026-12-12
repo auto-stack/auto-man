@@ -854,7 +854,9 @@ pub(crate) enum Commands {
     },
 
     // ========== Application install (PLAN-006) ==========
-    #[command(about = "Install, update and uninstall applications (see also: `auto env install` for am.at files)")]
+    #[command(
+        about = "Install, update and uninstall applications (see also: `auto env install` for am.at files)"
+    )]
     Install {
         /// A structured subcommand; omit it to run one operation on `<app>`
         #[command(subcommand)]
