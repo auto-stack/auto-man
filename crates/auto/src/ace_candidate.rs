@@ -826,6 +826,26 @@ pub(crate) fn install_rust_package_renderer() {
     });
 }
 
+pub(crate) fn install_rust_multi_package_renderer() {
+    auto_man_runtime::rust_engine::install_multi_package_renderer(
+        |modules, entry_package, entry_module| {
+            auto_lang_ace_host::rust_transpile::transpile_multi_package_rust(
+                modules,
+                entry_package,
+                entry_module,
+            )
+            .map(|fileset| {
+                fileset
+                    .files
+                    .into_iter()
+                    .map(|f| (f.name, f.text))
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|(code, message)| (code.to_string(), message))
+        },
+    );
+}
+
 pub(crate) fn install_rust_renderer() {
     auto_man_runtime::rust_engine::install_renderer(|source, module, entry| {
         auto_lang_ace_host::rust_transpile::transpile_scalar_source(source, module, entry)

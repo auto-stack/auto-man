@@ -202,7 +202,7 @@ fn rust_via_a2r(ai_mode: bool, path: String) -> miette::Result<()> {
     // 同名冲突/符号链接/越界具名拒绝，跳过 `.am`/`rust`/`target`/`pac.at`）；
     // 多模块 ⇒ 包级车道整工程一次编译并原子发布 `rust/src/`；单文件保持原打印面。
     let discovered =
-        auto_man_runtime::rust_engine::discover_project_modules(std::path::Path::new(&path))
+        auto_man_runtime::rust_engine::discover_project_with_deps(std::path::Path::new(&path))
             .map_err(|(code, message)| {
                 if ai_mode {
                     eprintln!(
@@ -213,9 +213,55 @@ fn rust_via_a2r(ai_mode: bool, path: String) -> miette::Result<()> {
                 }
                 miette::miette!("{code}: {message}")
             })?;
-    if discovered.modules.len() > 1 {
-        let files = auto_man_runtime::rust_engine::render_package_files(
+    let has_external_deps = discovered
+        .modules
+        .iter()
+        .any(|(pkg, _, _)| pkg != &discovered.entry_package);
+    if has_external_deps {
+        let files = auto_man_runtime::rust_engine::render_multi_package_files(
             &discovered.modules,
+            &discovered.entry_package,
+            &discovered.entry_module,
+        )
+        .map_err(|(code, message)| {
+            if ai_mode {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"status": "error", "code": code, "message": message})
+                );
+                std::process::exit(1);
+            }
+            miette::miette!("{code}: {message}")
+        })?;
+        auto_man_runtime::rust_engine::write_project_files_atomic(
+            std::path::Path::new("rust/src"),
+            &files,
+        )
+        .map_err(|(code, message)| {
+            if ai_mode {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"status": "error", "code": code, "message": message})
+                );
+                std::process::exit(1);
+            }
+            miette::miette!("{code}: {message}")
+        })?;
+        println!(
+            "[a2r] project form: {} modules -> rust/src (entry `{}`)",
+            discovered.modules.len(),
+            discovered.entry_module
+        );
+        return Ok(());
+    }
+    if discovered.modules.len() > 1 {
+        let app_modules: Vec<(String, String)> = discovered
+            .modules
+            .iter()
+            .map(|(_, id, src)| (id.clone(), src.clone()))
+            .collect();
+        let files = auto_man_runtime::rust_engine::render_package_files(
+            &app_modules,
             &discovered.entry_module,
         )
         .map_err(|(code, message)| {

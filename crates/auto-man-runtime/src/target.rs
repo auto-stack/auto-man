@@ -65,29 +65,53 @@ impl TargetEffects for Target {
             crate::rust_engine::validate_choice()?;
             crate::rust_engine::note_ace_a2r_dispatch();
             crate::rust_engine::write_proof_if_requested();
-            if self.autos.len() > 1 {
-                let raw_paths: Vec<PathBuf> = self
-                    .autos
-                    .iter()
-                    .map(|p| PathBuf::from(p.as_str()))
-                    .collect();
-                let preferred_entry = raw_paths
-                    .iter()
-                    .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("main.at"))
-                    .cloned();
-                let root_dir = preferred_entry
-                    .as_deref()
-                    .and_then(|p| p.parent())
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."));
-                let discovered = crate::rust_engine::collect_target_modules(
-                    root_dir,
-                    &raw_paths,
-                    preferred_entry.as_deref(),
+            let raw_paths: Vec<PathBuf> = self
+                .autos
+                .iter()
+                .map(|p| PathBuf::from(p.as_str()))
+                .collect();
+            let preferred_entry = raw_paths
+                .iter()
+                .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("main.at"))
+                .cloned();
+            let root_dir = preferred_entry
+                .as_deref()
+                .and_then(|p| p.parent())
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let discovered = crate::rust_engine::collect_target_modules_with_deps(
+                root_dir,
+                &raw_paths,
+                preferred_entry.as_deref(),
+            )
+            .map_err(|(code, message)| format!("{code}: {message}"))?;
+            let has_external_deps = discovered
+                .modules
+                .iter()
+                .any(|(pkg, _, _)| pkg != &discovered.entry_package);
+            if has_external_deps {
+                let files = crate::rust_engine::render_multi_package_files(
+                    &discovered.modules,
+                    &discovered.entry_package,
+                    &discovered.entry_module,
                 )
                 .map_err(|(code, message)| format!("{code}: {message}"))?;
+                let written =
+                    crate::rust_engine::write_project_files_atomic(Path::new("rust/src"), &files)
+                        .map_err(|(code, message)| format!("{code}: {message}"))?;
+                for target in written {
+                    self.srcs.insert(AutoStr::from(target));
+                }
+                return Ok(());
+            }
+            if self.autos.len() > 1 {
+                let app_modules: Vec<(String, String)> = discovered
+                    .modules
+                    .into_iter()
+                    .map(|(_, id, src)| (id, src))
+                    .collect();
                 let files = crate::rust_engine::render_package_files(
-                    &discovered.modules,
+                    &app_modules,
                     &discovered.entry_module,
                 )
                 .map_err(|(code, message)| format!("{code}: {message}"))?;
