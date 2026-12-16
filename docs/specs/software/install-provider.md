@@ -147,12 +147,8 @@ JSON，`--format text` 为人类摘要。
 - `fake-host` 由常规测试构建产出（`cargo build -p auto-man-install --bin
   fake-host`），测试内不编译；缺失即具名准备失败。
 
-## 9. 未交付边界
+## 9. r7 实测闭合边界（PLAN-006 / D03，2026-12-17）
 
-- 真 Nix 安装/更新/卸载、代际回读与新登录 PATH（PLAN-006 T-03/T-05/T-06）
-  依赖 AutoOS PLAN-088 的目录与镜像，尚未验收；Nix 适配只用脚本化替身
-  验证过。
-- `auto-os-distro` 规范增量（SD-02）待 088 交付。
-- WinGet 适配已接入并做真机只读验证；真实安装生命周期与 Windows 双入口
-  （PLAN-008 T-02 门/T-03、PLAN-007）未验收。
-- 签名制品（S3）、套件/环境（S2）、系统级安装不在本合同内。
+- **双格式目录兼容（`catalog.rs` / `contract.rs`）**：同时支持 `autonix.software-catalog/v1`（Aunix 目标盘 `/etc/autonix/software-catalog.json` 默认发现）与原 `auto-install-catalog/1`，保留 `Scope::System` 只读隔离及拒绝码：`unsupported_action`（如只读项 `install`）、`not_managed`（系统托管项 `firefox` `uninstall`）、`unknown_id`（不在目录项）。
+- **已合入验证**：Windows `auto-man-install` 全套（lib 3/3、core 16/16、nix_adapter 6/6、winget_adapter 5/5）+ `plan006_install_cli` 7/7 + `cmd_install::tests` 3/3；Aunix 26.05 真机 Nix 2.34.9 用户 profile 全生命周期与目标盘 50 条目目录实测全部通过；[auto-os-distro software-baseline](../../../../auto-os-distro/docs/specs/software-baseline.md) 同步记入 SD-02 只读目录边界。
+- **仍留待后续计划**：WinGet 真实写入生命周期与 Windows 双入口（PLAN-008 T-02/T-03、PLAN-007）；签名制品（S3）、套件/环境（S2）、系统级安装。
