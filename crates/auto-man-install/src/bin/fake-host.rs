@@ -222,7 +222,7 @@ fn main() {
     // profile <family> --profile <path> <operand...>
     let operand = args.get(4).cloned().unwrap_or_default();
     match family {
-        "install" => {
+        "add" | "install" => {
             let exists = elements.iter().any(|e| attr(e).ends_with(&format!("#{operand}")));
             if !exists {
                 elements.push(json!({
@@ -234,7 +234,13 @@ fn main() {
         }
         "upgrade" => {
             for e in elements.iter_mut() {
-                if attr(e) == operand {
+                let raw_attr = attr(e);
+                let elem_name = raw_attr
+                    .rsplit('#')
+                    .next()
+                    .and_then(|s| s.rsplit('.').next())
+                    .unwrap_or("");
+                if raw_attr == operand || elem_name == operand {
                     let path = e["storePaths"][0].as_str().unwrap_or("").to_string();
                     let next = match version_of(e).as_str() {
                         "1.0.0" => "2.0.0",
@@ -246,13 +252,13 @@ fn main() {
             }
         }
         "remove" => {
-            // The real command matches a regex; the scripted one un-escapes.
+            // Accept both literal store paths (Nix 2.24+/2.34+) and element names.
             let needles: Vec<String> = args[4..].iter().map(|a| a.replace('\\', "")).collect();
             elements.retain(|e| {
                 let paths: Vec<String> = e["storePaths"].as_array().map(|a| {
                     a.iter().filter_map(Value::as_str).map(str::to_string).collect()
                 }).unwrap_or_default();
-                !paths.iter().any(|p| needles.iter().any(|n| n.contains(p.as_str())))
+                !paths.iter().any(|p| needles.iter().any(|n| n == p || n.contains(p.as_str())))
             });
         }
         other => {
