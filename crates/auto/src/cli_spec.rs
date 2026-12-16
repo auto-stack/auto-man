@@ -499,6 +499,13 @@ pub(crate) enum Commands {
         apps: Option<String>,
         #[arg(long, action = clap::ArgAction::SetTrue, help = "Explicitly select merged in-process mode")]
         merged: bool,
+        #[arg(
+            long = "av-window",
+            value_name = "MODE",
+            action = clap::ArgAction::Append,
+            help = "Linux `-r av` only: AV window host mode (`independent` default, or `rq` for standalone RQHost)"
+        )]
+        av_window: Vec<String>,
         #[arg(allow_hyphen_values = true)]
         args: Vec<String>,
     },

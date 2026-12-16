@@ -53,21 +53,27 @@ fn generation_strict() -> Option<bool> {
 
 /// Topology chosen by the CLI and supplied to the checked desktop tool.
 static CHECKED_DESKTOP_TOPOLOGY: Mutex<Option<String>> = Mutex::new(None);
+static CHECKED_DESKTOP_AV_WINDOW: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn set_checked_desktop_topology(topology: impl Into<String>) {
     *CHECKED_DESKTOP_TOPOLOGY.lock().unwrap() = Some(topology.into());
 }
 
+pub fn set_checked_desktop_av_window(mode: Option<&str>) {
+    *CHECKED_DESKTOP_AV_WINDOW.lock().unwrap() = mode.map(ToString::to_string);
+}
+
 /// 工具连接的引擎身份。模式绑定工具进程整个生命周期：同一连接若已按
 /// 另一引擎启动，不复用——干净收尾后另开匹配的会话（旧 VM 会话不接到
 /// 先前的 AV 子进程，反之亦然）。
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ToolSession {
     /// 沿原逻辑：工具子进程继承调用方环境（用户显式 `AUTO_UI_ENGINE` 开关保留）。
     Legacy,
     CheckedDesktop {
         engine: &'static str,
         topology: String,
+        av_window: Option<String>,
     },
 }
 
@@ -105,14 +111,20 @@ impl ToolUiOps {
             let discovered = discovery::discover(&spec)
                 .map_err(|e| format!("auto-ui-tool discovery failed: {e}"))?;
             let mut spec = auto_tool_client::ToolClientSpec::new(discovered.path.clone());
-            if let ToolSession::CheckedDesktop { engine, topology } = &session {
+            if let ToolSession::CheckedDesktop {
+                engine,
+                topology,
+                av_window,
+            } = &session
+            {
                 spec.env.push(("AUTO_UI_ENGINE".into(), (*engine).into()));
                 spec.env
                     .push(("AUTO_UI_BACK_TOPOLOGY".into(), topology.into()));
                 eprintln!(
-                    "  [tool] {} session: {} (AUTO_UI_ENGINE={engine}, AUTO_UI_BACK_TOPOLOGY={topology})",
+                    "  [tool] {} session: {} (AUTO_UI_ENGINE={engine}, AUTO_UI_BACK_TOPOLOGY={topology}, av_window={})",
                     if *engine == "a2r" { "A2R" } else { "AV" },
-                    discovered.path.display()
+                    discovered.path.display(),
+                    av_window.as_deref().unwrap_or("default")
                 );
             }
             // 活日志：工具 stderr 实时转发到本进程 stderr（dev-server 等
@@ -241,13 +253,22 @@ impl ToolUiOps {
             .unwrap()
             .clone()
             .unwrap_or_else(|| "merged".to_string());
+        let av_window = if profile == "av" {
+            CHECKED_DESKTOP_AV_WINDOW.lock().unwrap().clone()
+        } else {
+            None
+        };
         let request = self.absolutized(request.clone());
         let (engine, lane) = if profile == "rs" {
             ("a2r", "A2R")
         } else {
             ("ace", "AV")
         };
-        let session = ToolSession::CheckedDesktop { engine, topology };
+        let session = ToolSession::CheckedDesktop {
+            engine,
+            topology,
+            av_window,
+        };
         self.with_client(session, |c| match c.run_ui_opts(request, args, true) {
             Ok(Ok(report)) => {
                 println!(
@@ -596,5 +617,32 @@ impl UiOps for ToolUiOps {
             "pkg_run_script('{script}') is not served by the tool-process UI ops; \
              npm orchestration belongs to the tool host"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolSession;
+
+    #[test]
+    fn checked_desktop_session_distinguishes_av_window_modes() {
+        let base = ToolSession::CheckedDesktop {
+            engine: "ace",
+            topology: "merged".into(),
+            av_window: None,
+        };
+        let indep = ToolSession::CheckedDesktop {
+            engine: "ace",
+            topology: "merged".into(),
+            av_window: Some("independent".into()),
+        };
+        let rq = ToolSession::CheckedDesktop {
+            engine: "ace",
+            topology: "merged".into(),
+            av_window: Some("rq".into()),
+        };
+        assert_ne!(base, indep);
+        assert_ne!(base, rq);
+        assert_ne!(indep, rq);
     }
 }
