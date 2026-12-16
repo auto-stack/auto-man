@@ -53,9 +53,10 @@ inventory。导出格式与路径由 088 冻结，届时对齐。
 日志未提交时，下一个 worker 依实际 profile 结清为 `succeeded`；未提交则
 `interrupted`，重新预览后重试。
 
-## 6. 未验证项
+## 6. 已验证边界与真机事实（PLAN-006 r7 / D03，2026-12-17）
 
-- 实际 Nix 版本、`list --json` 的确切形状、`upgrade`/`remove` 的匹配规则
-  尚未在目标机核对（本机无 Nix；088 未交付测试镜像）。
-- 新登录的 PATH 与桌面入口由发行装配提供，未验证。
-- 受控配置（禁止下载/本地构建）下的日常真 Nix 用例尚未建立。
+- **真实 Nix 2.34.9 用户 profile 全生命周期（Aunix 26.05 `visus@192.168.29.131`）**：
+  - `nix profile add`、`profile list --json`（v3 `elements` 对象映射解析）与按 `elements` 键名执行的 `profile upgrade <element>`、`profile remove <element>` 与按需原义路径移除均已验证，幂等重复提交、`state_changed` 拒绝及回读生成 `state_token` 与实际 Nix profile 代际一致。
+- **目标盘默认只读目录与系统预装发现（Aunix `d02test@192.168.29.142`）**：
+  - 不设置 `AUTO_INSTALL_CATALOG` 时自动发现 `/etc/autonix/software-catalog.json`（`catalog_revision="autonix-v1-target-8839fcb2bddba4cb"`，`50` 条目）；系统内置软件（如 `firefox` 映射 `provider="nixos-module"`, `scope="system"`）在 `uninstall` 时返回 `not_managed`（退出码 `1`）；仅含系统/不可写映射时拒绝安装（如 `dev-rust` 返回 `unsupported_action`），`inventory` 正确返回空列表（`state_token="58a53041508434863d0473be61866fb6"`, `entries=[]`）。
+- **尚未跨入的非本轮边界**：新登录自动桌面菜单图标渲染与 GUI 商店消费归 `007`/后续桌面集成；全机 root/system-level 更新归 [PLAN-002](../../../../auto-os-distro/docs/plans/archive/002-m3-system-update-and-recovery.md)。

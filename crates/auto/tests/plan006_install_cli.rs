@@ -282,3 +282,93 @@ fn v08_bad_arguments_and_unusable_state_dir_answer_in_contract() {
     assert!(!stderr.contains("panicked"), "no panic: {stderr}");
     eprintln!("v08_contract_errors {} ms", t.elapsed().as_millis());
 }
+
+const AUTONIX_V1_CLI_CATALOG: &str = r#"{
+  "schema_version": "autonix.software-catalog/v1",
+  "image_role": "target",
+  "read_only": true,
+  "writable_install_supported": false,
+  "required_capabilities": ["cli.vim-neovim"],
+  "flake_lock_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "entries": [
+    {
+      "id": "neovim-vim",
+      "title": "Neovim",
+      "summary": "Preinstalled editor",
+      "keywords": ["vim", "editor"],
+      "category": "cli-base",
+      "item_kind": "system-component",
+      "provider": "nixpkgs",
+      "image_role": "shared",
+      "scope": "system",
+      "support_status": "preinstalled",
+      "capabilities": ["cli.vim-neovim"],
+      "source": "nix-package-override",
+      "nix_attr": "neovim",
+      "platforms": {"linux-x86_64": {"provider": "nixpkgs", "attr": "neovim", "installable": false}},
+      "version": "0.10.2",
+      "store_path": "/nix/store/000-neovim-0.10.2",
+      "present_in_image": true,
+      "installed_state": "image-preinstalled",
+      "installable_now": false
+    },
+    {
+      "id": "dev-rust",
+      "title": "Rust Suite",
+      "summary": "Optional user catalog entry",
+      "keywords": ["rust", "cargo"],
+      "category": "install-optional",
+      "item_kind": "environment",
+      "provider": "nixpkgs",
+      "image_role": "optional",
+      "scope": "user",
+      "support_status": "catalog-only-not-installable",
+      "capabilities": [],
+      "source": "catalog-only",
+      "nix_attr": "rustup",
+      "platforms": {"linux-x86_64": {"provider": "nixpkgs", "attr": "rustup", "installable": false}},
+      "version": null,
+      "store_path": null,
+      "present_in_image": false,
+      "installed_state": "not-installed-catalog-only",
+      "installable_now": false
+    }
+  ]
+}"#;
+
+#[test]
+fn v07_cli_consumes_autonix_v1_catalog_readonly_and_refuses_writes() {
+    let t = Instant::now();
+    let s = sandbox();
+    std::fs::write(s.dir.join("catalog.json"), AUTONIX_V1_CLI_CATALOG).unwrap();
+
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let (code, view, _, _) = s.run(&["install", "catalog", "editor"], &[]);
+        assert_eq!(code, 0);
+        assert!(
+            view["catalog_revision"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("autonix-v1-target-")),
+            "{view}"
+        );
+        let err = s.error(&["install", "plan", "--op", "uninstall", "--id", "neovim-vim"], &[]);
+        assert_eq!(err["error"]["code"], "not_managed");
+        let err = s.error(&["install", "plan", "--op", "install", "--id", "dev-rust"], &[]);
+        assert_eq!(err["error"]["code"], "unsupported_action");
+    } else {
+        // On non-Linux hosts (Windows), catalog listing still parses autonix.software-catalog/v1
+        // cleanly without collapsing to empty, and platform mismatch refuses writes before provider.
+        let (code, view, _, _) = s.run(&["install", "catalog", "rust"], &[]);
+        assert_eq!(code, 0);
+        assert!(
+            view["catalog_revision"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("autonix-v1-target-")),
+            "{view}"
+        );
+        assert_eq!(view["entries"][0]["id"], "dev-rust");
+        let err = s.error(&["install", "plan", "--op", "install", "--id", "dev-rust"], &[]);
+        assert_eq!(err["error"]["code"], "platform_unsupported");
+    }
+    eprintln!("v07_autonix_v1 {} ms", t.elapsed().as_millis());
+}

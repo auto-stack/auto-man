@@ -177,6 +177,7 @@ fn main() {
     let fail = std::env::var_os("FAKE_HOST_FAIL").is_some();
     let garbage = std::env::var_os("FAKE_HOST_GARBAGE").is_some();
     let commit_then_fail = std::env::var_os("FAKE_HOST_COMMIT_THEN_FAIL").is_some();
+    let v3 = std::env::var_os("FAKE_HOST_V3").is_some();
     let profile = |args: &[String]| {
         args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1).cloned()).unwrap_or_default()
     };
@@ -193,6 +194,20 @@ fn main() {
         }
         let text = if garbage {
             "error: profile is locked by another process".to_string()
+        } else if v3 {
+            let mut by_name = serde_json::Map::new();
+            for e in load(&profile) {
+                let raw_attr = attr(&e);
+                let name = raw_attr
+                    .rsplit('#')
+                    .next()
+                    .and_then(|s| s.rsplit('.').next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("pkg")
+                    .to_string();
+                by_name.insert(name, e);
+            }
+            json!({ "version": 3, "elements": Value::Object(by_name) }).to_string()
         } else {
             json!({ "elements": load(&profile) }).to_string()
         };
@@ -207,7 +222,7 @@ fn main() {
     // profile <family> --profile <path> <operand...>
     let operand = args.get(4).cloned().unwrap_or_default();
     match family {
-        "install" => {
+        "add" | "install" => {
             let exists = elements.iter().any(|e| attr(e).ends_with(&format!("#{operand}")));
             if !exists {
                 elements.push(json!({
@@ -219,7 +234,13 @@ fn main() {
         }
         "upgrade" => {
             for e in elements.iter_mut() {
-                if attr(e) == operand {
+                let raw_attr = attr(e);
+                let elem_name = raw_attr
+                    .rsplit('#')
+                    .next()
+                    .and_then(|s| s.rsplit('.').next())
+                    .unwrap_or("");
+                if raw_attr == operand || elem_name == operand {
                     let path = e["storePaths"][0].as_str().unwrap_or("").to_string();
                     let next = match version_of(e).as_str() {
                         "1.0.0" => "2.0.0",
@@ -231,13 +252,13 @@ fn main() {
             }
         }
         "remove" => {
-            // The real command matches a regex; the scripted one un-escapes.
+            // Accept both literal store paths (Nix 2.24+/2.34+) and element names.
             let needles: Vec<String> = args[4..].iter().map(|a| a.replace('\\', "")).collect();
             elements.retain(|e| {
                 let paths: Vec<String> = e["storePaths"].as_array().map(|a| {
                     a.iter().filter_map(Value::as_str).map(str::to_string).collect()
                 }).unwrap_or_default();
-                !paths.iter().any(|p| needles.iter().any(|n| n.contains(p.as_str())))
+                !paths.iter().any(|p| needles.iter().any(|n| n == p || n.contains(p.as_str())))
             });
         }
         other => {

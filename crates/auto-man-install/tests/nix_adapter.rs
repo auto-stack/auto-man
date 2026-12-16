@@ -68,6 +68,7 @@ fn op(svc: &InstallService, op: Op, id: &str) -> Result<Plan> {
 
 #[test]
 fn nix_lifecycle_install_update_uninstall_through_structured_argv() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = Instant::now();
     let s = setup();
     // An absent profile is a genuine empty profile.
@@ -80,7 +81,7 @@ fn nix_lifecycle_install_update_uninstall_through_structured_argv() {
     assert_eq!(el[0]["attrPath"], "nixpkgs#helix");
     let task = s.svc.task(&r.task_id).unwrap();
     assert_eq!(task.outcome.as_ref().unwrap().argv,
-        vec!["profile".to_string(), "install".to_string(), "--profile".to_string(), s.profile.display().to_string(), "helix".to_string()]);
+        vec!["profile".to_string(), "add".to_string(), "--profile".to_string(), s.profile.display().to_string(), "helix".to_string()]);
     assert_eq!(task.after.as_ref().unwrap().version.as_deref(), Some("1.0.0"));
 
     let plan = op(&s.svc, Op::Update, "helix").unwrap();
@@ -91,9 +92,9 @@ fn nix_lifecycle_install_update_uninstall_through_structured_argv() {
     let r = s.svc.submit(&plan.plan_id, None, true).unwrap();
     let task = s.svc.task(&r.task_id).unwrap();
     assert_eq!(task.state, TaskState::Succeeded);
-    // The removal targets exactly the store path the preview saw, escaped.
+    // The removal targets exactly the literal store path the preview saw.
     assert_eq!(task.outcome.as_ref().unwrap().argv[4],
-        r"/nix/store/00000000000000000000000000000000\-helix\-2\.0\.0");
+        "/nix/store/00000000000000000000000000000000-helix-2.0.0");
     assert_eq!(elements(&s.profile).as_array().unwrap().len(), 0);
     // System software is untouched and stays read-only.
     let inv = s.svc.inventory().unwrap();
@@ -115,7 +116,7 @@ fn nix_system_and_same_name_other_scope_are_not_writable() {
 
 #[test]
 fn nix_unreadable_listing_is_a_read_failure_not_an_empty_profile() {
-    let _guard = ENV.lock().unwrap();
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = Instant::now();
     let s = setup();
     let plan = op(&s.svc, Op::Install, "helix").unwrap();
@@ -136,7 +137,7 @@ fn nix_unreadable_listing_is_a_read_failure_not_an_empty_profile() {
 /// worker settles the task from the real profile, replaying nothing.
 #[test]
 fn nix_committed_write_is_recovered_from_actual_state() {
-    let _guard = ENV.lock().unwrap();
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = Instant::now();
     let s = setup();
     let plan = op(&s.svc, Op::Install, "helix").unwrap();
@@ -180,4 +181,41 @@ fn nix_unavailable_binary_disables_writes_with_a_reason() {
     assert!(view.entries.iter().any(|e| e.reason == Some(Code::ProviderUnavailable)));
     assert_eq!(op(&s.svc, Op::Install, "helix").unwrap_err().code, Code::ProviderUnavailable);
     eprintln!("nix_unavailable {} ms", t.elapsed().as_millis());
+}
+
+#[test]
+fn nix_parses_profile_v3_element_map_json() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Instant::now();
+    let s = setup();
+    let plan = op(&s.svc, Op::Install, "helix").unwrap();
+    s.svc.submit(&plan.plan_id, None, true).unwrap();
+
+    std::env::set_var("FAKE_HOST_V3", "1");
+    let inv_res = s.svc.inventory();
+    std::env::remove_var("FAKE_HOST_V3");
+    let inv = inv_res.expect("v3 element map must read back");
+    assert!(
+        inv.entries
+            .iter()
+            .any(|e| e.package.package_id == "helix" && e.ownership == Ownership::Managed),
+        "v3 inventory missing managed helix: {inv:?}"
+    );
+
+    // Full update + uninstall lifecycle under v3 map JSON (element name on upgrade,
+    // literal unescaped store path on remove).
+    std::env::set_var("FAKE_HOST_V3", "1");
+    let up = op(&s.svc, Op::Update, "helix").unwrap();
+    let up_r = s.svc.submit(&up.plan_id, None, true).unwrap();
+    assert_eq!(up_r.state, Some(TaskState::Succeeded));
+    let up_task = s.svc.task(&up_r.task_id).unwrap();
+    assert_eq!(up_task.outcome.as_ref().unwrap().argv[4], "helix");
+    assert_eq!(up_task.after.as_ref().unwrap().version.as_deref(), Some("2.0.0"));
+
+    let rm = op(&s.svc, Op::Uninstall, "helix").unwrap();
+    let rm_r = s.svc.submit(&rm.plan_id, None, true).unwrap();
+    std::env::remove_var("FAKE_HOST_V3");
+    assert_eq!(rm_r.state, Some(TaskState::Succeeded));
+    assert!(s.svc.inventory().unwrap().entries.iter().all(|e| e.package.package_id != "helix"));
+    eprintln!("nix_v3_map {} ms", t.elapsed().as_millis());
 }

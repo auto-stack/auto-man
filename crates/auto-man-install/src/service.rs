@@ -312,13 +312,13 @@ impl InstallService {
                     && e.package.scope == mapping.scope
             }).cloned()
         });
-        if let Err(e) = self.provider_for(mapping) {
-            entry.reason = Some(e.code);
-            return Ok(entry);
-        }
         if mapping.scope == Scope::System {
             // Image software is read back; it is never writable here.
             entry.reason = Some(Code::NotManaged);
+            return Ok(entry);
+        }
+        if let Err(e) = self.provider_for(mapping) {
+            entry.reason = Some(e.code);
             return Ok(entry);
         }
         entry.availability = Availability::Supported;
