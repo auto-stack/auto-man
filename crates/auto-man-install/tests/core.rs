@@ -594,3 +594,311 @@ fn v08_a_busy_worker_leaves_the_stored_task_waiting() {
     assert_eq!(list.tasks[0].state, TaskState::Succeeded, "the next worker runs it");
     eprintln!("v08_busy_worker {} ms", t.elapsed().as_millis());
 }
+
+const AUTONIX_READONLY_CATALOG: &str = r#"{
+  "schema_version": "autonix.software-catalog/v1",
+  "image_role": "target",
+  "read_only": true,
+  "writable_install_supported": false,
+  "required_capabilities": ["web.browser", "text.edit"],
+  "flake_lock_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "nixpkgs_url": "github:NixOS/nixpkgs/nixos-unstable",
+  "nixpkgs_nar_hash": "sha256-test",
+  "entries": [
+    {
+      "id": "firefox",
+      "title": "Firefox",
+      "summary": "Web browser enabled by default in Live and installed sessions.",
+      "keywords": ["browser", "firefox"],
+      "category": "desktop-base",
+      "item_kind": "application",
+      "provider": "nixos-module",
+      "image_role": "shared",
+      "scope": "system",
+      "support_status": "preinstalled",
+      "capabilities": ["web.browser"],
+      "source": "module-option",
+      "nix_attr": "firefox",
+      "platforms": {"linux-x86_64": {"provider": "nixos-module", "attr": "firefox", "installable": false}},
+      "version": "133.0",
+      "store_path": "/nix/store/000-firefox-133.0",
+      "present_in_image": true,
+      "installed_state": "image-preinstalled",
+      "installable_now": false
+    },
+    {
+      "id": "neovim-vim",
+      "title": "Neovim (vim alias)",
+      "summary": "CLI editor preinstalled in base image.",
+      "keywords": ["vim", "neovim"],
+      "category": "cli-base",
+      "item_kind": "system-component",
+      "provider": "nixpkgs",
+      "image_role": "shared",
+      "scope": "system",
+      "support_status": "preinstalled",
+      "capabilities": ["cli.vim-neovim"],
+      "source": "nix-package-override",
+      "nix_attr": "neovim",
+      "platforms": {"linux-x86_64": {"provider": "nixpkgs", "attr": "neovim", "installable": false}},
+      "version": "0.10.2",
+      "store_path": "/nix/store/000-neovim-0.10.2",
+      "present_in_image": true,
+      "installed_state": "image-preinstalled",
+      "installable_now": false
+    },
+    {
+      "id": "install-aunix",
+      "title": "Install Aunix (Calamares)",
+      "summary": "Live-only graphical system installer.",
+      "keywords": ["installer", "live"],
+      "category": "live-only",
+      "item_kind": "application",
+      "provider": "calamares",
+      "image_role": "live-only",
+      "scope": "system",
+      "support_status": "live-only",
+      "capabilities": ["installer.live"],
+      "source": "live-installer",
+      "nix_attr": null,
+      "platforms": {"linux-x86_64": {"provider": "calamares", "attr": null, "installable": false}},
+      "version": null,
+      "store_path": null,
+      "present_in_image": false,
+      "installed_state": "not-in-this-role",
+      "installable_now": false
+    },
+    {
+      "id": "dev-rust",
+      "title": "Rust Development Suite",
+      "summary": "Optional user-scope Rust toolchain bundle catalog entry.",
+      "keywords": ["rust", "cargo"],
+      "category": "install-optional",
+      "item_kind": "environment",
+      "provider": "autonix-catalog",
+      "image_role": "optional",
+      "scope": "user",
+      "support_status": "catalog-only-not-installable",
+      "capabilities": [],
+      "source": "catalog-only",
+      "nix_attr": null,
+      "platforms": {"linux-x86_64": {"provider": "autonix-catalog", "attr": null, "installable": false}},
+      "version": null,
+      "store_path": null,
+      "present_in_image": false,
+      "installed_state": "not-installed-catalog-only",
+      "installable_now": false
+    }
+  ]
+}"#;
+
+#[test]
+fn v01_autonix_v1_readonly_catalog_projects_and_blocks_all_writes() {
+    let t = Instant::now();
+    let mut f = fixture(AUTONIX_READONLY_CATALOG);
+    linux(&mut f.svc);
+
+    let view1 = f.svc.catalog_view("").unwrap();
+    let view2 = f.svc.catalog_view("").unwrap();
+    assert!(view1.catalog_revision.starts_with("autonix-v1-target-"));
+    assert_eq!(
+        view1.catalog_revision, view2.catalog_revision,
+        "deterministic revision across equal inputs"
+    );
+    assert_eq!(view1.entries.len(), 4);
+
+    let firefox = entry_of(&view1, "firefox");
+    assert_eq!(firefox.availability, Availability::Unsupported);
+    assert_eq!(firefox.reason, Some(Code::NotManaged));
+    assert!(firefox.actions.is_empty());
+
+    let neovim = entry_of(&view1, "neovim-vim");
+    assert_eq!(neovim.item_kind, ItemKind::SystemComponent);
+    assert_eq!(neovim.reason, Some(Code::NotManaged));
+    assert!(neovim.actions.is_empty());
+
+    let installer = entry_of(&view1, "install-aunix");
+    assert_eq!(installer.reason, Some(Code::NotManaged));
+    assert!(installer.actions.is_empty());
+
+    let dev_rust = entry_of(&view1, "dev-rust");
+    assert_eq!(dev_rust.reason, Some(Code::ProviderMismatch));
+    assert!(dev_rust.actions.is_empty());
+
+    assert_eq!(install(&f.svc, "firefox").unwrap_err().code, Code::NotManaged);
+    assert_eq!(
+        f.svc
+            .plan(&PlanRequest { op: Op::Uninstall, id: "neovim-vim".into(), scope: None })
+            .unwrap_err()
+            .code,
+        Code::NotManaged
+    );
+    assert_eq!(
+        install(&f.svc, "install-aunix").unwrap_err().code,
+        Code::NotManaged
+    );
+    assert_eq!(
+        install(&f.svc, "dev-rust").unwrap_err().code,
+        Code::UnsupportedAction
+    );
+    let exec_calls: Vec<_> = f
+        .fake
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("execute"))
+        .cloned()
+        .collect();
+    assert!(exec_calls.is_empty(), "read-only catalog must not execute writes: {exec_calls:?}");
+    eprintln!("v01_autonix_ro {} ms", t.elapsed().as_millis());
+}
+
+#[test]
+fn v01_autonix_v1_writable_optional_item_plans_and_invalidates_on_revision_change() {
+    let t = Instant::now();
+    let rw_catalog = r#"{
+      "schema_version": "autonix.software-catalog/v1",
+      "image_role": "target",
+      "read_only": false,
+      "writable_install_supported": true,
+      "required_capabilities": [],
+      "flake_lock_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "entries": [
+        {
+          "id": "helix",
+          "title": "Helix",
+          "summary": "Modal editor",
+          "keywords": ["editor", "helix"],
+          "category": "install-optional",
+          "item_kind": "application",
+          "provider": "nixpkgs",
+          "image_role": "optional",
+          "scope": "user",
+          "support_status": "optional-installable",
+          "capabilities": [],
+          "source": "nixpkgs",
+          "nix_attr": "helix",
+          "platforms": {"linux-x86_64": {"provider": "nixpkgs", "attr": "helix", "installable": true}},
+          "version": null,
+          "store_path": "/nix/store/fake-uninstalled-hint-ignored",
+          "present_in_image": false,
+          "installed_state": "not-installed-optional",
+          "installable_now": true
+        },
+        {
+          "id": "dev-rust",
+          "title": "Rust Suite",
+          "summary": "Catalog only",
+          "keywords": ["rust"],
+          "category": "install-optional",
+          "item_kind": "environment",
+          "provider": "nixpkgs",
+          "image_role": "optional",
+          "scope": "user",
+          "support_status": "catalog-only-not-installable",
+          "capabilities": [],
+          "source": "catalog-only",
+          "nix_attr": "rustup",
+          "platforms": {"linux-x86_64": {"provider": "nixpkgs", "attr": "rustup", "installable": false}},
+          "version": null,
+          "store_path": null,
+          "present_in_image": false,
+          "installed_state": "not-installed-catalog-only",
+          "installable_now": false
+        }
+      ]
+    }"#;
+    let mut f = fixture(rw_catalog);
+    linux(&mut f.svc);
+
+    let view = f.svc.catalog_view("").unwrap();
+    let helix = entry_of(&view, "helix");
+    assert_eq!(helix.availability, Availability::Supported);
+    assert_eq!(helix.actions, vec![Op::Install]);
+    let rust = entry_of(&view, "dev-rust");
+    assert_eq!(rust.reason, Some(Code::UnsupportedAction));
+    assert!(rust.actions.is_empty());
+
+    // Mutate catalog flake_lock_sha256 before submit -> stale plan rejected.
+    let stale_plan = install(&f.svc, "helix").unwrap();
+    std::fs::write(
+        &f.svc.catalog_path,
+        rw_catalog.replace(
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "2222222222222222222222222222222222222222222222222222222222222222",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        submit(&f.svc, &stale_plan, None).unwrap_err().code,
+        Code::StateChanged
+    );
+
+    // Fresh plan succeeds after re-reading updated catalog.
+    let fresh = install(&f.svc, "helix").unwrap();
+    let receipt = submit(&f.svc, &fresh, None).unwrap();
+    assert_eq!(receipt.state, Some(TaskState::Succeeded));
+    eprintln!("v01_autonix_rw {} ms", t.elapsed().as_millis());
+}
+
+#[test]
+fn v01_autonix_v1_rejects_corrupt_unknown_duplicate_and_role_mismatch() {
+    use auto_man_install::catalog::parse_catalog_for_role;
+
+    let t = Instant::now();
+    // 1. Conflicting schema + schema_version
+    let conflicting = AUTONIX_READONLY_CATALOG.replace(
+        "\"schema_version\":",
+        "\"schema\": \"auto-install-catalog/1\",\n  \"schema_version\":",
+    );
+    assert_eq!(parse_catalog_for_role(&conflicting, None).unwrap_err().code, Code::InvalidSchema);
+
+    // 2. Unknown schema_version
+    let unknown_ver = AUTONIX_READONLY_CATALOG.replace("autonix.software-catalog/v1", "autonix.software-catalog/v9");
+    assert_eq!(parse_catalog_for_role(&unknown_ver, None).unwrap_err().code, Code::InvalidSchema);
+
+    // 3. Empty entries
+    let empty_entries = AUTONIX_READONLY_CATALOG.split("\"entries\":").next().unwrap().to_string() + "\"entries\": []}";
+    assert_eq!(parse_catalog_for_role(&empty_entries, None).unwrap_err().code, Code::InvalidSchema);
+
+    // 4. Duplicate entry ID
+    let dup_id = AUTONIX_READONLY_CATALOG.replace("\"id\": \"neovim-vim\"", "\"id\": \"firefox\"");
+    assert_eq!(parse_catalog_for_role(&dup_id, None).unwrap_err().code, Code::InvalidSchema);
+
+    // 5. Image role mismatch against expected role (`live` expected, `target` given)
+    assert_eq!(
+        parse_catalog_for_role(AUTONIX_READONLY_CATALOG, Some("live"))
+            .unwrap_err()
+            .code,
+        Code::InvalidSchema
+    );
+
+    // 6. Live-only entry marked present_in_image inside a target catalog
+    let bad_live_in_target = AUTONIX_READONLY_CATALOG.replace(
+        "\"installed_state\": \"not-in-this-role\"",
+        "\"installed_state\": \"image-preinstalled\"",
+    );
+    // Flip install-aunix present_in_image=true cleanly
+    let mut val: Value = serde_json::from_str(&bad_live_in_target).unwrap();
+    val["entries"][2]["present_in_image"] = json!(true);
+    assert_eq!(
+        parse_catalog_for_role(&val.to_string(), None).unwrap_err().code,
+        Code::InvalidSchema
+    );
+
+    // 7. Optional entry marked present_in_image
+    let mut val_opt: Value = serde_json::from_str(AUTONIX_READONLY_CATALOG).unwrap();
+    val_opt["entries"][3]["present_in_image"] = json!(true);
+    assert_eq!(
+        parse_catalog_for_role(&val_opt.to_string(), None).unwrap_err().code,
+        Code::InvalidSchema
+    );
+
+    // 8. Service rejects damaged catalog before any provider calls
+    let mut f = fixture(&dup_id);
+    linux(&mut f.svc);
+    assert_eq!(f.svc.catalog_view("").unwrap_err().code, Code::InvalidSchema);
+    assert!(f.fake.lock().unwrap().calls.is_empty());
+    eprintln!("v01_autonix_neg {} ms", t.elapsed().as_millis());
+}

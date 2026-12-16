@@ -76,7 +76,10 @@ impl Element {
     }
 
     fn matches(&self, package_id: &str) -> bool {
-        self.attr() == package_id || self.attr().ends_with(&format!(".{package_id}"))
+        let target = package_id.rsplit('#').next().unwrap_or(package_id);
+        self.attr() == target
+            || self.attr().ends_with(&format!(".{target}"))
+            || self.store_paths.iter().any(|p| p == package_id)
     }
 
     /// Version read from the first store path: `/nix/store/<hash>-<name>-<version>`.
@@ -228,29 +231,53 @@ impl NixProvider {
     }
 }
 
-/// Accept both the object form (`{"elements":[...]}`) and the bare array
-/// older Nix prints. Anything else is a read failure, not an empty profile.
+/// Accept both `nix profile list --json` v3 object map (`{"elements":{"name":{...}}}`),
+/// legacy object-array (`{"elements":[...]}`), and bare array `[...]`. Anything else is a
+/// read failure, never an empty profile.
 fn parse_elements(text: &str) -> Result<Vec<Element>> {
     let unreadable = || InstallError::new(Code::ReadFailed, "unrecognized `nix profile list --json` output");
     let value: Value = serde_json::from_str(text.trim()).map_err(|_| unreadable())?;
-    let list: Vec<Value> = match &value {
-        Value::Array(items) => items.clone(),
-        Value::Object(map) => match map.get("elements") {
-            Some(Value::Array(items)) => items.clone(),
-            _ => return Err(unreadable()),
-        },
-        _ => return Err(unreadable()),
-    };
-    let mut elements = Vec::new();
-    for item in list {
-        let attr_path = item.get("attrPath").and_then(Value::as_str).ok_or_else(unreadable)?;
-        let store_paths: Vec<String> = item
+    let parse_item = |fallback_attr: Option<&str>, item: &Value| -> Result<Element> {
+        let obj = item.as_object().ok_or_else(unreadable)?;
+        let attr_path = obj
+            .get("attrPath")
+            .and_then(Value::as_str)
+            .or(fallback_attr)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(unreadable)?;
+        let store_paths: Vec<String> = obj
             .get("storePaths")
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
-        let active = item.get("active").and_then(Value::as_bool).unwrap_or(true);
-        elements.push(Element { attr_path: attr_path.to_string(), store_paths, active });
+        let active = obj.get("active").and_then(Value::as_bool).unwrap_or(true);
+        Ok(Element {
+            attr_path: attr_path.to_string(),
+            store_paths,
+            active,
+        })
+    };
+    let mut elements = Vec::new();
+    match &value {
+        Value::Array(items) => {
+            for item in items {
+                elements.push(parse_item(None, item)?);
+            }
+        }
+        Value::Object(map) => match map.get("elements") {
+            Some(Value::Array(items)) => {
+                for item in items {
+                    elements.push(parse_item(None, item)?);
+                }
+            }
+            Some(Value::Object(by_name)) => {
+                for (name, item) in by_name {
+                    elements.push(parse_item(Some(name.as_str()), item)?);
+                }
+            }
+            _ => return Err(unreadable()),
+        },
+        _ => return Err(unreadable()),
     }
     Ok(elements)
 }
@@ -354,5 +381,45 @@ impl InstallProvider for NixProvider {
             Op::Uninstall => observed.installed.is_none(),
             Op::Install | Op::Update => observed.installed.is_some(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_elements;
+    use crate::contract::Code;
+
+    #[test]
+    fn parse_elements_supports_v3_map_array_and_rejects_corrupt() {
+        let v3 = r#"{
+            "version": 3,
+            "elements": {
+                "helix": {
+                    "active": true,
+                    "attrPath": "legacyPackages.x86_64-linux.helix",
+                    "storePaths": ["/nix/store/aaaa1111bbbb2222-helix-25.01"]
+                },
+                "local-bin": {
+                    "active": true,
+                    "storePaths": ["/nix/store/cccc3333dddd4444-custom-1.2"]
+                }
+            }
+        }"#;
+        let els = parse_elements(v3).unwrap();
+        assert_eq!(els.len(), 2);
+        let helix = els.iter().find(|e| e.attr() == "legacyPackages.x86_64-linux.helix").unwrap();
+        assert!(helix.matches("helix"));
+        assert!(helix.matches("nixpkgs#helix"));
+        assert_eq!(helix.version().as_deref(), Some("25.01"));
+        let local = els.iter().find(|e| e.attr() == "local-bin").unwrap();
+        assert!(local.matches("local-bin"));
+
+        let legacy = r#"[{"attrPath":"nixpkgs#ripgrep","storePaths":["/nix/store/abc-ripgrep-14.1"],"active":true}]"#;
+        let els2 = parse_elements(legacy).unwrap();
+        assert_eq!(els2.len(), 1);
+        assert!(els2[0].matches("ripgrep"));
+
+        let bad = parse_elements("profile corrupt").unwrap_err();
+        assert_eq!(bad.code, Code::ReadFailed);
     }
 }

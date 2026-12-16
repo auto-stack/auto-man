@@ -177,6 +177,7 @@ fn main() {
     let fail = std::env::var_os("FAKE_HOST_FAIL").is_some();
     let garbage = std::env::var_os("FAKE_HOST_GARBAGE").is_some();
     let commit_then_fail = std::env::var_os("FAKE_HOST_COMMIT_THEN_FAIL").is_some();
+    let v3 = std::env::var_os("FAKE_HOST_V3").is_some();
     let profile = |args: &[String]| {
         args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1).cloned()).unwrap_or_default()
     };
@@ -193,6 +194,20 @@ fn main() {
         }
         let text = if garbage {
             "error: profile is locked by another process".to_string()
+        } else if v3 {
+            let mut by_name = serde_json::Map::new();
+            for e in load(&profile) {
+                let raw_attr = attr(&e);
+                let name = raw_attr
+                    .rsplit('#')
+                    .next()
+                    .and_then(|s| s.rsplit('.').next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("pkg")
+                    .to_string();
+                by_name.insert(name, e);
+            }
+            json!({ "version": 3, "elements": Value::Object(by_name) }).to_string()
         } else {
             json!({ "elements": load(&profile) }).to_string()
         };

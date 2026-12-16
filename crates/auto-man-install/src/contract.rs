@@ -16,6 +16,8 @@ pub const INTERFACE: &str = "auto.install/1";
 pub const SCHEMA_VERSION: u32 = 1;
 /// Accepted identity of a trusted catalog document.
 pub const CATALOG_SCHEMA: &str = "auto-install-catalog/1";
+/// Single-source Aunix distro catalog document projected read-only into `Catalog`.
+pub const AUTONIX_CATALOG_SCHEMA: &str = "autonix.software-catalog/v1";
 /// Identity of the persistent task store document.
 pub const TASKS_SCHEMA: &str = "auto-install-tasks/1";
 

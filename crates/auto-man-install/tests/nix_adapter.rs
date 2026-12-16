@@ -68,6 +68,7 @@ fn op(svc: &InstallService, op: Op, id: &str) -> Result<Plan> {
 
 #[test]
 fn nix_lifecycle_install_update_uninstall_through_structured_argv() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = Instant::now();
     let s = setup();
     // An absent profile is a genuine empty profile.
@@ -115,7 +116,7 @@ fn nix_system_and_same_name_other_scope_are_not_writable() {
 
 #[test]
 fn nix_unreadable_listing_is_a_read_failure_not_an_empty_profile() {
-    let _guard = ENV.lock().unwrap();
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = Instant::now();
     let s = setup();
     let plan = op(&s.svc, Op::Install, "helix").unwrap();
@@ -136,7 +137,7 @@ fn nix_unreadable_listing_is_a_read_failure_not_an_empty_profile() {
 /// worker settles the task from the real profile, replaying nothing.
 #[test]
 fn nix_committed_write_is_recovered_from_actual_state() {
-    let _guard = ENV.lock().unwrap();
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = Instant::now();
     let s = setup();
     let plan = op(&s.svc, Op::Install, "helix").unwrap();
@@ -180,4 +181,25 @@ fn nix_unavailable_binary_disables_writes_with_a_reason() {
     assert!(view.entries.iter().any(|e| e.reason == Some(Code::ProviderUnavailable)));
     assert_eq!(op(&s.svc, Op::Install, "helix").unwrap_err().code, Code::ProviderUnavailable);
     eprintln!("nix_unavailable {} ms", t.elapsed().as_millis());
+}
+
+#[test]
+fn nix_parses_profile_v3_element_map_json() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Instant::now();
+    let s = setup();
+    let plan = op(&s.svc, Op::Install, "helix").unwrap();
+    s.svc.submit(&plan.plan_id, None, true).unwrap();
+
+    std::env::set_var("FAKE_HOST_V3", "1");
+    let inv_res = s.svc.inventory();
+    std::env::remove_var("FAKE_HOST_V3");
+    let inv = inv_res.expect("v3 element map must read back");
+    assert!(
+        inv.entries
+            .iter()
+            .any(|e| e.package.package_id == "helix" && e.ownership == Ownership::Managed),
+        "v3 inventory missing managed helix: {inv:?}"
+    );
+    eprintln!("nix_v3_map {} ms", t.elapsed().as_millis());
 }
