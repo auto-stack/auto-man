@@ -533,6 +533,7 @@ fn real_main(cli: Cli) -> Result<()> {
             gallery,
             apps,
             merged,
+            av_window,
             args,
         }) => {
             // PLAN-982（U0 + v0.6 UI 双端）：候选腿把 ACE UI 车道选择显式传给
@@ -559,6 +560,7 @@ fn real_main(cli: Cli) -> Result<()> {
                     gallery,
                     apps,
                     merged,
+                    av_window,
                     args,
                 },
             )?;

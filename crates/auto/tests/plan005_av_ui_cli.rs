@@ -29,6 +29,7 @@ const CLEAR_ENV: &[&str] = &[
     "AUTO_HTTP_BASE",
     "AUTO_UI_ENGINE",
     "AUTO_UI_BACK_TOPOLOGY",
+    "AUTO_UI_AV_WINDOW",
     "AUTO_UI_A2RMOD_DIR",
     "AUTO_UI_EVIDENCE_PATH",
     "AUTO_UI_SCRIPT",
@@ -1051,4 +1052,140 @@ fn p005_av_variants_normalized_and_refused_outside_run() {
         "p005_av_variants_normalized_and_refused_outside_run",
         started.elapsed(),
     );
+}
+
+#[test]
+fn p099_help_mentions_av_window() {
+    let started = Instant::now();
+    let out = run_cli(&scratch("p099-help"), &["run", "--help"], &[], None);
+    report("p099_help_mentions_av_window", started.elapsed());
+    assert!(out.success, "{}", out.log);
+    assert!(
+        out.log.contains("--av-window"),
+        "`--av-window` must be discoverable in `auto run --help`:\n{}",
+        out.log
+    );
+}
+
+#[test]
+fn p099_av_window_refuses_non_av_duplicate_unknown_and_conflicts() {
+    let started = Instant::now();
+    let root = scratch("p099-refusals");
+    let missing = root.join("no-such-tool");
+    let missing = missing.to_str().unwrap();
+    let demo = fixture();
+    let demo_str = demo.to_str().unwrap();
+
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec!["run", "-d", demo_str, "-r", "rs", "--av-window", "rq"],
+            "invalid-render",
+        ),
+        (
+            vec!["run", "-d", demo_str, "-r", "vue", "--av-window", "rq"],
+            "invalid-render",
+        ),
+        (
+            vec!["run", "-d", demo_str, "--av-window", "rq"],
+            "invalid-render",
+        ),
+        (
+            vec!["run", "-d", demo_str, "-r", "av", "--av-window", "bogus"],
+            "invalid-mode",
+        ),
+        (
+            vec!["run", "-d", demo_str, "-r", "av", "--av-window", ""],
+            "invalid-mode",
+        ),
+        (
+            vec![
+                "run",
+                "-d",
+                demo_str,
+                "-r",
+                "av",
+                "--av-window",
+                "independent",
+                "--av-window",
+                "rq",
+            ],
+            "duplicate-flag",
+        ),
+        (
+            vec!["run", "-d", demo_str, "-r", "av", "-q", "--av-window", "rq"],
+            "conflicting-flag",
+        ),
+        (
+            vec![
+                "run",
+                "-d",
+                demo_str,
+                "-r",
+                "av",
+                "--desktop-endpoint",
+                "pipe://test",
+                "--av-window",
+                "rq",
+            ],
+            "conflicting-flag",
+        ),
+        (
+            vec!["run", "-d", demo_str, "-r", "av", "--", "--av-window", "rq"],
+            "passthrough-disallowed",
+        ),
+    ];
+
+    for (args, needle) in cases {
+        let out = run_cli(&root, &args, &[("AUTO_UI_TOOL_BIN", missing)], None);
+        assert!(!out.success, "{args:?} must fail:\n{}", out.log);
+        assert!(
+            out.log.contains(needle),
+            "{args:?} must contain `{needle}`:\n{}",
+            out.log
+        );
+        assert!(
+            !out.log.contains("discovery failed"),
+            "{args:?} must be refused before tool discovery:\n{}",
+            out.log
+        );
+    }
+
+    report(
+        "p099_av_window_refuses_non_av_duplicate_unknown_and_conflicts",
+        started.elapsed(),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn p099_av_window_refused_on_windows_before_tool_spawn() {
+    let started = Instant::now();
+    let root = scratch("p099-win-refusal");
+    let missing = root.join("no-such-tool.exe");
+    let missing = missing.to_str().unwrap();
+    let demo = fixture();
+    let demo_str = demo.to_str().unwrap();
+
+    for mode in ["independent", "rq"] {
+        let args = ["run", "-d", demo_str, "-r", "av", "--av-window", mode];
+        let out = run_cli(&root, &args, &[("AUTO_UI_TOOL_BIN", missing)], None);
+        assert!(!out.success, "{args:?} must fail on Windows:\n{}", out.log);
+        assert!(
+            out.log.contains("unsupported-platform"),
+            "{args:?} must report unsupported-platform on Windows:\n{}",
+            out.log
+        );
+        assert!(
+            !out.log.contains("discovery failed"),
+            "{args:?} must fail before tool discovery:\n{}",
+            out.log
+        );
+    }
+
+    report(
+        "p099_av_window_refused_on_windows_before_tool_spawn",
+        started.elapsed(),
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

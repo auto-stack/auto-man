@@ -124,7 +124,68 @@ pub(crate) struct ProjectArgs {
     pub(crate) gallery: bool,
     pub(crate) apps: Option<String>,
     pub(crate) merged: bool,
+    pub(crate) av_window: Vec<String>,
     pub(crate) args: Vec<String>,
+}
+
+/// Validate Linux explicit AV window host selection (`--av-window independent|rq`)
+/// before any project load or `auto-ui-tool` discovery/spawn.
+pub(crate) fn resolve_av_window_for_platform(
+    is_linux: bool,
+    desktop_profile: Option<&str>,
+    render: Option<&str>,
+    render_queue: bool,
+    has_desktop_endpoint: bool,
+    cli_values: &[String],
+    passthrough_args: &[String],
+) -> Result<Option<&'static str>, String> {
+    let has_passthrough_flag = passthrough_args
+        .iter()
+        .any(|arg| arg == "--av-window" || arg.starts_with("--av-window="));
+    if cli_values.is_empty() && !has_passthrough_flag {
+        return Ok(None);
+    }
+    if has_passthrough_flag {
+        return Err(
+            "av.window/passthrough-disallowed: pass `--av-window <independent|rq>` as an `auto run` option before `--`"
+                .to_string(),
+        );
+    }
+    if cli_values.len() > 1 {
+        return Err(format!(
+            "av.window/duplicate-flag: `--av-window` may only be passed once (got {} values)",
+            cli_values.len()
+        ));
+    }
+    let raw = cli_values[0].as_str();
+    let mode = match raw {
+        "independent" => "independent",
+        "rq" => "rq",
+        other => {
+            return Err(format!(
+                "av.window/invalid-mode: unknown `--av-window` value `{other}` (expected `independent` or `rq`)"
+            ));
+        }
+    };
+    if desktop_profile != Some(auto_man_runtime::automan::AV_RUN_RENDER) {
+        let actual = render.unwrap_or("<default>");
+        return Err(format!(
+            "av.window/invalid-render: `--av-window {mode}` requires `-r av` (got `-r {actual}`)"
+        ));
+    }
+    if render_queue || has_desktop_endpoint {
+        return Err(
+            "av.window/conflicting-flag: `--av-window` cannot be combined with `-q/--render-queue` or `--desktop-endpoint`"
+                .to_string(),
+        );
+    }
+    if !is_linux {
+        return Err(
+            "av.window/unsupported-platform: `--av-window` is only supported on Linux with `-r av`"
+                .to_string(),
+        );
+    }
+    Ok(Some(mode))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -146,6 +207,7 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         gallery,
         apps,
         merged,
+        av_window,
         mut args,
     } = a;
     // PLAN-781 T-15: 宿主可信预算配置 fail-fast——非法值指名报错 +
@@ -177,6 +239,26 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         }
         return Ok(());
     }
+    let desktop_profile_early = render
+        .as_deref()
+        .and_then(auto_man_runtime::automan::checked_desktop_render);
+    let resolved_av_window = resolve_av_window_for_platform(
+        cfg!(target_os = "linux"),
+        desktop_profile_early,
+        render.as_deref(),
+        render_queue,
+        desktop_endpoint.is_some(),
+        &av_window,
+        &args,
+    )
+    .map_err(|e| {
+        if ai_mode {
+            eprintln!("{}", format_error_json(&AutoError::Msg(e)));
+            std::process::exit(1);
+        }
+        miette::miette!("{e}")
+    })?;
+    crate::tool_ui_ops::set_checked_desktop_av_window(resolved_av_window);
     let dir = dir.unwrap_or_else(|| ".".to_string());
     let config = load_am_config().unwrap_or_default();
     let mut am = auto_man_runtime::Automan::new(&dir, config).map_err(|e| {
@@ -299,8 +381,18 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         } else {
             ("merged", " (default)")
         };
+        let window_desc = match resolved_av_window {
+            Some("rq") => "standalone RQHost (--av-window rq)",
+            Some("independent") => "local Iced window (--av-window independent)",
+            _ => "local Iced window",
+        };
+        if let Some(mode) = resolved_av_window {
+            let mut forwarded = vec!["--av-window".to_string(), mode.to_string()];
+            forwarded.extend(args);
+            args = forwarded;
+        }
         println!(
-            "  {} {lane} desktop: engine={engine}, topology={topology}{via}, local Iced window",
+            "  {} {lane} desktop: engine={engine}, topology={topology}{via}, {window_desc}",
             "→".bright_cyan()
         );
         crate::tool_ui_ops::set_checked_desktop_topology(topology);
@@ -670,7 +762,150 @@ fn backend_port(cli: Option<&str>, pac: Option<u16>, checked_session: bool) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::backend_port;
+    use super::{backend_port, resolve_av_window_for_platform};
+
+    #[test]
+    fn av_window_resolution_enforces_linux_av_only_and_rejects_conflicts() {
+        // Default unset stays None on both Linux and Windows.
+        assert_eq!(
+            resolve_av_window_for_platform(true, Some("av"), Some("av"), false, false, &[], &[])
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_av_window_for_platform(false, Some("av"), Some("av"), false, false, &[], &[])
+                .unwrap(),
+            None
+        );
+
+        // Linux -r av accepts independent and rq.
+        assert_eq!(
+            resolve_av_window_for_platform(
+                true,
+                Some("av"),
+                Some("av"),
+                false,
+                false,
+                &["independent".to_string()],
+                &[]
+            )
+            .unwrap(),
+            Some("independent")
+        );
+        assert_eq!(
+            resolve_av_window_for_platform(
+                true,
+                Some("av"),
+                Some("av"),
+                false,
+                false,
+                &["rq".to_string()],
+                &[]
+            )
+            .unwrap(),
+            Some("rq")
+        );
+
+        // Non-Linux rejected before tool spawn.
+        for mode in ["independent", "rq"] {
+            let err = resolve_av_window_for_platform(
+                false,
+                Some("av"),
+                Some("av"),
+                false,
+                false,
+                &[mode.to_string()],
+                &[],
+            )
+            .unwrap_err();
+            assert!(err.contains("unsupported-platform"), "{mode}: {err}");
+        }
+
+        // Duplicate values rejected.
+        let err = resolve_av_window_for_platform(
+            true,
+            Some("av"),
+            Some("av"),
+            false,
+            false,
+            &["independent".to_string(), "rq".to_string()],
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("duplicate-flag"), "{err}");
+
+        // Unknown / empty values rejected.
+        for bad in ["", "desktop", "Independent"] {
+            let err = resolve_av_window_for_platform(
+                true,
+                Some("av"),
+                Some("av"),
+                false,
+                false,
+                &[bad.to_string()],
+                &[],
+            )
+            .unwrap_err();
+            assert!(err.contains("invalid-mode"), "{bad}: {err}");
+        }
+
+        // Non-AV renders rejected.
+        for (prof, render) in [
+            (Some("rs"), Some("rs")),
+            (None, Some("vue")),
+            (None, Some("iced")),
+            (None, None),
+        ] {
+            let err = resolve_av_window_for_platform(
+                true,
+                prof,
+                render,
+                false,
+                false,
+                &["rq".to_string()],
+                &[],
+            )
+            .unwrap_err();
+            assert!(err.contains("invalid-render"), "{render:?}: {err}");
+        }
+
+        // Conflicting `-q` or `--desktop-endpoint` rejected.
+        let err = resolve_av_window_for_platform(
+            true,
+            Some("av"),
+            Some("av"),
+            true,
+            false,
+            &["rq".to_string()],
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("conflicting-flag"), "{err}");
+        let err = resolve_av_window_for_platform(
+            true,
+            Some("av"),
+            Some("av"),
+            false,
+            true,
+            &["rq".to_string()],
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("conflicting-flag"), "{err}");
+
+        // Passthrough bypass after `--` rejected.
+        let err = resolve_av_window_for_platform(
+            true,
+            Some("av"),
+            Some("av"),
+            false,
+            false,
+            &[],
+            &["--av-window".to_string(), "rq".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.contains("passthrough-disallowed"), "{err}");
+    }
 
     #[test]
     fn checked_session_keeps_relative_urls_unless_the_user_selects_a_port() {
