@@ -55,11 +55,6 @@ pub(crate) fn run_script_file(ai_mode: bool, s: ScriptArgs) -> miette::Result<bo
     #[cfg(feature = "ace-candidate")]
     if crate::ace_candidate::script_face_selected() {
         if let Some(path) = file.as_ref() {
-            #[cfg(feature = "ui-extra")]
-            let ui_lane = std::fs::read_to_string(path)
-                .map(|code| auto_ui_runtime::has_ui_keywords(&code))
-                .unwrap_or(false);
-            #[cfg(not(feature = "ui-extra"))]
             let ui_lane = false;
             // 边界只属**默认**路径：显式候选选中的调用永不顺延（A 片无回退
             // 合同——UI 面/审查面由候选腿具名拒，绝不静默落 legacy）。
@@ -522,60 +517,11 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
     // Plan 458: UI theme + accent presets. CLI --theme/--accent >
     // pac.at `theme:`/`accent:` > built-in default (dark/indigo,
     // applied by the consumers when these env vars are absent).
-    // Plan 504 S7: priority chain gains an os-config tier —
-    // CLI > os-config (~/.config/autoos/apps/<name>/config.at) >
-    // pac.at > default. Injected via env so the iced renderer
-    // (-r vm, same process) and the vue index.html generator read
-    // the same effective value.
-    #[cfg_attr(not(feature = "ui-extra"), allow(unused_variables))]
-    let osc_app = am.pac_name();
-    #[cfg(feature = "ui-extra")]
-    let (osc_theme, osc_accent) = osc_app
-        .as_deref()
-        .map(auto_ui_runtime::ui::osconfig_apps::read_app_theme_accent)
-        .unwrap_or((None, None));
-    // Core 形态：os-config 读取属 UI 域（ui-extra）——CLI>pac.at
-    // 两级仍解析，os-config 层缺席（与 --theme 显式值语义正交）。
-    #[cfg(not(feature = "ui-extra"))]
-    let (osc_theme, osc_accent) = (None, None);
-    #[cfg(feature = "ui-extra")]
-    let theme_from_osc = osc_theme.is_some();
-    #[cfg(feature = "ui-extra")]
-    let accent_from_osc = osc_accent.is_some();
-    #[cfg(not(feature = "ui-extra"))]
-    let _ = (&osc_theme, &osc_accent);
-    let theme_eff = theme
-        .as_deref()
-        .map(str::to_lowercase)
-        .or(osc_theme)
-        .or_else(|| am.pac_theme());
-    #[cfg(feature = "ui-extra")]
-    match theme_eff.as_deref() {
-        Some(t) if auto_ui_runtime::ui::style::theme::THEME_PREFS.contains(&t) => {
-            std::env::set_var("AUTO_UI_THEME", t);
-            let via = if theme.is_some() {
-                " (from cli)"
-            } else if theme_from_osc {
-                " (from os-config)"
-            } else {
-                " (from pac.at)"
-            };
-            println!("  UI theme: {}{}", t, via);
-        }
-        Some(t) => {
-            println!(
-                "  UI theme: {} unknown (want dark|light) — using default dark",
-                t
-            );
-        }
-        None => {}
-    }
-    // Core 形态：主题名校验表属 UI 域——显式值原样透传（下游
-    // 工具进程/生成器自行校验），不做 CLI 侧白名单拦截。
-    #[cfg(not(feature = "ui-extra"))]
+    // Route B: UI-free CLI — pass CLI/pac.at theme & accent through env so auto-ui-tool validates them.
+    let theme_eff = theme.as_deref().map(str::to_lowercase).or_else(|| am.pac_theme());
     if let Some(t) = theme_eff.as_deref() {
         std::env::set_var("AUTO_UI_THEME", t);
-        println!("  UI theme: {} (passed through; core profile)", t);
+        println!("  UI theme: {}", t);
     }
     // Plan 465: desktop host mode + apps dir for the vue registry.
     // Env-injection idiom shared with AUTO_UI_THEME so both the vue
@@ -592,37 +538,10 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
         std::env::set_var("AUTO_DESKTOP_APPS", a);
         println!("  Desktop apps dir: {}", a);
     }
-    let accent_eff = accent
-        .as_deref()
-        .map(str::to_lowercase)
-        .or(osc_accent)
-        .or_else(|| am.pac_accent());
-    #[cfg(feature = "ui-extra")]
-    match accent_eff.as_deref() {
-        Some(a) if auto_ui_runtime::ui::style::theme::ACCENT_PRESETS.contains(&a) => {
-            std::env::set_var("AUTO_UI_ACCENT", a);
-            let via = if accent.is_some() {
-                " (from cli)"
-            } else if accent_from_osc {
-                " (from os-config)"
-            } else {
-                " (from pac.at)"
-            };
-            println!("  UI accent: {}{}", a, via);
-        }
-        Some(a) => {
-            println!(
-                "  UI accent: {} unknown (want {}) — using default indigo",
-                a,
-                auto_ui_runtime::ui::style::theme::ACCENT_PRESETS.join("|")
-            );
-        }
-        None => {}
-    }
-    #[cfg(not(feature = "ui-extra"))]
+    let accent_eff = accent.as_deref().map(str::to_lowercase).or_else(|| am.pac_accent());
     if let Some(a) = accent_eff.as_deref() {
         std::env::set_var("AUTO_UI_ACCENT", a);
-        println!("  UI accent: {} (passed through; core profile)", a);
+        println!("  UI accent: {}", a);
     }
     // Plan 418: UI action/binding config (Action declaration layer).
     // Resolved against the project dir (auto run's cwd) so the
@@ -680,52 +599,14 @@ pub(crate) fn run_project(ai_mode: bool, a: ProjectArgs) -> miette::Result<()> {
             miette::miette!("{e}")
         })?;
         if base_desktop {
-            // PLAN-063 T-02：desktop 底座 = 连接在先的虚拟桌面合成器端点
-            //（不孵化——rqhost ensure/spawn 分支不进入；端点缺席 = 具名
-            // 报错提示先启动桌面）。env 通道 = AUTO_VM_RENDER +
-            // AUTO_DESKTOP_ENDPOINT（run_vm_rqhost_client::resolve_vm_rq_base
-            // 消费；纯 std env，无需 ui-extra 符号——Core 形态已在上方
-            // rqhost_gate_validate 具名失败，不落此臂）。
             let endpoint = desktop_endpoint.clone().ok_or_else(|| {
-            miette::miette!(
-                "--render=desktop 需要 --desktop-endpoint <pipe>（虚拟桌面合成器端点）——请先启动虚拟桌面"
-            )
-        })?;
+                miette::miette!(
+                    "--render=desktop 需要 --desktop-endpoint <pipe>（虚拟桌面合成器端点）——请先启动虚拟桌面"
+                )
+            })?;
             std::env::set_var("AUTO_VM_RENDER", "desktop");
             std::env::set_var("AUTO_DESKTOP_ENDPOINT", &endpoint);
             println!("  render-queue: desktop compositor endpoint ({endpoint})");
-        } else {
-            #[cfg(feature = "ui-extra")]
-            auto_ui_runtime::ui::desktop_protocol::rqhost::ensure_rqhost_ready().map_err(|e| {
-                if ai_mode {
-                    eprintln!("{}", format_error_json(&AutoError::Msg(e.clone())));
-                    std::process::exit(1);
-                }
-                miette::miette!("{e}")
-            })?;
-            // Core 形态在上方 rqhost_gate_validate 已具名返回；此块
-            // 仅 ui-extra 编译（桌面协议面）。
-            #[cfg(feature = "ui-extra")]
-            {
-                let wellknown = auto_ui_runtime::ui::desktop_protocol::rqhost::wellknown_pipe();
-                std::env::set_var("AUTO_RQHOST_PIPE", &wellknown);
-                args = cmd_autodesk::rqhost_injected_args(&wellknown, &args);
-                // PLAN-683（remote 模式）：pac `desktop_render: remote` /
-                // `--render=remote` → vm 轨分岔信号（AUTO_VM_RENDER env——
-                // AUTO_RQHOST_PIPE 同位缝；run_vm_rqhost_client 消费）。
-                let render_mode =
-                    auto_ui_runtime::ui::desktop_protocol::coverage::RenderMode::resolve(
-                        render.as_deref(),
-                        am.pac_desktop_render().as_deref(),
-                    );
-                if render_mode
-                    == auto_ui_runtime::ui::desktop_protocol::coverage::RenderMode::Remote
-                {
-                    std::env::set_var("AUTO_VM_RENDER", "remote");
-                    println!("  render-queue: remote mode (headless iced host, DisplayList v2)");
-                }
-                println!("  render-queue: rqhost shared compositor ({wellknown})");
-            }
         }
     }
     if !ai_mode {

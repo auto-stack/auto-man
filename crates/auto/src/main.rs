@@ -11,37 +11,21 @@ use diag::{format_error_json, format_success_json, output_success, to_miette_err
 mod cmd_a2c_stdlib;
 #[cfg(feature = "ape")]
 mod cmd_ape;
-// PLAN-816 T-05：UI 域子命令模块（ui-extra）——Core 形态缺席，分发臂
-// 具名失败；cmd_autodesk 在 Core 形态以桌面协议缺席 stub 提供（孵化
-// 标记永不认领 / -q 具名失败），Run 臂调用面保持编译。
-#[cfg(feature = "ui-extra")]
-mod cmd_autodesk;
-#[cfg(not(feature = "ui-extra"))]
+// Route B: UI-free CLI; desktop/compositor protocol host lives in auto-ui, not auto.
 mod cmd_autodesk {
-    //! Core 形态 stub：桌面协议宿主面不链接——run_if_client_entry 永不
-    //! 认领（③ 独立形态现行行为），render-queue 具名失败。
     pub fn run_if_client_entry(_args: &[String]) -> Option<Result<(), String>> {
         None
     }
     pub fn rqhost_gate_validate(render: Option<&str>, _args: &[String]) -> Result<(), String> {
         Err(format!(
-            "render-queue (-q) requires the full profile (ui-extra): desktop protocol host is not linked (render={render:?})"
+            "render-queue (-q) belongs to auto-ui / auto-ui-tool: desktop protocol host is not linked in `auto` (render={render:?})"
         ))
     }
-    #[allow(dead_code)]
-    pub fn rqhost_injected_args(_wellknown: &str, args: &[String]) -> Vec<String> {
-        args.to_vec()
-    }
 }
-#[cfg(feature = "ui-extra")]
-mod cmd_bp;
 mod cmd_docs;
 mod cmd_service;
 mod cmd_service_export;
 mod cmd_stdlib;
-// PLAN-816 T-05：runtime ui_ops seam 的工具进程实现（I-TOOL 五操作臂）。
-#[cfg(feature = "ui-extra")]
-mod cmd_ui;
 mod cmd_watch;
 mod tool_ui_ops;
 
@@ -89,17 +73,6 @@ fn main() -> Result<()> {
         eprintln!("[X9] main Err: {e:?}");
     }
     result
-}
-
-/// ui-extra 形态的 UI 宿主装配：SDK 钩子注册 + provider 实装
-///（auto-ui-runtime 单点）。UI 文法由调用方经 `parse_domain` 显式组合，
-/// 不再进程级注入；Core 形态无本调用。
-#[cfg(feature = "ui-extra")]
-fn install_ui_host_capabilities() {
-    auto_host_runtime::set_ui_host_install_hook(|| {
-        auto_ui_runtime::install_ui_host_capabilities();
-    });
-    auto_ui_runtime::install_ui_host_capabilities();
 }
 
 /// PLAN-982: Resolve the effective ACE UI render target ("vue" or "iced") from
@@ -253,24 +226,6 @@ fn candidate_unsupported_command(command: Option<&Commands>) -> Option<&'static 
 }
 fn real_main(cli: Cli) -> Result<()> {
     auto_web::install_http_service_host_if_absent();
-    // PLAN-816 T-05：UI 宿主装配先行（ui-extra 形态；见函数注记）。
-    #[cfg(feature = "ui-extra")]
-    install_ui_host_capabilities();
-    // PLAN-779: 宿主能力装配——UI host 启动即注册 frame provider 进程默认
-    //（frame_bench adapter；幂等）。auto bin 默认带 ui-extra；无 UI 构建下
-    // 本调用随 feature 一起缺席（core 缺席语义=未捕获 0，不损失行为——
-    // 无渲染泵进程的 frame 读数本就恒 0）。
-    #[cfg(feature = "ui-extra")]
-    auto_ui_runtime::ui::frame_provider::install_process_default();
-    // PLAN-785: clipboard text adapter 同点装配（if-absent 兼容默认；auto
-    // 的 ui-iced 传递开启 auto-lang/ui-iced ⇒ ui-clipboard，门控随形）。
-    #[cfg(feature = "ui-extra")]
-    auto_ui_runtime::ui::clipboard_provider::install_process_default();
-    // PLAN-790: clipboard media adapter 同点装配（if-absent 兼容默认；
-    // ui-iced 传递开启 native-clipboard，windows × native-clipboard 双门控
-    // 与 adapter 模块一致——非 Windows 不装配）。
-    #[cfg(all(windows, feature = "ui-extra"))]
-    auto_ui_runtime::ui::clipboard_media_provider::install_process_default();
 
     // Determine AI mode: -ai flag or --format json
     let ai_mode = cli.ai || matches!(cli.format, Some(OutputFormat::Json));
@@ -427,53 +382,10 @@ fn real_main(cli: Cli) -> Result<()> {
             bridge_ws,
             bridge_token,
         }) => {
-            // PLAN-816 T-05：rqhost=桌面协议宿主（UI runtime 域）——Core
-            // 形态具名失败（不静默 no-op）。
-            #[cfg(not(feature = "ui-extra"))]
-            {
-                let _ = (&pipe, &bridge_ws, &bridge_token);
-                return Err(miette::miette!(
-                    "rqhost requires the full profile (ui-extra): desktop protocol host is not linked in core builds"
-                ));
-            }
-            #[cfg(feature = "ui-extra")]
-            {
-                let wellknown = pipe.unwrap_or_else(|| {
-                    auto_ui_runtime::ui::desktop_protocol::rqhost::wellknown_pipe()
-                });
-                if !ai_mode {
-                    init_logger();
-                    println_logo();
-                }
-                // PLAN-102 D-1：bridge 宿主分岔（去窗 + WS 桥）。
-                if let Some(port) = bridge_ws {
-                    let token = bridge_token.as_deref().unwrap_or_default().to_string();
-                    auto_ui_runtime::ui::desktop_protocol::rqhost::run_bridge(
-                        &wellknown, port, &token,
-                    )
-                    .map_err(|e| {
-                        if ai_mode {
-                            eprintln!("{}", format_error_json(&AutoError::Msg(e)));
-                            std::process::exit(1);
-                        }
-                        miette::miette!("{e}")
-                    })?;
-                    return Ok(());
-                }
-                auto_ui_runtime::ui::desktop_protocol::rqhost::run_daemon(&wellknown).map_err(
-                    |e| {
-                        if ai_mode {
-                            eprintln!("{}", format_error_json(&AutoError::Msg(e)));
-                            std::process::exit(1);
-                        }
-                        miette::miette!("{e}")
-                    },
-                )?;
-                if !ai_mode {
-                    println!("------------- end --------------");
-                }
-                return Ok(());
-            }
+            let _ = (&pipe, &bridge_ws, &bridge_token);
+            return Err(miette::miette!(
+                "rqhost belongs to auto-ui / auto-ui-tool: desktop protocol host is not linked in `auto`"
+            ));
         }
         Some(Commands::Service {
             dir,
@@ -917,46 +829,25 @@ fn real_main(cli: Cli) -> Result<()> {
 
         // ========== AutoUI Widget Library (Plan 331) ==========
         Some(Commands::Ui { action }) => {
-            #[cfg(feature = "ui-extra")]
-            {
-                cmd_ui::run(action)?;
-            }
-            #[cfg(not(feature = "ui-extra"))]
-            {
-                let _ = action;
-                return Err(miette::miette!(
-                    "`auto ui` requires the full profile (ui-extra): widget registry tooling is not linked in core builds"
-                ));
-            }
+            let _ = action;
+            return Err(miette::miette!(
+                "`auto ui` belongs to auto-ui / auto-ui-tool: widget registry tooling is not linked in `auto`"
+            ));
         }
 
         // ========== AutoUI Blueprints (Plan 343, Design 17; PLAN-639 rename) ==========
         Some(Commands::Bp { action }) => {
-            #[cfg(feature = "ui-extra")]
-            {
-                cmd_bp::run(action, cli.format)?;
-            }
-            #[cfg(not(feature = "ui-extra"))]
-            {
-                let _ = (action, &cli.format);
-                return Err(miette::miette!(
-                    "`auto bp` requires the full profile (ui-extra): blueprint registry is not linked in core builds"
-                ));
-            }
+            let _ = (action, &cli.format);
+            return Err(miette::miette!(
+                "`auto bp` belongs to auto-ui / auto-ui-tool: blueprint registry is not linked in `auto`"
+            ));
         }
         Some(Commands::Block { action }) => {
             eprintln!("warning: `auto block` is deprecated (renamed by PLAN-639); use `auto bp`");
-            #[cfg(feature = "ui-extra")]
-            {
-                cmd_bp::run(action, cli.format)?;
-            }
-            #[cfg(not(feature = "ui-extra"))]
-            {
-                let _ = (action, &cli.format);
-                return Err(miette::miette!(
-                    "`auto block` requires the full profile (ui-extra): blueprint registry is not linked in core builds"
-                ));
-            }
+            let _ = (action, &cli.format);
+            return Err(miette::miette!(
+                "`auto block` belongs to auto-ui / auto-ui-tool: blueprint registry is not linked in `auto`"
+            ));
         }
 
         // ========== Schema Docs (Plan 435 P8-1) ==========
