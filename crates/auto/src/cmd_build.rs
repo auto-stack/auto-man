@@ -45,10 +45,6 @@ pub(crate) fn run(ai_mode: bool, a: Args) -> miette::Result<()> {
     // 冒充跨进程传递；ui-extra 下的本地全局仅为同进程旧面保持。
     let strict_on = strict || !lenient;
     tool_ui_ops::set_generation_strict(Some(strict_on));
-    #[cfg(feature = "ui-extra")]
-    if strict_on {
-        auto_ui_compiler::ui_gen::validators::set_strict(true);
-    }
     let dir = dir.unwrap_or_else(|| ".".to_string());
     let config = load_am_config().unwrap_or_default();
     let mut am = auto_man_runtime::Automan::new(&dir, config).map_err(|e| {

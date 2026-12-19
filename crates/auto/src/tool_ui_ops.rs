@@ -555,50 +555,10 @@ impl UiOps for ToolUiOps {
     }
 
     fn create_jet_project(&self, name: &str) -> AutoResult<()> {
-        // Jetpack 脚手架（JetProjectConfig 全流程）不是 I-TOOL 五操作——
-        // ui-extra 形态经 auto-ui-compiler 单源执行（compat 同体）；Core
-        // 形态具名失败。
-        #[cfg(feature = "ui-extra")]
-        {
-            use auto_ui_compiler::ui_gen::jet::{JetProjectConfig, ProjectGenerator};
-            let path = Path::new(name);
-            if path.is_file() {
-                return Err(format!("A file named with {name} already exists").into());
-            }
-            if path.is_dir()
-                && path
-                    .read_dir()
-                    .map(|mut d| d.next().is_some())
-                    .unwrap_or(false)
-            {
-                return Err(
-                    format!("A non-empty directory named with {name} already exists").into(),
-                );
-            }
-            let pac_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("MyApp");
-            let config = JetProjectConfig::new(pac_name);
-            let mut generator = ProjectGenerator::with_config(config);
-            let files = generator.generate();
-            std::fs::create_dir_all(path)?;
-            for (file_path, content) in files {
-                let full_path = path.join(&file_path);
-                if let Some(parent) = full_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&full_path, content)?;
-                log::info!("Created {}", full_path.display());
-            }
-            println!("Jetpack Compose project '{pac_name}' created successfully!");
-            println!("Open with: auto open");
-            Ok(())
-        }
-        #[cfg(not(feature = "ui-extra"))]
-        {
-            Err(format!(
-                "`auto new -t jet` requires the full profile (ui-extra): jet scaffold (JetProjectConfig) is not linked in core builds (name={name})"
-            )
-            .into())
-        }
+        Err(format!(
+            "`auto new -t jet` belongs to auto-ui / auto-ui-tool: jet scaffold (JetProjectConfig) is not linked in `auto` (name={name})"
+        )
+        .into())
     }
 
     fn pkg_display_name(&self) -> &'static str {
