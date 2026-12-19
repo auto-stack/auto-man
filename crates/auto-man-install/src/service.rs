@@ -403,7 +403,7 @@ impl InstallService {
         }
         let resolution = provider.resolve(req.op, mapping, &observed)?;
         let now = now_ms();
-        let state_token = self.state_token(provider.id(), &mapping.package_id, mapping.scope, &observed.state_token, Some(&catalog));
+        let state_token = self.state_token(provider.id(), &mapping.package_id, mapping.scope, &observed, &catalog);
         let plan = Plan {
             schema_version: SCHEMA_VERSION,
             interface: Interface,
@@ -432,17 +432,20 @@ impl InstallService {
         Ok(plan)
     }
 
-    fn state_token(&self, provider: &str, package_id: &str, scope: Scope, observed: &str, catalog: Option<&Catalog>) -> String {
-        let digest_part = catalog.map(catalog::catalog_digest);
-        let parts: Vec<String> = vec![
-            provider.to_string(),
-            package_id.to_string(),
-            scope.as_str().to_string(),
-            observed.to_string(),
-            digest_part.unwrap_or_default(),
-        ];
-        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-        digest(&refs)
+    fn state_token(
+        &self,
+        provider: &str,
+        package_id: &str,
+        scope: Scope,
+        observed: &provider::Observation,
+        catalog: &Catalog,
+    ) -> String {
+        // A provider fingerprint need not encode ownership (or even version).
+        let identity = observed.installed.as_ref().map(|entry| {
+            (&entry.package, entry.ownership, &entry.version)
+        });
+        let identity = serde_json::to_string(&identity).expect("serializable installed identity");
+        digest(&[provider, package_id, scope.as_str(), &observed.state_token, &identity, &catalog::catalog_digest(catalog)])
     }
 
     /// Enqueue a task for a preview. The same idempotency key yields one
@@ -501,8 +504,8 @@ impl InstallService {
                     provider.id(),
                     &plan.mapping.package_id,
                     plan.mapping.scope,
-                    &observed.state_token,
-                    Some(&catalog),
+                    &observed,
+                    &catalog,
                 );
                 if token != plan.state_token {
                     return Err(InstallError::new(
@@ -587,7 +590,7 @@ impl InstallService {
         self.recover(&mut file)?;
         self.store.save(&file)?;
         while let Some(index) = file.tasks.iter().position(|r| r.task.state == TaskState::Queued) {
-            self.run_task(&mut file, index);
+            self.run_task(&mut file, index)?;
             self.store.save(&file)?;
         }
         Ok(TaskList {
@@ -625,7 +628,20 @@ impl InstallService {
             let task = &mut file.tasks[index].task;
             task.recovered = true;
             task.after = observed.installed.clone();
-            if provider.desired_met(&snapshot, &observed) {
+            // A persisted failure must never become success. If the update
+            // outcome was lost, mere continued presence is not proof of a write.
+            let committed = match &snapshot.outcome {
+                Some(outcome) => outcome.exit_code == Some(0),
+                None if snapshot.op == Op::Update => {
+                    match (&snapshot.before, &observed.installed) {
+                        (Some(old), Some(new)) => old.package == new.package
+                            && matches!((&old.version, &new.version), (Some(a), Some(b)) if a != b),
+                        _ => false,
+                    }
+                }
+                None => true,
+            };
+            if snapshot.state != TaskState::Preparing && committed && provider.desired_met(&snapshot, &observed) {
                 task.failure = None;
                 self.event(task, TaskState::Succeeded, Some("recovered from actual state".into()));
                 Self::claim_managed(task);
@@ -654,33 +670,50 @@ impl InstallService {
         self.event(task, state, note);
     }
 
-    fn run_task(&self, file: &mut StoreFile, index: usize) {
+    fn run_task(&self, file: &mut StoreFile, index: usize) -> Result<()> {
         let (mapping, resolution) = (file.tasks[index].mapping.clone(), file.tasks[index].resolution.clone());
         let task = &mut file.tasks[index].task;
         let provider = match self.provider_for(&mapping) {
             Ok(p) => p,
             Err(e) => {
                 self.settle(task, TaskState::Failed, Some(Failure { code: e.code, message: e.message, retryable: false }), None);
-                return;
+                return Ok(());
             }
         };
         task.attempts += 1;
         task.failure = None;
         task.recovered = false;
         self.event(task, TaskState::Preparing, None);
-        match provider.observe(&mapping) {
+        // The profile lock now protects the actual write, possibly long
+        // after submission. Never apply a stored resolution to a new target.
+        let checked = provider.observe(&mapping).and_then(|obs| {
+            let catalog = self.catalog()?;
+            let token = self.state_token(provider.id(), &mapping.package_id, mapping.scope, &obs, &catalog);
+            let writable = match (task.op, &obs.installed) {
+                (Op::Install, None) => true,
+                (Op::Update | Op::Uninstall, Some(entry)) => self.owns(entry)?,
+                _ => false,
+            };
+            if task.state_token.as_ref() != Some(&token) || !writable {
+                return Err(InstallError::new(Code::StateChanged, "queued target changed; run plan again"));
+            }
+            Ok(obs)
+        });
+        match checked {
             Ok(obs) => task.before = obs.installed,
             Err(e) => {
                 self.settle(
                     task,
                     TaskState::Failed,
                     Some(Failure { code: e.code, message: e.message, retryable: true }),
-                    Some("could not read state before the change".into()),
+                    Some("pre-write validation failed".into()),
                 );
-                return;
+                return Ok(());
             }
         }
         self.event(task, TaskState::Running, None);
+        // Write-ahead boundary. On a failed save no external call is made.
+        self.store.save(file)?;
         let snapshot = file.tasks[index].task.clone();
         match provider.execute(&snapshot, &resolution) {
             Ok(outcome) => file.tasks[index].task.outcome = Some(outcome),
@@ -692,10 +725,11 @@ impl InstallService {
                     Some(Failure { code: e.code, message: e.message, retryable: true }),
                     Some("the host manager could not run".into()),
                 );
-                return;
+                return Ok(());
             }
         }
         self.event(&mut file.tasks[index].task, TaskState::Reconciling, None);
+        self.store.save(file)?;
         // Success is declared from the read-back only.
         let snapshot = file.tasks[index].task.clone();
         let observed = match provider.observe(&mapping) {
@@ -712,7 +746,7 @@ impl InstallService {
                     }),
                     None,
                 );
-                return;
+                return Ok(());
             }
         };
         file.tasks[index].task.after = observed.installed.clone();
@@ -737,6 +771,7 @@ impl InstallService {
                 None,
             );
         }
+        Ok(())
     }
 
     /// The host manager cannot tell who installed an entry, so a read-back says

@@ -219,3 +219,26 @@ fn nix_parses_profile_v3_element_map_json() {
     assert!(s.svc.inventory().unwrap().entries.iter().all(|e| e.package.package_id != "helix"));
     eprintln!("nix_v3_map {} ms", t.elapsed().as_millis());
 }
+
+#[test]
+fn nix_interrupted_update_requires_more_than_an_installed_package() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Instant::now();
+    let s = setup();
+    let install = op(&s.svc, Op::Install, "helix").unwrap();
+    s.svc.submit(&install.plan_id, None, true).unwrap();
+    let update = op(&s.svc, Op::Update, "helix").unwrap();
+    let receipt = s.svc.submit(&update.plan_id, None, false).unwrap();
+    let mut file = s.svc.store.load().unwrap();
+    let before = file.tasks[0].task.after.clone();
+    let task = &mut file.tasks[1].task;
+    task.state = TaskState::Running;
+    task.before = before;
+    s.svc.store.save(&file).unwrap();
+    s.svc.drive().unwrap();
+    let task = s.svc.task(&receipt.task_id).unwrap();
+    assert_eq!(task.state, TaskState::Interrupted);
+    assert!(task.recovered);
+    assert_eq!(task.after, task.before);
+    eprintln!("nix update recovery {:?}", t.elapsed());
+}

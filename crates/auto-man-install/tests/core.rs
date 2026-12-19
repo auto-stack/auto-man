@@ -22,6 +22,8 @@ struct Fake {
     next_exit: i32,
     /// Apply the change when the exit code is 0.
     apply: bool,
+    interrupt: Option<bool>,
+    block_save: Option<std::path::PathBuf>,
 }
 
 struct FakeProvider(Arc<Mutex<Fake>>);
@@ -104,6 +106,10 @@ impl InstallProvider for FakeProvider {
     fn execute(&self, task: &Task, _resolution: &Resolution) -> Result<ProcessOutcome> {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("execute:{}:{}", task.op.as_str(), task.target.package_id));
+        if s.interrupt == Some(false) {
+            drop(s);
+            panic!("interruption before external write");
+        }
         let exit = s.next_exit;
         if exit == 0 && s.apply {
             match task.op {
@@ -119,6 +125,13 @@ impl InstallProvider for FakeProvider {
                     s.installed.remove(&task.target.package_id);
                 }
             }
+        }
+        if s.interrupt == Some(true) {
+            drop(s);
+            panic!("interruption after external write");
+        }
+        if let Some(path) = s.block_save.take() {
+            std::fs::create_dir(path).unwrap();
         }
         Ok(ProcessOutcome {
             program: "fake-host".to_string(),
@@ -901,4 +914,85 @@ fn v01_autonix_v1_rejects_corrupt_unknown_duplicate_and_role_mismatch() {
     assert_eq!(f.svc.catalog_view("").unwrap_err().code, Code::InvalidSchema);
     assert!(f.fake.lock().unwrap().calls.is_empty());
     eprintln!("v01_autonix_neg {} ms", t.elapsed().as_millis());
+}
+
+fn queued_fixture(op: Op) -> Fixture {
+    let mut f = fixture(CATALOG);
+    linux(&mut f.svc);
+    if op != Op::Install {
+        f.fake.lock().unwrap().installed.insert("helix".into(), ("1".into(), Ownership::Managed));
+    }
+    let plan = f.svc.plan(&PlanRequest { op, id: "helix".into(), scope: None }).unwrap();
+    f.svc.submit(&plan.plan_id, None, false).unwrap();
+    f
+}
+
+#[test]
+fn queued_writes_recover_from_persisted_intent_without_replay() {
+    let start = Instant::now();
+    for op in [Op::Install, Op::Update, Op::Uninstall] {
+        for stop in [None, Some(false), Some(true)] {
+            let f = queued_fixture(op);
+            f.fake.lock().unwrap().interrupt = stop;
+            let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.svc.drive().unwrap()));
+            assert_eq!(first.is_err(), stop.is_some());
+            let disk = f.svc.store.load().unwrap().tasks.remove(0).task;
+            assert_eq!(disk.state, if stop.is_some() { TaskState::Running } else { TaskState::Succeeded });
+            assert_eq!(disk.before.is_some(), op != Op::Install);
+            f.fake.lock().unwrap().interrupt = None;
+            let task = f.svc.drive().unwrap().tasks.remove(0);
+            assert_eq!(task.recovered, stop.is_some());
+            assert_eq!(task.state, if stop == Some(false) { TaskState::Interrupted } else { TaskState::Succeeded });
+            assert_eq!(f.fake.lock().unwrap().calls.iter().filter(|c| c.starts_with("execute:")).count(), 1);
+        }
+    }
+    eprintln!("queued recovery {:?}", start.elapsed());
+}
+
+#[test]
+fn queued_writes_fail_closed_if_identity_changes_after_submit() {
+    let start = Instant::now();
+    for op in [Op::Install, Op::Update, Op::Uninstall] {
+        // Same version and provider token, different ownership. Also cover token drift.
+        for (version, owner) in [("1", Ownership::External), ("9", Ownership::Managed)] {
+            let f = queued_fixture(op);
+            f.fake.lock().unwrap().installed.insert("helix".into(), (version.into(), owner));
+            let task = f.svc.drive().unwrap().tasks.remove(0);
+            assert_eq!(task.state, TaskState::Failed);
+            assert_eq!(task.failure.unwrap().code, Code::StateChanged);
+            let s = f.fake.lock().unwrap();
+            assert!(s.calls.iter().all(|c| !c.starts_with("execute:")));
+            assert_eq!(s.installed["helix"], (version.into(), owner));
+        }
+    }
+    let f = queued_fixture(Op::Uninstall);
+    std::fs::write(f._dir.path().join("catalog.json"), CATALOG.replace("nixpkgs", "other")).unwrap();
+    let task = f.svc.drive().unwrap().tasks.remove(0);
+    assert_eq!(task.failure.unwrap().code, Code::StateChanged);
+    assert!(f.fake.lock().unwrap().calls.iter().all(|c| !c.starts_with("execute:")));
+    eprintln!("queued stale {:?}", start.elapsed());
+}
+
+#[test]
+fn failed_journal_write_never_replays_a_committed_change() {
+    let start = Instant::now();
+    for after in [false, true] {
+        let f = queued_fixture(Op::Install);
+        let path = f._dir.path().join("state").join(format!("tasks.tmp-{}", std::process::id()));
+        if after {
+            f.fake.lock().unwrap().block_save = Some(path.clone());
+        } else {
+            std::fs::create_dir(&path).unwrap();
+        }
+        assert!(f.svc.drive().is_err());
+        let disk = f.svc.store.load().unwrap().tasks.remove(0).task;
+        assert_eq!(disk.state, if after { TaskState::Running } else { TaskState::Queued });
+        assert_eq!(f.fake.lock().unwrap().installed.contains_key("helix"), after);
+        std::fs::remove_dir(path).unwrap();
+        let task = f.svc.drive().unwrap().tasks.remove(0);
+        assert_eq!(task.state, TaskState::Succeeded);
+        assert_eq!(task.recovered, after);
+        assert_eq!(f.fake.lock().unwrap().calls.iter().filter(|c| c.starts_with("execute:")).count(), 1);
+    }
+    eprintln!("journal failure {:?}", start.elapsed());
 }

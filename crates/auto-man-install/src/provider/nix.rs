@@ -66,6 +66,7 @@ struct Element {
     /// Element key in Nix profile v3 `{"elements": {"<name>": ...}}`.
     name: Option<String>,
     attr_path: String,
+    origin: String,
     store_paths: Vec<String>,
     active: bool,
 }
@@ -198,7 +199,13 @@ impl NixProvider {
     fn read_observation(&self, elements: &[Element], mapping: &Mapping) -> Result<Observation> {
         let mut fingerprint: Vec<String> = elements
             .iter()
-            .map(|e| digest(&[&e.attr_path, &e.store_paths.join(" ")]))
+            .map(|e| digest(&[
+                e.name.as_deref().unwrap_or_default(),
+                &e.origin,
+                &e.attr_path,
+                &e.store_paths.join(" "),
+                if e.active { "active" } else { "inactive" },
+            ]))
             .collect();
         // A rollback or a removed generation is a state change as well.
         // The profile is a symlink to the live generation; anything else
@@ -256,6 +263,10 @@ fn parse_elements(text: &str) -> Result<Vec<Element>> {
         Ok(Element {
             name: element_name.map(str::to_string),
             attr_path: attr_path.to_string(),
+            origin: digest(&[
+                item["originalUrl"].as_str().unwrap_or_default(),
+                item["url"].as_str().unwrap_or_default(),
+            ]),
             store_paths,
             active,
         })
