@@ -121,6 +121,15 @@ impl NixProvider {
         process::run_with_timeout(&self.nix, &argv, timeout)
     }
 
+    fn profile_identity(&self) -> Result<String> {
+        let profile = std::path::absolute(&self.profile)
+            .map_err(|e| InstallError::new(Code::ReadFailed, format!("invalid profile path: {e}")))?;
+        let path = profile.to_str().ok_or_else(|| {
+            InstallError::new(Code::ReadFailed, "profile path cannot be represented in Nix arguments")
+        })?;
+        Ok(digest(&[path]))
+    }
+
     fn profile_arg(&self) -> String {
         self.profile.display().to_string()
     }
@@ -233,12 +242,10 @@ impl NixProvider {
                 ))
             }
         }
-        let profile = std::path::absolute(&self.profile)
-            .map_err(|e| InstallError::new(Code::ReadFailed, format!("invalid profile path: {e}")))?;
         Ok(Observation {
             // Bind even two empty profiles to different targets. Do not
             // canonicalize the final symlink: the generation is checked above.
-            state_token: digest(&[&format!("{profile:?}"), &fingerprint.join(",")]),
+            state_token: digest(&[&self.profile_identity()?, &fingerprint.join(",")]),
             installed: self.entry_for(elements, mapping),
         })
     }
@@ -335,7 +342,10 @@ impl InstallProvider for NixProvider {
     }
 
     fn resolve(&self, op: Op, mapping: &Mapping, _observed: &Observation) -> Result<Resolution> {
-        let mut detail = serde_json::json!({ "package_id": mapping.package_id });
+        let mut detail = serde_json::json!({
+            "package_id": mapping.package_id,
+            "profile_identity": self.profile_identity()?,
+        });
         if op != Op::Install {
             let element = self
                 .elements()?
@@ -354,6 +364,11 @@ impl InstallProvider for NixProvider {
             detail["store_paths"] = serde_json::to_value(element.store_paths).unwrap_or(Value::Null);
         }
         Ok(Resolution { target_version: None, estimated_download_bytes: None, requires_elevation: false, detail })
+    }
+
+    fn matches_destination(&self, resolution: &Resolution) -> Result<bool> {
+        let expected = resolution.detail.get("profile_identity").and_then(Value::as_str);
+        Ok(expected == Some(self.profile_identity()?.as_str()))
     }
 
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome> {

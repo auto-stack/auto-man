@@ -624,6 +624,23 @@ impl InstallService {
                     continue;
                 }
             };
+            // After a possible external write the inventory token must
+            // change. Compare only the durable destination before read-back.
+            if !provider.matches_destination(&record.resolution)? {
+                let task = &mut file.tasks[index].task;
+                task.recovered = true;
+                self.settle(
+                    task,
+                    TaskState::Interrupted,
+                    Some(Failure {
+                        code: Code::Interrupted,
+                        message: "cannot reconcile a different or unverified profile".into(),
+                        retryable: true,
+                    }),
+                    None,
+                );
+                continue;
+            }
             let observed = provider.observe(&mapping)?;
             let planned_version = record.resolution.target_version.clone();
             let task = &mut file.tasks[index].task;
@@ -700,7 +717,10 @@ impl InstallService {
                 (Op::Update | Op::Uninstall, Some(entry)) => self.owns(entry)?,
                 _ => false,
             };
-            if task.state_token.as_ref() != Some(&token) || !writable {
+            if task.state_token.as_ref() != Some(&token)
+                || !provider.matches_destination(&resolution)?
+                || !writable
+            {
                 return Err(InstallError::new(Code::StateChanged, "queued target changed; run plan again"));
             }
             Ok(obs)

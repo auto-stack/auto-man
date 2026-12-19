@@ -46,6 +46,12 @@ pub trait InstallProvider: Send + Sync {
     /// Resolve the concrete target of `op` against an observation.
     fn resolve(&self, op: Op, mapping: &Mapping, observed: &Observation) -> Result<Resolution>;
 
+    /// Stable destination, independent of mutable inventory or generation.
+    /// Providers with a configurable profile must compare its saved identity.
+    fn matches_destination(&self, _resolution: &Resolution) -> Result<bool> {
+        Ok(true)
+    }
+
     /// Perform the operation. Only called with the profile lock held.
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome>;
 

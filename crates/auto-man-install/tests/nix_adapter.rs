@@ -286,5 +286,21 @@ fn nix_queue_is_bound_to_the_original_empty_profile() {
     assert_eq!(task.failure.unwrap().code, Code::StateChanged);
     assert!(!other.exists() && !s.profile.exists());
     assert_eq!(elements(&other), serde_json::json!([]));
+
+    // Reopen a real persisted resolution against B after staging an
+    // interrupted removal from A. Absence on B proves nothing about A.
+    let install = op(&s.svc, Op::Install, "helix").unwrap();
+    s.svc.submit(&install.plan_id, None, true).unwrap();
+    let remove = op(&s.svc, Op::Uninstall, "helix").unwrap();
+    let id = s.svc.submit(&remove.plan_id, None, false).unwrap().task_id;
+    let mut records = s.svc.store.load().unwrap();
+    records.tasks.last_mut().unwrap().task.state = TaskState::Running;
+    s.svc.store.save(&records).unwrap();
+    changed.drive().unwrap();
+    let recovered = changed.task(&id).unwrap();
+    assert_eq!(recovered.state, TaskState::Interrupted);
+    assert_eq!(recovered.failure.unwrap().code, Code::Interrupted);
+    assert_eq!(elements(&s.profile).as_array().unwrap().len(), 1);
+    assert!(!other.exists());
     eprintln!("nix changed profile {:?}", t.elapsed());
 }
