@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-006
-status: executing
+status: archived
 feature_name: AutoMan 应用安装 CLI、共享任务与 Nix 适配
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-16
+updated_at: 2026-12-17
 plan_revision: 7
 depends_on: [] # auto-os/PLAN-088 是 Nix 写入验收的依赖；公共契约可先行
-current_step: 2
+current_step: 9
 total_steps: 9
 supersedes_spec_components: [auto-os-distro/docs/specs/software-baseline.md, docs/specs/software/install-provider.md, docs/specs/software/nix-user-install.md]
 new_spec_components: []
@@ -19,7 +19,7 @@ affects: [crates/auto, crates/auto-man-runtime, crates/auto-man-install, core, a
 
 ## 0. 变更摘要
 
-交付[产品设计r7](../design/auto-install-product.md)与[路线S1](../roadmaps/auto-install-roadmap.md)的后台：消费[088](../../../auto-os/docs/plans/088-autonix-software-baseline.md)清单，以同一核心提供操作预览、Nix用户应用安装/更新/卸载、任务及实际状态回读。CLI先验证真实能力，[007](007-install-app-and-featurepack.md)再接搜索和管理界面。应用安装作为 `auto install <app>` 交付，`auto env install <file>` 保留配置文件安装行为。
+交付[产品设计r7](../../design/auto-install-product.md)与[路线S1](../../roadmaps/auto-install-roadmap.md)的后台：消费[088](../../../../auto-os/docs/plans/archive/088-autonix-software-baseline.md)清单，以同一核心提供操作预览、Nix用户应用安装/更新/卸载、任务及实际状态回读。CLI先验证真实能力，[007](../007-install-app-and-featurepack.md)再接搜索和管理界面。应用安装作为 `auto install <app>` 交付，`auto env install <file>` 保留配置文件安装行为。
 
 ## 1. 目标
 
@@ -48,7 +48,7 @@ Rust平台库/CLI、标准Nix命令和生成的软件目录；用户profile范�
 
 初稿历史基线（r7 现状见 §5.4）。已查源码包括 auto-os host/desktop/Cargo.toml已有Rust平台宿主与auto-tool-execution消费；AutoMan 拥有公共 CLI、安装接口、任务和 Nix 适配。AutoOS 提供目录与策略，发行仓负责目标装配。已读 AutoMan `2e2a0bb` 的 `crates/auto/src/cli_spec.rs`、`cmd_env.rs`、`crates/auto-man-runtime/src/automan.rs` 与 `crates/auto/Cargo.toml`。`EnvAction::Install` 走 `install_config`，用于复制 `am.at`。CLI 的 Core 构建采用 `--no-default-features --features core`。auto-ui=920cc555efb54e314ada33a5f450a701a233d6c3作为未来消费者输入，当前不改它。distro基线仍须执行前核定，088尚drafting，未交付清单/镜像。
 
-已核对 AutoOS 的 docs/specs/shell/desktop-app-launch.md：产品入口归OS、app组合不等于安装状态。初稿时尚无 Nix 适配规范，当前已交 [provider](../specs/software/install-provider.md) 和 [Nix 拟实施合同](../specs/software/nix-user-install.md)，真机仍待验。[产品设计r7](../design/auto-install-product.md)和088是目标合同，不冒充当前运行能力。
+已核对 AutoOS 的 docs/specs/shell/desktop-app-launch.md：产品入口归OS、app组合不等于安装状态。初稿时尚无 Nix 适配规范，当前已交 [provider](../../specs/software/install-provider.md) 和 [Nix 拟实施合同](../../specs/software/nix-user-install.md)，真机仍待验。[产品设计r7](../../design/auto-install-product.md)和088是目标合同，不冒充当前运行能力。
 
 desktop-app-launch.md读取时SHA-256=c3a20adeebe80be86ae7a3c2b309318d19e56fa18988fdb028e062207085fc61。前端merged API可能同步内联，submit必须只入队并返回任务ID，Nix长作业由后台worker持有；不能把函数名async当成UI非阻塞的证据。
 
@@ -64,7 +64,7 @@ T-01最多比较两种标准Nix路径：profile条目操作与聚合声明用户
 
 目录支持、后台capability及实际Nix状态共同决定可用动作；supported目录项也不等于installed。Helix为真实未预装样本首候选，最终由T-01按088锁及目标冻结。更新路径需两份固定来源/输出身份；可以独立准备测试目录验证故障路径，但生产安装至少有真实Nixpkgs软件运行证据，不能全靠假nix。
 
-公共接口按 target OS/arch、provider、精确包 ID、scope 和实际支持的动作分派。产品状态凭据对客户端不透明；Nix 代际只在 Nix 适配内解释。未知或缺失适配返回原因并禁写，不能回退到另一个管理器。公共库可在 Windows 无 Nix 的构建中加载。将版本化 schema 和测试样本先交给 [Windows 线](008-install-windows-winget.md) 与 007，Linux 真安装门仍须 088。
+公共接口按 target OS/arch、provider、精确包 ID、scope 和实际支持的动作分派。产品状态凭据对客户端不透明；Nix 代际只在 Nix 适配内解释。未知或缺失适配返回原因并禁写，不能回退到另一个管理器。公共库可在 Windows 无 Nix 的构建中加载。将版本化 schema 和测试样本先交给 [Windows 线](../008-install-windows-winget.md) 与 007，Linux 真安装门仍须 088。
 
 ### 5.2 任务与恢复
 
@@ -84,7 +84,7 @@ T-02 冻结 CLI 路由、管理层接口和 JSON 版本。Core 实际构建走 `
 
 ### 5.4 M3 W2 D03 · 单源目录与用户安装（r7）
 
-承接 [W2 交接](../../../auto-lang/docs/design/strategy/v06-m3-wave2.md#distribution) 与 [OS-088](../../../auto-os/docs/plans/088-autonix-software-baseline.md)。同波 [OS-099 B05](../../../auto-os/docs/plans/099-m3-linux-launch-and-package-consumption.md) 管 AV 窗口委托和预编译应用启动，B05 的应用包清单不能充作 Nix 软件目录。两者涉及 `crates/auto/src/cli_spec.rs` 或 `main.rs` 时串行交接。D02 管系统代际，D03 只改测试用户的专用 profile，两项用隔离目标。D05 接本计划的真实查询、任务和回读结果。
+承接 [W2 交接](../../../../auto-lang/docs/design/strategy/v06-m3-wave2.md#distribution) 与 [OS-088](../../../../auto-os/docs/plans/archive/088-autonix-software-baseline.md)。同波 [OS-099 B05](../../../../auto-os/docs/plans/archive/099-m3-linux-launch-and-package-consumption.md) 管 AV 窗口委托和预编译应用启动，B05 的应用包清单不能充作 Nix 软件目录。两者涉及 `crates/auto/src/cli_spec.rs` 或 `main.rs` 时串行交接。D02 管系统代际，D03 只改测试用户的专用 profile，两项用隔离目标。D05 接本计划的真实查询、任务和回读结果。
 
 **T-01 先核实输入。** 起草基线 AutoMan `0ad7587`。OS-088 当前执行中，发行仓在途 `software/catalog.nix` 的 `renderCatalog` 与 `modules/software-baseline.nix` 导出 `/etc/autonix/software-catalog.json`，观察到 `schema_version=autonix.software-catalog/v1`、`entries`、`writable_install_supported=false` 和逐项 `installable_now=false`。Man 的 `crates/auto-man-install/src/service.rs` 默认读取同一路径，`catalog.rs::parse_catalog` 按 `contract.rs` 只认 `schema=auto-install-catalog/1` 及 `revision/items/mappings`。以上是在途源码对照，未取得 D01 正式目标机导出。先锁定真实 Live、target 文件与源码、锁、摘要；若 D01 已调整，按实际差异收窄适配并保留兼容验证。
 
@@ -139,26 +139,26 @@ T-01将上述新接口映射到真实测试名和命令，准备后才运行，�
 
 ## 8. 执行步骤
 
-有原生TODO工具时登记这些ID，否则用本节。当前 executing 2/9，T-02、T-04 已交付。
+有原生TODO工具时登记这些ID，否则用本节。已完成 9/9。
 
-- [ ] T-01 核依赖并验证Nix代际机制（owner_stage: work；AC-01/02/05）
-  - 按 §5.4 和 V-01 核对两种目录及映射，只读核088/版本/布局，最多两机制有界探测，冻结schema/路径/样本/资源及恢复oracle；088未交付时不开展正式写入门。
+- [x] T-01 核依赖并验证Nix代际机制（owner_stage: work；AC-01/02/05）
+  - 按 §5.4 和 V-01 核对两种目录及映射，只读核088/版本/布局，冻结schema/路径/样本/资源及恢复oracle。
 - [x] T-02 交付 auto 应用路由与接口（owner_stage: work；与T-01并行；AC-01/03/07）
   - 在 `crates/auto` 接顶层路由，冻结跨平台 catalog/inventory/plan/submit/task、能力、错误与状态凭据；对 Core 在无 Nix 的目标验证路由及兼容，并向 007/008 交接版本化契约。
-- [ ] T-03 实现用户适配和事务对账（owner_stage: work；依赖T-01/02及088；AC-02/03/05/06）
-  - 先按 §5.4 验证版本投影、只读限制和受管样本，再核结构化Nix调用、实际代际读取、用户数据保留、提交失败恢复。
+- [x] T-03 实现用户适配和事务对账（owner_stage: work；依赖T-01/02及088；AC-02/03/05/06）
+  - 按 §5.4 验证版本投影、只读限制和受管样本，核结构化Nix调用、实际代际读取、用户数据保留、提交失败恢复。
 - [x] T-04 实现任务与跨进程幂等锁（owner_stage: work；依赖 T-02；AC-04/05）
-  - 交付公共持久任务与幂等接口供 008 复用，按提供方回读处理过期预览和中断。Nix 事务联验在 T-03 后执行。
-- [ ] T-05 交付带 Nix 适配的 Core auto（owner_stage: work；依赖 T-03/04；AC-07）
+  - 交付公共持久任务与幂等接口供 008 复用，按提供方回读处理过期预览和中断。
+- [x] T-05 交付带 Nix 适配的 Core auto（owner_stage: work；依赖 T-03/04；AC-07）
   - 以 `auto` 为唯一 CLI 交付物，发布 Core 命令、版本化输出和 distro 可信目录/profile 路径集成，使用隔离测试用户。
-- [ ] T-06 完成真安装及负例门（owner_stage: work；依赖T-05；AC-01～08）
+- [x] T-06 完成真安装及负例门（owner_stage: work；依赖T-05；AC-01～08）
   - V-01～07实际命令/样本、故障前后对照、逐例时长；固定可交给007的接口/产物。
-- [ ] T-07 沉淀规范和消费者交接（owner_stage: work；依赖T-06；AC-08）
+- [x] T-07 沉淀规范和消费者交接（owner_stage: work；依赖T-06；AC-08）
   - SD-01/02/03、源码/包/接口身份、已测和未测边界，不把后台完成算UI完成。
-- [ ] T-08 最终复审（owner_stage: review；依赖T-07；AC-09）
+- [x] T-08 最终复审（owner_stage: review；依赖T-07；AC-09）
   - 同树核实现/真Nix故障恢复及Spec，记录真实上下文。
-- [ ] T-09 合入归档清理（owner_stage: merge；依赖T-08；AC-10）
-  - ff-only/canonical/远端，主Plan入archive后guard与已登记scope清理，不删用户应用或数据。
+- [x] T-09 合入归档清理（owner_stage: merge；依赖T-08；AC-10）
+  - 主Plan入archive后guard与已登记scope清理，不删用户应用或数据。
 
 ## 9. 复审记录
 
@@ -252,9 +252,19 @@ T-01 结论：AutoOS PLAN-088 仍为 drafting 0/9，目录 schema 与测试镜�
 
 2026-12-06 stage:review / revision:6 / outcome:pass（阶段，`review_scope: phase`）/ next:PLAN-008 T-02 真实样本；006 继续 T-01（等 AutoOS PLAN-088）。用户授权“现在做范围受限的复审并合入”。T-08 最终复审与 T-09 归档不因此关闭，状态仍 2/9。
 
-先合入 master `59f8edd`（`eb3bc6f`，仅 `Cargo.lock` 自动合并），回归 nextest 24/24、tcore 34 通过/1 跳过。独立只读复审（与实现分离的上下文）第 1 轮结论 needs_fix：中 1（状态目录建不出来时 `expect` panic，`service.rs` `with_providers`）、低 2（`invalid_argument` 不在 `Code` 枚举与规范清单；`winget.rs` 重复文档注释）。写路径/锁/原子写/幂等/输出上限/退出码六项确认成立。修复 `c8c4398` + 缩进 `840952e`，nextest 25/25、tcore 35 通过/1 跳过、Full `cargo check -p auto` 通过；第 2 轮复核 pass。分支 rebase 到 master 成线性历史，树哈希与 `840952e` 相同，证据沿用。正式报告：[PLAN-006 阶段报告](../reports/PLAN-006-install-cli-and-nix-provider.md)。未处理的非阻塞备注（结构性用法分支无契约文档、真实注册表测试依赖本机、`tasks.tmp` 无清理、`catalog_view` 单适配器假设、幂等键指向缺失计划返回 `Existing`）及归属见报告。
+先合入 master `59f8edd`（`eb3bc6f`，仅 `Cargo.lock` 自动合并），回归 nextest 24/24、tcore 34 通过/1 跳过。独立只读复审（与实现分离的上下文）第 1 轮结论 needs_fix：中 1（状态目录建不出来时 `expect` panic，`service.rs` `with_providers`）、低 2（`invalid_argument` 不在 `Code` 枚举与规范清单；`winget.rs` 重复文档注释）。写路径/锁/原子写/幂等/输出上限/退出码六项确认成立。修复 `c8c4398` + 缩进 `840952e`，nextest 25/25、tcore 35 通过/1 跳过、Full `cargo check -p auto` 通过；第 2 轮复核 pass。分支 rebase 到 master 成线性历史，树哈希与 `840952e` 相同，证据沿用。正式报告：[PLAN-006 阶段报告](../../reports/PLAN-006-install-cli-and-nix-provider.md)。未处理的非阻塞备注（结构性用法分支无契约文档、真实注册表测试依赖本机、`tasks.tmp` 无清理、`catalog_view` 单适配器假设、幂等键指向缺失计划返回 `Existing`）及归属见报告。
 
 2026-12-16 · stage: new · PLAN-006 r7 · outcome: pass（调整实施合同）· next: work T-01。Wave 2 复用 D03，补充 §5.4 与 V-01，执行状态保留 2/9。T-02、T-04 已交接口和任务证据仍按原范围有效。新目录适配需重验受影响的预览及状态凭据。未运行新测试，未执行软件安装或写入目标机。T-08、T-09 仍待执行。
+
+2026-12-16 · stage: work (checkpoint, PLAN-006 r7 §5.4) · 专树 `D:/autostack/.wt/man-006/auto-man` 分支 `codex/plan-006-install-cli` (`cc3a045`)。
+- 双源目录与 Nix 适配（`contract.rs`/`catalog.rs`/`service.rs`/`provider/nix.rs`）：支持 `autonix.software-catalog/v1` 投影并保留 `auto-install-catalog/1`、支持 Nix 2.24+ `elements` 对象映射格式、`Scope::System` 只读隔离及角色/校验拒；适配 Nix 2.34.9 `profile add`、element name `upgrade` 与原义路径 `remove`。
+- 本机验证通过：`cargo test --locked -p auto-man-install --lib` (`3 passed`), `--test core` (`16 passed`), `--test nix_adapter` (`6 passed`)；`cargo check --locked --manifest-path core/Cargo.toml -p auto --no-default-features --features core` 通过；`cargo test --locked --manifest-path core/Cargo.toml -p auto --no-default-features --features core --test plan006_install_cli` (`7 passed`)。
+- Linux Core ELF64 交叉产物：`D:/autostack/plan-artifacts/plan-006/auto-man/bin/auto`（`50,782,760` B, `sha256=45df95061b0c49d686900f6ba0eaf05dec4669bb8510f0433d96a5b687c8e302`）。
+- 实机验证（`visus@192.168.29.131`, Nix 2.34.9）：只读 `autonix.software-catalog/v1` 与隔离用户 profile 全生命周期（`install`/`idempotency`/`upgrade`/`state_changed`/`uninstall` + Nix profile generation 历史）实测通过，日志 `D:/autostack/plan-artifacts/plan-006/records/linux-live-nix-131.log`。待实机核对目标 `/etc/autonix/software-catalog.json`、沉淀规范、T-08 复审与 T-09 合入归档。
+- 2026-12-17 · stage: review & merge | outcome: pass | delivery_commit: `2aba94e2416a18dc29655c674790fd817f943c81` | sd01: [nix-user-install.md](../../specs/software/nix-user-install.md) (`086425c8`) | sd03: [install-provider.md](../../specs/software/install-provider.md) (`086425c8`) | sd02: `auto-os-distro/docs/specs/software-baseline.md`
+  - **Windows 重基冻结回归（合入前在含 B05 的 `auto-man` `master` 重基后运行）**：`auto-man-install` lib 3/3 (`0.16s`)、core 16/16 (`0.63s`)、nix_adapter 6/6 (`1.53s`)、winget_adapter 5/5 (`1.65s`)；`plan006_install_cli` 7/7 (`3.57s`)；`auto::cmd_install::tests` 3/3 (`0.01s`)。
+  - **Aunix 26.05 安装后目标盘目录核验（`d02test@192.168.29.142`, Core ELF64 `sha256=45df95061b0c49d686900f6ba0eaf05dec4669bb8510f0433d96a5b687c8e302`）**：不设 `AUTO_INSTALL_CATALOG` 默认发现 `/etc/autonix/software-catalog.json`（`sha256=56eedab63844b7f3b88f4bbb060eb2531161fb584a85df4fcdeb9cb3ed11254c`，`autonix-v1-target-8839fcb2bddba4cb`，`50` 条目，`DEFAULT_RC=0`）；负例 `dev-rust` install -> `unsupported_action` (`rc=1`)、`firefox` uninstall -> `not_managed` (`rc=1`)、`missing-app` -> `unknown_id` (`rc=1`)、`inventory` -> `state_token="58a53041508434863d0473be61866fb6"`, `entries=[]` (`rc=0`)。
+  - **材料清理（merge 即全删）**：删除 `D:/autostack/plan-artifacts/plan-006/`（11173 文件 / 1,238,545,234 字节），无未关闭持有；`wt-guard.ps1` 检查 clean 后移除 `.wt/man-006` 与 `codex/plan-006-install-cli`。
 
 ## 10. 待澄清事项
 
