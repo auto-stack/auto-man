@@ -625,6 +625,7 @@ impl InstallService {
                 }
             };
             let observed = provider.observe(&mapping)?;
+            let planned_version = record.resolution.target_version.clone();
             let task = &mut file.tasks[index].task;
             task.recovered = true;
             task.after = observed.installed.clone();
@@ -634,8 +635,13 @@ impl InstallService {
                 Some(outcome) => outcome.exit_code == Some(0),
                 None if snapshot.op == Op::Update => {
                     match (&snapshot.before, &observed.installed) {
-                        (Some(old), Some(new)) => old.package == new.package
-                            && matches!((&old.version, &new.version), (Some(a), Some(b)) if a != b),
+                        // A different installed version can come from a third party.
+                        // An unpinned upgrade (notably nix profile upgrade) is ambiguous.
+                        (Some(old), Some(new)) => {
+                            old.package == new.package
+                                && new.version == planned_version
+                                && matches!((&old.version, &new.version), (Some(a), Some(b)) if a != b)
+                        }
                         _ => false,
                     }
                 }

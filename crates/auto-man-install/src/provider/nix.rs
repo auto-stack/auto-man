@@ -233,8 +233,12 @@ impl NixProvider {
                 ))
             }
         }
+        let profile = std::path::absolute(&self.profile)
+            .map_err(|e| InstallError::new(Code::ReadFailed, format!("invalid profile path: {e}")))?;
         Ok(Observation {
-            state_token: digest(&[&fingerprint.join(",")]),
+            // Bind even two empty profiles to different targets. Do not
+            // canonicalize the final symlink: the generation is checked above.
+            state_token: digest(&[&format!("{profile:?}"), &fingerprint.join(",")]),
             installed: self.entry_for(elements, mapping),
         })
     }

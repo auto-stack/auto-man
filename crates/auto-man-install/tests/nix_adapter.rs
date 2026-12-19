@@ -240,5 +240,51 @@ fn nix_interrupted_update_requires_more_than_an_installed_package() {
     assert_eq!(task.state, TaskState::Interrupted);
     assert!(task.recovered);
     assert_eq!(task.after, task.before);
+    // A different source can provide the same attribute with a new version.
+    // Nix never resolved a pinned upgrade version for this request.
+    let mut file = s.svc.store.load().unwrap();
+    let task = &mut file.tasks[1].task;
+    task.state = TaskState::Running;
+    task.recovered = false;
+    task.failure = None;
+    let mut replacement = elements(&s.profile);
+    replacement[0]["originalUrl"] = serde_json::json!("other-source");
+    replacement[0]["storePaths"] = serde_json::json!(["/nix/store/other-helix-9"]);
+    std::fs::write(
+        format!("{}.elements.json", s.profile.display()),
+        serde_json::to_vec(&replacement).unwrap(),
+    ).unwrap();
+    s.svc.store.save(&file).unwrap();
+    s.svc.drive().unwrap();
+    let task = s.svc.task(&receipt.task_id).unwrap();
+    assert_eq!(task.after.unwrap().version.as_deref(), Some("9"));
+    assert_eq!(task.state, TaskState::Interrupted);
     eprintln!("nix update recovery {:?}", t.elapsed());
+}
+
+#[test]
+fn nix_queue_is_bound_to_the_original_empty_profile() {
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Instant::now();
+    let s = setup();
+    let plan = op(&s.svc, Op::Install, "helix").unwrap();
+    let id = s.svc.submit(&plan.plan_id, None, false).unwrap().task_id;
+    let other = s.profile.with_file_name("other");
+    let mut changed = InstallService::with_providers(
+        s._dir.path().join("state"),
+        s._dir.path().join("catalog.json"),
+        vec![Box::new(NixProvider {
+            nix: PathBuf::from(HOST),
+            profile: other.clone(),
+            system_packages: None,
+        })],
+    ).unwrap();
+    changed.target = Target::from_env("linux", "x86_64", Some("autonix"));
+    changed.drive().unwrap();
+    let task = changed.task(&id).unwrap();
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(task.failure.unwrap().code, Code::StateChanged);
+    assert!(!other.exists() && !s.profile.exists());
+    assert_eq!(elements(&other), serde_json::json!([]));
+    eprintln!("nix changed profile {:?}", t.elapsed());
 }
