@@ -10,7 +10,7 @@ supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-man/cli]
-current_step: 2
+current_step: 3
 total_steps: 6
 ---
 
@@ -76,7 +76,7 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 获准后使用独立专树。专树必须位于仓组内，使 `crates/*` 的 `../../../auto-lang`、`auto-ui`、`auto-web`、`auto-down` 解析到同组依赖，因此取仓组相对的 `.wt/man-009/auto-man`（分支 `codex/man-009`）并在 `.wt/man-009/` 下以分离 HEAD 建同组 `auto-lang`、`auto-ui`、`auto-web`、`auto-down`、`auto-os` 依赖树；不建链接。（r2 修正：原写的 `~/.codex/worktrees/man-009/auto-man` 下这些路径依赖不存在。）主检出仅做计划簿记。材料登记到仓组 `plan-artifacts/plan-009/auto-man/<主机>/<轮次>/`，按机器和轮次隔离，原始日志不入库。禁止在树内建链接，清理前按仓规做归属与守卫检查。
 
 - [x] T-01 · work · 核 §4 前置，复查 CLI 夹具和包记录。 V-01，AC-01。
-- [ ] T-02 · work · 接 T-01，核 AV 与安装参数，补 CLI 正反例。 V-02，AC-02。
+- [x] T-02 · work · 接 T-01，核 AV 与安装参数，补 CLI 正反例。 V-02，AC-02。
 - [x] T-03 · work · 接 T-02，联调 RQHost、双实例和断连。 V-02、03，AC-02、03。
 - [ ] T-04 · work · 接 T-03 和 §4 现场条件，向 D04 交实测命令与四格记录。 V-04，AC-03。
 - [ ] T-05 · review · 接全部 work，独立核 §7，记录于 `docs/reviews/plan-009.md`。AC-04。
@@ -121,7 +121,19 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 未执行：`cargo t`、`cargo ti`（非本案受影响范围）。
 
 **未闭，保留待验。**
-- **P-01 · T-02 · V-02 键鼠触发**　首轮采集时会话 `LockedHint=yes`、屏保激活，按规不注入输入、不尝试登录。会话解锁后做了第二轮：**AV independent 双开经真实 XTest 鼠标点击成立**，a 窗标签 0→1→2、操作 b 后再读仍为 2，b 窗点击后为 1（`plan-artifacts/plan-009/auto-man/spark/r01/live-real/av-independent-pair-{a,b}.png`）。**AV independent 单实例的键鼠序列也成立**：真实鼠标 `+`、`+`，键盘 `↑`、`↓`、`Home`，标签依次 0、1、2、3、2、0（`…/live-real/av-independent-single.png`）；发真实 `WM_DELETE_WINDOW` 后 CLI 493 ms 返回 `Completed`，无残留窗与进程。其余未得：AV rq 与两格 A2R 的单实例、双开，以及 AV independent 双开的本轮重采，均被焦点守卫中止。前一轮是外部窗口 `0x7400004` 夺焦，后一轮会话再次 `LockedHint=yes`（`_NET_ACTIVE_WINDOW=0x0`）。桌面同时有其他执行者和使用者在开窗，不满足独占。逐窗像素比对未做。解除条件：Spark 原生 X11 解锁、独占、无其他窗口专项。重放：启动命令同上表，逐次读窗口 ID、`_NET_WM_PID`、焦点，向一个实例发 `+`、`↑`、`↓`、`Home`、`+`、`Reset`，预期 A `0121010`、B `0232020`。工具：`xprop`、`xwininfo`、`libXtst`。
+- **P-01 · T-02 · V-02 键鼠触发 · Spark 部分已闭。** 前两轮因锁屏和外部窗口夺焦中止。第三轮解锁后完成，输入为 XTest 真实鼠标点击与按键，逐窗截图在 `plan-artifacts/plan-009/auto-man/spark/r01/live-real/`（索引 `live-index.json`）。
+
+  | 入口 | 单实例：鼠标 `+`、`+`，键盘 `↑`、`↓`、`Home` | 双开（先 a 后 b，真实鼠标） | 真实关窗 |
+  |---|---|---|---|
+  | AV independent | 0、1、2、3、2、0 | a 0→1→2，b 0→1，回读 a 仍 2 | 489 ms 返回 `Completed` |
+  | AV rq（窗归属宿主） | 0、1、2、3、2、0 | a 0→1→2；b 未得 | 174 ms 返回，宿主 rc 0，监听消失 |
+  | A2R independent | 0、1、2、3、2、0 | a 0→1→2，b 0→1，回读 a 仍 2 | 349 ms 回收 |
+  | A2R rq（窗归属宿主） | 0、1、2、3、2、0 | a 0→1→2，b 0→1 | 230 ms 回收，监听消失 |
+
+  - **AV rq 的 b 实例真实鼠标未得**：两次重试中 b 窗标签区都被另一个应用的窗口压住，无法确认点击落在 Counter 上。该格双实例的 a=2、b=1 只有脚本事件证据（上表 T-03）。桌面非独占时不再重试。
+  - 真实关窗走 `WM_DELETE_WINDOW`。AV rq 下真实关窗后宿主“末窗关闭”自行退出，与 F-01 的脚本关闭路径不同；F-01 只影响进程内退出请求。
+  - **A2R 窗口布局不稳定**（观察，归 auto-ui/A2R 包）：同一包、同一入口，内容有时左对齐、有时居中。固定坐标因此点空过数轮，后改为逐帧从截图定位 `+` 再点击。AV 窗口未见此现象。
+  - 源改 B 只影响 AV、A2R 仍用固定包：由脚本轮次证明，未再用真实输入重做。
 - **P-02 · V-02 后两格**　`ui-desktop --launch-installed` 的正路径要求 x86-64 主机，交 OS-106（D04）、OS-107（C02）。输入：Aunix x86-64 Counter 包与独立发行记录（OS-100 H2 档 `share/autoos/packages/counter`、`releases/counter.release.json`）。
 - **P-03 · T-04 · V-04**　Aunix 最小预装包四格与 Windows 公开参数回归由接收侧执行，Spark 只交上表的命令、预期和负控。
 
@@ -137,7 +149,7 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 
 **主线已前进。** 本轮期间各主检出前进到 auto-lang `0d6835774`、auto-ui `bc918b21`。上述证据绑定于钉住的依赖头，重新钉头或变基后受影响部分需重验。
 
-**下一步。** work：P-01 待独占会话后执行；T-02、T-04 未勾选，计划保持 `executing`，不进入 review。
+**下一步。** T-04 与 P-02、P-03 由接收侧执行；是否先行复核已闭的 Spark 部分待负责人定。计划保持 `executing`。
 
 ## 10. 待澄清事项
 
