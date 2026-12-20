@@ -149,7 +149,13 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 
 **主线已前进。** 本轮期间各主检出前进到 auto-lang `0d6835774`、auto-ui `bc918b21`。上述证据绑定于钉住的依赖头，重新钉头或变基后受影响部分需重验。
 
-**下一步。** T-04 与 P-02、P-03 由接收侧执行；是否先行复核已闭的 Spark 部分待负责人定。计划保持 `executing`。
+**路径更正。** 上文证据文件实际位置：`matrix-av.json` 在 `spark/r01/live/`，`matrix-a2r.json` 在 `spark/r01/a2r/`，其余同前。
+
+### 2026-12-20 · stage: review · r2 · outcome: phase pass（仅 Spark 已闭范围）
+
+`review_scope: phase`，独立只读上下文两轮。`reviewed_commit` `f93ecbc`；修复 `38556b4`（R-01 宿主孤儿、R-02 陈旧 socket，已闭）经复审，`815483c`（R-06 前缀误删，收窄为精确匹配）只经实现会话的 p009 运行验证。专树当前 `815483c` 之后另有仅文档的复核提交。AC-01 已证；AC-02 部分（AV rq 第二实例真实鼠标、源改 B 的真实输入未得）；AC-03 的 V-03 基本已证、V-04 本机不可执行；SD-01 成立。完整记录见 [docs/reviews/plan-009.md](../../.wt/man-009/auto-man/docs/reviews/plan-009.md)（合入后相对本计划为 `../reviews/plan-009.md`）。T-05 是最终复核，未勾选；计划保持 `executing`。
+
+**下一步。** T-04 与 P-02、P-03 由接收侧执行。范围受限落地 Spark 部分需负责人授权；未经授权不合入、不归档。
 
 ## 10. 待澄清事项
 
