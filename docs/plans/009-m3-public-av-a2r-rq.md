@@ -1,16 +1,16 @@
 ---
 plan_id: PLAN-009
-status: drafting
+status: executing
 feature_name: "M3 B07 · 公开运行入口与双窗口联调"
 author: [Codex]
 created_at: 2026-12-20
 updated_at: 2026-12-20
-plan_revision: 1
+plan_revision: 2
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
 affects: [auto-man/cli]
-current_step: 0
+current_step: 2
 total_steps: 6
 ---
 
@@ -73,11 +73,11 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 
 ## 8. 执行步骤
 
-获准后使用独立专树 `~/.codex/worktrees/man-009/auto-man`，分支 `codex/man-009`。主检出仅做计划簿记。材料登记到 `~/autostack/plan-artifacts/plan-009/auto-man/`，按机器和轮次隔离，原始日志不入库。禁止在树内建链接，清理前按仓规做归属与守卫检查。
+获准后使用独立专树。专树必须位于仓组内，使 `crates/*` 的 `../../../auto-lang`、`auto-ui`、`auto-web`、`auto-down` 解析到同组依赖，因此取仓组相对的 `.wt/man-009/auto-man`（分支 `codex/man-009`）并在 `.wt/man-009/` 下以分离 HEAD 建同组 `auto-lang`、`auto-ui`、`auto-web`、`auto-down`、`auto-os` 依赖树；不建链接。（r2 修正：原写的 `~/.codex/worktrees/man-009/auto-man` 下这些路径依赖不存在。）主检出仅做计划簿记。材料登记到仓组 `plan-artifacts/plan-009/auto-man/<主机>/<轮次>/`，按机器和轮次隔离，原始日志不入库。禁止在树内建链接，清理前按仓规做归属与守卫检查。
 
-- [ ] T-01 · work · 核 §4 前置，复查 CLI 夹具和包记录。 V-01，AC-01。
+- [x] T-01 · work · 核 §4 前置，复查 CLI 夹具和包记录。 V-01，AC-01。
 - [ ] T-02 · work · 接 T-01，核 AV 与安装参数，补 CLI 正反例。 V-02，AC-02。
-- [ ] T-03 · work · 接 T-02，联调 RQHost、双实例和断连。 V-02、03，AC-02、03。
+- [x] T-03 · work · 接 T-02，联调 RQHost、双实例和断连。 V-02、03，AC-02、03。
 - [ ] T-04 · work · 接 T-03 和 §4 现场条件，向 D04 交实测命令与四格记录。 V-04，AC-03。
 - [ ] T-05 · review · 接全部 work，独立核 §7，记录于 `docs/reviews/plan-009.md`。AC-04。
 - [ ] T-06 · merge · 接 T-05，在冻结提交验证并交 `docs/reports/plan-009.md`，更新排期引用，归档和守卫清理。AC-05。
@@ -85,6 +85,55 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 ## 9. 复审记录
 
 2026-12-20 · stage: new · r1 · outcome: pass · 仅完成规划。next: work，待执行授权。§1～8 以获准时本文件的 Git 版本为准。未开工，V-01～04 未执行。
+
+### 2026-12-20 · stage: work · r2 · outcome: executing（Spark ARM64 · X11 · 锁屏会话）
+
+**身份。** 专树 `.wt/man-009/auto-man`，分支 `codex/man-009`，基线 master `90e75da`，当前 `f93ecbc`。依赖树均分离在各主检出 HEAD：auto-lang `7ae8a0a42`、auto-ui `fc1a1622`、auto-web `10db13179`、auto-down `48cd962fb`、auto-os `050f4388`。工具链 `rustc 1.100.1`。预测试制备（显式阶段，均 `dev`）：`auto-ui-tool` 与 `emit-aunix-a2r-app`（`--features ace-vue,linux-x11`，90 s）、`os-desktop` 的 `ui-desktop`（61 s）、专树 `plan005_av_ui_cli` 目标（47 s）。`auto` SHA-256 `1d941864…`，`auto-ui-tool` `386bcfa0…`，A2R ELF `8de14e5f…`（AArch64，包 `arch aarch64`、`spark-arm64-dev-unsigned`，由样本 A 生成）。样本经 `scripts/stage_counter_iteration.py` 取自 `fc1a1622`：A=restored `02a29bf0…`，B `fd9f837e…`。材料在 `plan-artifacts/plan-009/auto-man/spark/r01/`（`matrix-av.json`、`matrix-a2r.json`、`ui-desktop/*.out`）。
+
+**T-01 · V-01 · AC-01 · 已闭。**
+- 依赖锁：auto-lang `32913f2c1` 起 auto-man 已提交的 `Cargo.lock` 落后于其依赖图，本案规定的 `cargo test --locked --offline` 在 master 上无法启动。提交 `a182be9` 仅补两个路径包（`ace-frontend-autoparser`、`ace-source-ast`）和一条 `rustix` 边，无第三方版本变化。auto-ui 的锁有同样的 10 行差额，只落在一次性依赖树，未入库（见 F-03）。
+- 夹具：`process_alive` 仅实现 Windows `tasklist`，Linux 上两个窗口用例在最后一个断言 panic；注释的制备命令缺 `linux-x11`。`f93ecbc` 两处均修。
+- 来源与入口：AV 两格经 `auto run -r av [--av-window rq]` → `auto-ui-tool`（`op=describe`、`op=run_ui`）→ `AUTO_UI_AV_WINDOW` 分流；RQ 在 Linux 只连接不拉起宿主。A2R 经 `emit-aunix-a2r-app launch-dev --package-target spark-arm64-dev`。`ui-desktop --launch-installed` 的 `REQUIRED_ARCH` 硬编码 `x86_64`，正路径只能在 Aunix x86-64 执行。
+- 错架构在启动前拒绝：x86_64 包过 `launch-dev` → `unsupported arch \`x86_64\``（rc 1）；aarch64 包过 `ui-desktop` → `signature_status mismatch for Aunix`（rc 1，两种模式）；坏清单 → `elf_sha256 mismatch vs release identity`（rc 1，`spawned` 0 行）；包根下重复 ID → `duplicate packages for \`counter\``（rc 1）。例外见 F-02。
+
+**T-03 · V-02、03 · AC-02、03 · 已闭（脚本事件）。** 事件为 `AUTO_UI_SCRIPT` 的进程内点击，不是键鼠。
+
+| 入口 | 单实例 | 双实例 | 退出与回收 |
+|---|---|---|---|
+| AV independent | 0→1→2，rc 0，1.67 s | a=2、b=1，rc 0，1.52 s | 关窗即返回，无残留 |
+| AV rq | 0→1→2，证据 1.2 s | a=2、b=1 | 宿主 SIGTERM 后客户端 64 ms `exit=HostLost`、rc 0，监听消失，无残留 |
+| A2R independent | 窗口归属客户端 PID；离线 `--trace-script` 为 0,1,2,1,0,1,0 | 两启动器两客户端，两窗各归属自己的客户端 | 客户端 SIGTERM 后 151 ms 回收 |
+| A2R rq | 采纳为 `…-app-1`，窗口归属宿主 PID | `…-app-1`、`…-app-2`，两窗归属同一宿主 | 宿主 SIGTERM 后 50 ms `HostLost`，监听消失，无残留 |
+
+- 源改 B：AV independent 与 rq 均一次点击 0→2；A2R 仍用 A 的固定包。
+- A → 断连 → B 重开：同名 well-known 上以新宿主重开，历史从 `Counter: 0` 起，旧事件不重投。
+- 缺宿主：AV `--av-window rq` 与 A2R `--render-mode rq` 均 rc 1、约 5.5 s / 7.1 s、`rqhost 采纳失败`，无本地窗回退、无已派发点击、未创建宿主。
+- 新用例（均 ≤10 s）：`p009_av_dual_independent_instances_count_independently` 1.485 s；`p009_av_window_independent_explicit_reaches_handler` 1.727 s；`p009_av_window_rq_reaches_handlers_and_exits_on_host_loss` 1.451 s；`p009_av_window_rq_without_host_is_named_refusal` 5.502 s。宿主为已制备工具的 `rqhost` 子命令，用例内不构建。
+
+**本次会话测试。**
+
+| 范围 | 结果 | 制备 | 执行 |
+|---|---|---|---|
+| `cargo test --locked --offline -p auto --test plan005_av_ui_cli`（专树 `f93ecbc`） | 19：18 过、1 败（既有 `p005_v03_vm_control_is_legacy_vm_not_av`，见 F-04） | 复用上文 47 s / 90 s | 41.4 s |
+| 同上过滤 `p009` | 4 过 | — | 5.5 s |
+| 基线 `90e75da`（改夹具前） | 15：12 过、3 败（2 个为 `tasklist` panic，1 个为 F-04） | — | 35.9 s |
+
+未执行：`cargo t`、`cargo ti`（非本案受影响范围）。
+
+**未闭，保留待验。**
+- **P-01 · T-02 · V-02 键鼠触发**　采集时会话 `LockedHint=yes`、屏保激活，按规不注入输入、不尝试登录。四格的真实键鼠、逐窗截图和像素比对未做。解除条件：Spark 原生 X11 解锁且独占。重放：启动命令同上表，逐次读窗口 ID、`_NET_WM_PID`、焦点，向一个实例发 `+`、`↑`、`↓`、`Home`、`+`、`Reset`，预期 A `0121010`、B `0232020`。工具：`xprop`、`xwininfo`、`libXtst`。
+- **P-02 · V-02 后两格**　`ui-desktop --launch-installed` 的正路径要求 x86-64 主机，交 OS-106（D04）、OS-107（C02）。输入：Aunix x86-64 Counter 包与独立发行记录（OS-100 H2 档 `share/autoos/packages/counter`、`releases/counter.release.json`）。
+- **P-03 · T-04 · V-04**　Aunix 最小预装包四格与 Windows 公开参数回归由接收侧执行，Spark 只交上表的命令、预期和负控。
+
+**发现，均不在本案修。**
+- **F-01 · auto-ui · 违反 V-03“关闭后进程树可回收”**　`auto run -r av --av-window rq`：会话自身已关（evidence `closed:true`），客户端进程不退出，持续向宿主推 revision，56 s 内 CLI 不返回；独立窗同脚本 1.4 s 返回。只有宿主被 SIGTERM 才结束。重放：`AUTO_RQHOST_WELLKNOWN=<名>`，先 `auto-ui-tool rqhost --pipe <名>`，再 `auto run -r av --av-window rq` 配 `AUTO_UI_SCRIPT=3:click:0:2,5:click:0:2,7:close`。归属：UI-272 一线。
+- **F-02 · auto-os · 违反 V-01“错架构包在启动前拒绝”**　aarch64 主机上 `ui-desktop --launch-installed counter` 对 x86_64 包报 `verified` 并 `spawned`，子进程在 binfmt 处失败，rc 255；`--verify-only` 也报 `verified`。校验的是包内 `arch` 等于硬编码的 `x86_64`，未比对主机。规范声明范围仅 x86_64，是否收窄由 OS 侧定。
+- **F-03 · auto-ui**　`fc1a1622` 的 `Cargo.lock` 缺 `ace-frontend-autoparser`，`--locked` 构建失败。UI-286 已在同一差额上做本地修正。
+- **F-04 · auto-man · 既有**　`p005_v03_vm_control_is_legacy_vm_not_av` 在 Linux 上等不到 `AutoUI MCP: listening`，20 s 超时。非新用例，不改其原样本。
+
+**SD-01**　无新增公共行为，`docs/specs/cli/linux-av-window.md` 未改。该规范 §3 的“关窗 EOF 干净退出”来自 Aunix 实机，与 F-01 的脚本关闭路径不是同一入口，是否修订待 UI 侧结论。
+
+**下一步。** work：P-01 待解锁会话后执行；T-02、T-04 未勾选，计划保持 `executing`，不进入 review。
 
 ## 10. 待澄清事项
 
