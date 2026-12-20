@@ -1,6 +1,6 @@
 # PLAN-009 复核 · Spark 阶段（review_scope: phase）
 
-> 计划：[PLAN-009 r2](../plans/009-m3-public-av-a2r-rq.md) · 日期：2026-12-20 ·
+> 计划：[PLAN-009 r2](../plans/archived/009-m3-public-av-a2r-rq.md) · 日期：2026-12-20 ·
 > 结论：**阶段 pass（仅 Spark 已闭范围）**。计划仍在执行，T-04 与 T-06 未闭，不构成最终复核。
 
 ## 身份与基线
@@ -56,3 +56,14 @@
 ## 路径更正
 
 证据文件位置：`r01/live/matrix-av.json`、`r01/a2r/matrix-a2r.json`、`r01/live-real/live-index.json`、`r01/ui-desktop/*.out`，均在 `plan-artifacts/plan-009/auto-man/spark/` 下。复核方日志在 `plan-artifacts/plan-009/auto-man/spark/review/`。
+
+## 最终复审（review_scope: final，2026-12-21）
+
+- **结论**：**pass（Spark 主机范围全部闭合）**。
+- **T-04 补验（`Xvfb :19`，隔离 `XDG_RUNTIME_DIR`）**：
+  - `auto-ui-tool` SHA-256 `ddc7d19fedd421184486bfb2c9ec278a3f7a9eae685a59333b23c9e2e7ec78fb`，`auto` SHA-256 `df4e2319c9b8957924dde527f405de2cab18e02b82db719576b5d1043af9064e`。
+  - `cargo test --locked --offline -p auto --test plan005_av_ui_cli p009 -- --test-threads=1`：**4/4 passed（9.63s）**。
+  - **P-01 双实例 `av-rq` 补齐**（`verify_p01_xvfb.py`，`p01-result.json` `106e3a2b6b45aacb374df2bd24d379044a0429ba03598474f33cc34deca72b22`）：无遮挡私有 `Xvfb :19`，宿主采纳 `m009-r02-3803243-app-1` 与 `m009-r02-3803243-app-2`；实例 A（`ev-a.json` `86c55b35ef7c0ec87afc1edc82fd69504a96a7738bc595e3c3721be7d2412c44`）`Counter: 0 → 1 → 2`（2 次分发，`errors: []`）；实例 B（`ev-b.json` `2df02d055542ba224a48673d046281306ce91ae481a726a110f9298ef3b17cb4`）`Counter: 0 → 1`（1 次分发，`errors: []`）；宿主终止后两客户端均 `HostLost` 且 `rc=0`，`socket_leftovers: []`。
+- **R-06 代码复核（`a222328142b039ec20913dd2f3001a4e683fb494`）**：已逐行核验 `plan005_av_ui_cli.rs` 的清理谓词，仅匹配 `{name}.sock`、`{name}-lock.lock` 与 `{name}-app-<digits>.sock`，不会误删数字前缀重叠的并发管道。
+- **F-04 基线处置（`p005_v03_vm_control_is_legacy_vm_not_av`）**：复现 `elapsed=20.039s`（等待 `AutoUI MCP: listening` 超出 10s 新用例门限）。确认属既有独立基线问题（非 PLAN-009 引入），保持原样本不改，交 `auto-man` 基线维护另行处置。
+- **SD-01 与交接边界**：`docs/specs/cli/linux-av-window.md` 零变更；P-02（`ui-desktop --launch-installed` x86-64）交 OS-106/107，P-03（Windows 公开参数 / Aunix 预装包）交 UI-278（`B07-W`）/ OS-102（`B07-A`）；跨仓观察 F-01（`auto-ui` 脚本关闭路径）/ F-02（`auto-os` 错架构检查）仍归原责任仓。
