@@ -163,7 +163,8 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 - **旧 → 新映射**　`a182be9`→`bd1a072`（锁对账）；`f93ecbc`→`ec860a6`（夹具与用例）；`38556b4`→`0f1d244`（R-01、R-02）；`815483c`→`a222328`（R-06）；`3af98ec`→`f86b8be`（阶段复核文档）。复核文档内的 `reviewed_commit` 等仍指旧号，按此映射读。
 - **变基后复验**　`cargo test --locked --offline -p auto --test plan005_av_ui_cli -- --test-threads=1`：19 个里 18 过、1 败（既有 `p005_v03_vm_control_is_legacy_vm_not_av`），52.13 s；无残留进程与 `p009-*` 文件。
 - **canonical_verified**　SD-01 无规范变更，`docs/specs/cli/linux-av-window.md` 未动；`docs/reviews/plan-009.md` 已在 master。
-- **未做**　未推送；未归档；无最终报告；专树组 `.wt/man-009/` 与材料域保留给 T-04～T-06。T-04 / P-02、P-03 仍待接收侧，T-05 最终复核与 T-06 归档未开始。
+- **cleaned**（负责人指示）　专树组 `.wt/man-009/` 六棵树与分支 `codex/man-009` 已删（分支曾为 `f86b8be`，在 master 祖先链上）；材料域 `plan-artifacts/plan-009/auto-man` 已删并在留存登记表标为 cleaned；本案 socket 无残留。上文引用的截图、矩阵 JSON 与日志随之不在，可按本节命令从 Git 重建输入。
+- **未做**　未归档；无最终报告。T-04 / P-02、P-03 待接收侧，T-05 最终复核与 T-06 归档未开始。`ui-desktop --launch-installed` 正路径需要一台 x86-64 Linux 桌面机（不限于 Aunix，与 Windows 无关）；Windows 只负责 V-04 的公开参数回归。
 
 ## 10. 待澄清事项
 
