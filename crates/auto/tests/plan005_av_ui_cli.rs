@@ -2,8 +2,9 @@
 //!
 //! Preparation is an explicit pre-test build stage (never inside a test body):
 //! `cargo build -p auto-ui-tools --bin auto-ui-tool --features ace-vue` in an
-//! auto-ui checkout, then `AUTO_UI_TOOL_BIN=<that exe>` (or the group-sibling
-//! default below). A missing tool is a named preparation failure.
+//! auto-ui checkout (add `linux-x11` on Linux: the window cases need the X11
+//! backend), then `AUTO_UI_TOOL_BIN=<that exe>` (or the group-sibling default
+//! below). A missing tool is a named preparation failure.
 //!
 //! Cases:
 //! - no window: help discoverability, run flags beyond AV support refused before
@@ -30,6 +31,7 @@ const CLEAR_ENV: &[&str] = &[
     "AUTO_UI_ENGINE",
     "AUTO_UI_BACK_TOPOLOGY",
     "AUTO_UI_AV_WINDOW",
+    "AUTO_RQHOST_WELLKNOWN",
     "AUTO_UI_A2RMOD_DIR",
     "AUTO_UI_EVIDENCE_PATH",
     "AUTO_UI_SCRIPT",
@@ -264,7 +266,25 @@ fn read_trace(path: &Path) -> Vec<serde_json::Value> {
 }
 
 /// A host pid is gone once `tasklist` no longer lists it (session reclamation).
+/// On Linux the same question is answered from `/proc`: no entry, or a zombie
+/// awaiting its parent's reap, is not a live session owner.
 fn process_alive(pid: u32) -> bool {
+    if !cfg!(windows) {
+        if std::path::Path::new("/proc").is_dir() {
+            return std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|stat| {
+                    !stat
+                        .rsplit_once(')')
+                        .is_some_and(|(_, rest)| rest.starts_with(" Z"))
+                })
+                .unwrap_or(false);
+        }
+        return Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+    }
     let out = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH"])
         .output()
@@ -1188,4 +1208,334 @@ fn p099_av_window_refused_on_windows_before_tool_spawn() {
         started.elapsed(),
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// PLAN-009 (MAN-009): public `--av-window` routing through the real tool on
+// Linux. The positive rq cases need a live RQHost: the prepared tool's own
+// `rqhost` subcommand is the host binary (no build happens inside a test).
+#[cfg(target_os = "linux")]
+mod plan009_rq {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    /// A per-test well-known name, so no other session's host is adopted.
+    fn pipe(tag: &str) -> String {
+        format!("p009-{tag}-{}", std::process::id())
+    }
+
+    fn sock(name: &str) -> PathBuf {
+        let run = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        run.join("autoos-rq").join(format!("{name}.sock"))
+    }
+
+    fn listening(name: &str) -> bool {
+        UnixStream::connect(sock(name)).is_ok()
+    }
+
+    /// Start the standalone RQHost and wait for its listener.
+    fn spawn_host(tool: &Path, name: &str) -> std::process::Child {
+        let mut child = Command::new(tool)
+            .args(["rqhost", "--pipe", name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn rqhost");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && !listening(name) {
+            assert!(
+                child.try_wait().expect("wait rqhost").is_none(),
+                "rqhost exited"
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(
+            listening(name),
+            "rqhost `{name}` never listened at {}",
+            sock(name).display()
+        );
+        child
+    }
+
+    fn history(root: &Path) -> Vec<String> {
+        let ev: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("evidence.json")).expect("evidence json"),
+        )
+        .unwrap();
+        assert_eq!(ev["engine"], "av", "{ev}");
+        assert_eq!(ev["errors"].as_array().map(Vec::len), Some(0), "{ev}");
+        ev["sessions"][0]["text_history"]
+            .as_array()
+            .expect("text_history")
+            .iter()
+            .map(|row| row[0].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn counter(tag: &str) -> (PathBuf, PathBuf) {
+        let root = stage_counter(tag);
+        let proj = root.join("examples/ui/002-counter");
+        (root, proj)
+    }
+
+    /// `--av-window independent` names the local Iced window in the CLI and
+    /// the forwarded mode reaches the tool: two clicks drive 0→1→2.
+    #[test]
+    fn p009_av_window_independent_explicit_reaches_handler() {
+        let started = Instant::now();
+        let tool = prepared_tool();
+        let (root, proj) = counter("p009-ind");
+        let trace = root.join("trace.jsonl");
+        let out = run_cli(
+            &proj,
+            &["run", "-r", "av", "--av-window", "independent"],
+            &[
+                ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+                ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+                (
+                    "AUTO_UI_EVIDENCE_PATH",
+                    root.join("evidence.json").to_str().unwrap(),
+                ),
+                ("AUTO_UI_SCRIPT", "3:click:0:2,5:click:0:2,7:close"),
+                ("AUTO_UI_HOLD_MS", "8000"),
+                ("AUTO_UI_MIN_FRAMES", "4"),
+            ],
+            None,
+        );
+        report(
+            "p009_av_window_independent_explicit_reaches_handler",
+            started.elapsed(),
+        );
+        assert!(
+            out.success,
+            "`auto run -r av --av-window independent` failed:\n{}",
+            out.log
+        );
+        assert!(
+            out.log
+                .contains("local Iced window (--av-window independent)")
+                && out.log.contains("av_window=independent"),
+            "the CLI must name the explicit independent window and forward it:\n{}",
+            out.log
+        );
+        let last = read_trace(&trace).pop().expect("ace entry trace");
+        assert_eq!(
+            (last["lane"].as_str(), last["stage"].as_str()),
+            (Some("single_file"), Some("completed")),
+            "{last}"
+        );
+        assert_eq!(history(&root), ["Counter: 0", "Counter: 1", "Counter: 2"]);
+    }
+
+    /// No host at the well-known name: `--av-window rq` is a named refusal
+    /// after the adopt budget. It never opens a local window instead.
+    #[test]
+    fn p009_av_window_rq_without_host_is_named_refusal() {
+        let started = Instant::now();
+        let tool = prepared_tool();
+        let (root, proj) = counter("p009-nohost");
+        let name = pipe("nohost");
+        let trace = root.join("trace.jsonl");
+        let out = run_cli(
+            &proj,
+            &["run", "-r", "av", "--av-window", "rq"],
+            &[
+                ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+                ("AUTO_RQHOST_WELLKNOWN", &name),
+                ("AUTO_UI_ACE_ENTRY_TRACE", trace.to_str().unwrap()),
+                (
+                    "AUTO_UI_EVIDENCE_PATH",
+                    root.join("evidence.json").to_str().unwrap(),
+                ),
+                ("AUTO_UI_SCRIPT", "3:click:0:2,7:close"),
+            ],
+            None,
+        );
+        report(
+            "p009_av_window_rq_without_host_is_named_refusal",
+            started.elapsed(),
+        );
+        assert!(!out.success, "a missing host must fail:\n{}", out.log);
+        assert!(
+            out.log.contains("standalone RQHost (--av-window rq)")
+                && out.log.contains("av_window=rq")
+                && out.log.contains("rqhost 采纳失败"),
+            "the missing host must be the named failure:\n{}",
+            out.log
+        );
+        assert!(
+            !out.log.contains("local Iced window")
+                && !out.log.contains("[tool] run av -> Completed"),
+            "`rq` must not fall back to the local window or report success:\n{}",
+            out.log
+        );
+        let last = read_trace(&trace).pop().expect("ace entry trace");
+        assert_eq!(last["stage"], "failed", "{last}");
+        assert!(
+            !listening(&name),
+            "no host may have been created for `{name}`"
+        );
+        // The failed attempt still leaves an evidence record: it must hold
+        // the untouched initial state, never a dispatched click.
+        assert_eq!(
+            history(&root),
+            ["Counter: 0"],
+            "no click may run without a host"
+        );
+    }
+
+    /// With a live standalone RQHost, two instances adopt it and count
+    /// independently (a reaches 2, b reaches 1); losing the host ends the
+    /// client with `HostLost`, and the listener is gone.
+    #[test]
+    fn p009_av_window_rq_reaches_handlers_and_exits_on_host_loss() {
+        let started = Instant::now();
+        let tool = prepared_tool();
+        let (root, proj) = counter("p009-rq");
+        let name = pipe("rq");
+        let mut host = spawn_host(&tool, &name);
+        let evidence = root.join("evidence.json");
+        let trace = root.join("trace.jsonl");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_auto"));
+        cmd.args(["run", "-r", "av", "--av-window", "rq"])
+            .current_dir(&proj)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in CLEAR_ENV {
+            cmd.env_remove(key);
+        }
+        cmd.env("AUTO_UI_TOOL_BIN", &tool)
+            .env("AUTO_RQHOST_WELLKNOWN", &name)
+            .env("AUTO_UI_ACE_ENTRY_TRACE", &trace)
+            .env("AUTO_UI_EVIDENCE_PATH", &evidence)
+            // "+" , "+" on instance a; "+" on instance b.
+            .env(
+                "AUTO_UI_SCRIPT",
+                "3:click:0:2,5:click:0:2,7:click:1:2,9:close",
+            )
+            .env("AUTO_UI_INSTANCES", "2")
+            .env("AUTO_UI_HOLD_MS", "8000")
+            .env("AUTO_UI_MIN_FRAMES", "4");
+        let mut child = cmd.spawn().expect("spawn auto");
+        let reader = |stream: Box<dyn std::io::Read + Send>, log: Arc<Mutex<String>>| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(stream).lines() {
+                    let Ok(line) = line else { break };
+                    log.lock().unwrap().push_str(&line);
+                    log.lock().unwrap().push('\n');
+                }
+            })
+        };
+        let log = Arc::new(Mutex::new(String::new()));
+        let readers = [
+            reader(Box::new(child.stdout.take().unwrap()), Arc::clone(&log)),
+            reader(Box::new(child.stderr.take().unwrap()), Arc::clone(&log)),
+        ];
+        // The script settles well before the adopt budget; the evidence file
+        // is written once it does.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && !evidence.is_file() {
+            assert!(
+                child.try_wait().expect("wait auto").is_none(),
+                "the client exited before the handlers ran:\n{}",
+                log.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(
+            evidence.is_file(),
+            "the script never settled:\n{}",
+            log.lock().unwrap()
+        );
+        let history = history(&root);
+        // Rows alternate by instance: a=0, b=0, a=1, a=2, b=1.
+        assert_eq!(
+            history,
+            [
+                "Counter: 0",
+                "Counter: 0",
+                "Counter: 1",
+                "Counter: 2",
+                "Counter: 1"
+            ],
+            "instance a must reach 2 and instance b 1"
+        );
+        host.kill().expect("terminate rqhost");
+        host.wait().expect("reap rqhost");
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait auto") {
+                break status;
+            }
+            if Instant::now() >= deadline + Duration::from_secs(4) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "the client must exit once its host is gone:\n{}",
+                    log.lock().unwrap()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        };
+        for reader in readers {
+            let _ = reader.join();
+        }
+        report(
+            "p009_av_window_rq_reaches_handlers_and_exits_on_host_loss",
+            started.elapsed(),
+        );
+        let log = log.lock().unwrap().clone();
+        assert!(status.success(), "host loss must be a clean exit:\n{log}");
+        assert!(
+            log.contains("exit=HostLost") && log.contains("[tool] run av -> Completed"),
+            "the client must report the lost host:\n{log}"
+        );
+        assert!(!listening(&name), "the listener must be gone with its host");
+    }
+
+    /// Two independent local windows count independently through the same
+    /// public entry: instance a reaches 2, instance b reaches 1.
+    #[test]
+    fn p009_av_dual_independent_instances_count_independently() {
+        let started = Instant::now();
+        let tool = prepared_tool();
+        let (root, proj) = counter("p009-pair");
+        let out = run_cli(
+            &proj,
+            &["run", "-r", "av"],
+            &[
+                ("AUTO_UI_TOOL_BIN", tool.to_str().unwrap()),
+                (
+                    "AUTO_UI_EVIDENCE_PATH",
+                    root.join("evidence.json").to_str().unwrap(),
+                ),
+                (
+                    "AUTO_UI_SCRIPT",
+                    "3:click:0:2,5:click:0:2,7:click:1:2,9:close",
+                ),
+                ("AUTO_UI_INSTANCES", "2"),
+                ("AUTO_UI_HOLD_MS", "8000"),
+                ("AUTO_UI_MIN_FRAMES", "4"),
+            ],
+            None,
+        );
+        report(
+            "p009_av_dual_independent_instances_count_independently",
+            started.elapsed(),
+        );
+        assert!(out.success, "the dual independent run failed:\n{}", out.log);
+        assert_eq!(
+            history(&root),
+            [
+                "Counter: 0",
+                "Counter: 0",
+                "Counter: 1",
+                "Counter: 2",
+                "Counter: 1"
+            ],
+            "instance a must reach 2 and instance b 1"
+        );
+    }
 }
