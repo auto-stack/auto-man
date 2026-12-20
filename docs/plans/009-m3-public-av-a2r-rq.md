@@ -4,8 +4,8 @@ status: executing
 feature_name: "M3 B07 · 公开运行入口与双窗口联调"
 author: [Codex]
 created_at: 2026-12-20
-updated_at: 2026-12-20
-plan_revision: 2
+updated_at: 2026-12-21
+plan_revision: 3
 supersedes_spec_components: []
 new_spec_components: []
 touched_goals: []
@@ -18,7 +18,7 @@ total_steps: 6
 
 ## 0. 变更摘要
 
-**Spark 主办。** 统一核对 AV 工程命令与预编译 A2R 安装入口，给 D04 一个可以复用的四格样本。
+**Spark 主办。** 统一核对 AV 工程命令与预编译 A2R 开发包与安装参数合同，给 D04 一个可以复用的四格样本。
 
 ## 1. 目标
 
@@ -30,7 +30,7 @@ AutoMan 维护公开参数与工具选择。AutoUI 维护独立窗口、RQ 客�
 
 ## 3. 技术栈
 
-Rust、auto CLI、auto-ui-tool、ui-desktop、独立 RQHost。Spark 使用 Linux ARM64 原生工具。涉及目标系统时，由 Windows 侧在 Aunix x86-64 上单独回验，记录两端的来源差额。
+Rust、auto CLI、auto-ui-tool、ui-desktop、独立 RQHost。Spark 使用 Linux ARM64 原生工具。开发包按实际架构、宿主及进程身份取证。
 
 ## 4. 需求分析与背景调查
 
@@ -38,7 +38,14 @@ Rust、auto CLI、auto-ui-tool、ui-desktop、独立 RQHost。Spark 使用 Linux
 
 [Man-005](archived/005-cli-explicit-av-run.md) 已交显式 AV，[OS-099](../../../auto-os/docs/plans/archive/099-m3-linux-launch-and-package-consumption.md) 已交包消费，[UI-277](../../../auto-ui/docs/guides/spark-counter-matrix.md) 已验开发四格。三份结果采用不同入口和提交，须联合复验。
 
-**前置和交接。** B02～05 已交。可先核默认命令和最小包。向 [OS-106 · D04](../../../auto-os/docs/plans/106-m3-first-integrated-image.md)、[TERM-030 · B08](../../../auto-term/docs/plans/030-m3-shared-linux-pty.md)、[OS-107 · C02](../../../auto-os/docs/plans/107-m3-counter-installed-matrix.md)、Man-007 交已验入口；这里用隔离包根，不反向等待 D04 镜像。
+**前置和交接。** B02～05 已交。使用本机 AV 工程和固定 A2R 开发包，先交最小复现与包合同给 D04、C02、D05。B08 已独立归档。
+
+**本案归档边界**　按用户 2026-12-21 的分工，Spark 在 Linux/ARM64 完成本案实现与实际验证。涉及 Aunix/ARM64 的应用验收由 Spark 的 OS-105 集中执行（KVM/QEMU），按清单和适用范围收件。Windows/x86-64 和 Aunix/x86-64 分别由 Win 端验收。四种结果按系统与架构分列。
+
+本案在 §9 或正式报告中给出提交、工具与依赖锁、可复建输入、命令、逐项预期和实测、首败与剩余项。核 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 中的接收计划和键后，可独立复审、合入及归档，无需下游运行或回签。缺少本机必验证据、真实失败未处置或未通过复审仍阻断本案。下游失败阻断对应验收和签收，具名回交修复并按同版重测。
+
+- **B07-W** → [UI-278 · W3a](../../../auto-ui/docs/plans/278-m35-windows-ui-desktop-acceptance.md)。P-03 的 Windows 公开参数、默认执行器、独立窗与 RQ、双实例和非法组合拒绝。记录实际进程与宿主退出。
+- **B07-A** → [OS-102 · W3b](../../../auto-os/docs/plans/102-m35-aunix-wayland-acceptance.md)、[OS-106 · D04](../../../auto-os/docs/plans/106-m3-first-integrated-image.md)、[OS-107 · C02](../../../auto-os/docs/plans/107-m3-counter-installed-matrix.md)。P-02/P-03 的 x86-64 正路径。OS-102 先按 H3 最小包核 AV 工程与 A2R 安装包各两窗。OS-106 核包、菜单与发行记录，OS-107 在安装机复测 Counter 计数、双实例、断连和重开。
 
 ## 5. 详细设计
 
@@ -54,22 +61,22 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 
 ## 6. 测试设计
 
-均待执行。按原配置记录主机、命令、退出码、实际分母、耗时、原始失败、重放、排除、产物摘要与回收。无样本、缺件或未触达业务保持待验。
+执行记录见 §9。按原配置记录主机、命令、退出码、实际分母、耗时、原始失败、重放、排除、产物摘要与回收。无样本、缺件或未触达业务保持待验。
 
-先运行 `cargo test --locked --offline -p auto --test plan005_av_ui_cli`。在 Counter 工程分别执行 `auto run -r av` 与 `auto run -r av --av-window rq`。预编译路径按 [安装入口](../../../auto-os/docs/specs/release/linux-app-launch.md) 用 `ui-desktop --launch-installed <登记 ID> --render-mode <independent 或 rq> --packages-root <隔离包根>`，按实际安装记录指定清单。
+先运行 `cargo test --locked --offline -p auto --test plan005_av_ui_cli`。在 Counter 工程分别执行 `auto run -r av` 与 `auto run -r av --av-window rq`。预编译路径从固定 ARM64 开发包启动真实 ELF 与 RQHost。按[安装入口](../../../auto-os/docs/specs/release/linux-app-launch.md)核清单与架构拒绝。x86-64 的 ui-desktop --launch-installed 正例列在 B07-A。
 
 - **V-01**　追溯 AV 会话和实际 A2R ELF 的 SHA、架构及装载路径，错架构包应在启动前拒绝。
 - **V-02**　四条入口分别由键鼠触发计数，双实例分别达到 2 与 1。修改源重启只影响 AV，A2R 仍来自固定包。
 - **V-03**　非法参数、缺模块、缺宿主、重复入口和断连要给出明确结果，关闭后进程树、映射、端点可回收。
-- **V-04**　在 Aunix 用最小预装包复测四格并记录 Windows 公开参数回归。此处不要求首份集成镜像已冻结。
+- **V-04**　用错架构包、坏清单和缺宿主复核拒绝路径，按 P-02/P-03 写清真实执行器、参数、包布局与预期。
 
 ## 7. 验收标准
 
 - AC-01 · work · V-01 核清来源、实际入口、依赖与原失败，具备可复建输入。
-- AC-02 · work · V-02 四条公开路径均到达真实事件处理者，版本和计数一致。
-- AC-03 · work · V-03、04 错误不发生静默回退，复连和跨平台差额有据。
-- AC-04 · review · 独立复核实际生产与消费路径、差异、负控和 SD-01。未解决的必验缺口保持开放。
-- AC-05 · merge · 复核冻结版本与受影响验证集。合入后核对报告、规范影响、交接、归档及本案材料和专树清理。
+- AC-02 · work · V-02 四条本机开发路径均到达真实事件处理者，版本和计数一致。
+- AC-03 · work · V-03、04 错误不静默回退，复连、清退和交接可追溯。
+- AC-04 · review · 独立复核 Spark 实际生产与消费路径、差异、负控、SD-01 与移交的完整性。
+- AC-05 · merge · 核本机冻结版本和影响集，合入后核报告、规范、交接清单、归档、材料与专树清理。
 
 ## 8. 执行步骤
 
@@ -78,11 +85,13 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 - [x] T-01 · work · 核 §4 前置，复查 CLI 夹具和包记录。 V-01，AC-01。
 - [x] T-02 · work · 接 T-01，核 AV 与安装参数，补 CLI 正反例。 V-02，AC-02。
 - [x] T-03 · work · 接 T-02，联调 RQHost、双实例和断连。 V-02、03，AC-02、03。
-- [ ] T-04 · work · 接 T-03 和 §4 现场条件，向 D04 交实测命令与四格记录。 V-04，AC-03。
+- [ ] T-04 · work · 接 T-03，复核本机矩阵和拒绝路径，交 P-02、P-03。V-04，AC-03。
 - [ ] T-05 · review · 接全部 work，独立核 §7，记录于 `docs/reviews/plan-009.md`。AC-04。
 - [ ] T-06 · merge · 接 T-05，在冻结提交验证并交 `docs/reports/plan-009.md`，更新排期引用，归档和守卫清理。AC-05。
 
 ## 9. 复审记录
+
+### 修订前记录（以下旧排期按本节末尾的修订执行）
 
 2026-12-20 · stage: new · r1 · outcome: pass · 仅完成规划。next: work，待执行授权。§1～8 以获准时本文件的 Git 版本为准。未开工，V-01～04 未执行。
 
@@ -165,6 +174,14 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 - **canonical_verified**　SD-01 无规范变更，`docs/specs/cli/linux-av-window.md` 未动；`docs/reviews/plan-009.md` 已在 master。
 - **cleaned**（负责人指示）　专树组 `.wt/man-009/` 六棵树与分支 `codex/man-009` 已删（分支曾为 `f86b8be`，在 master 祖先链上）；材料域 `plan-artifacts/plan-009/auto-man` 已删并在留存登记表标为 cleaned；本案 socket 无残留。上文引用的截图、矩阵 JSON 与日志随之不在，可按本节命令从 Git 重建输入。
 - **未做**　未归档；无最终报告。T-04 / P-02、P-03 待接收侧，T-05 最终复核与 T-06 归档未开始。`ui-desktop --launch-installed` 正路径需要一台 x86-64 Linux 桌面机（不限于 Aunix，与 Windows 无关）；Windows 只负责 V-04 的公开参数回归。
+
+### 2026-12-21 · stage: new · PLAN-009 · revision: 3 · outcome: pass（仅分工修订） · next: work（T-04）
+
+用户确认两台主机、四种系统与架构组合。原计划 r2 文本 SHA-256 为 `6d7bdc1d28f7cb25f13a6bf1e233c3e84c80bf435657412286c692f76ba6a11c`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
+
+T-01～03 保留。既有合入与清理仅为阶段结果。T-04 核 P-01 的 AV/RQ 第二实例真实输入缺口、F-01 等发现和命令重建。T-05 须复核 R-06 及 18/19 中的 p005_v03_vm_control_is_legacy_vm_not_av 首败，核是否为独立基线问题并记录处置。不得据阶段记录直接归档。
+
+采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
 
 ## 10. 待澄清事项
 

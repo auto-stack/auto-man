@@ -4,8 +4,8 @@ status: executing
 feature_name: AutoMan Windows 用户安装与 FeaturePack
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-06
-plan_revision: 4
+updated_at: 2026-12-21
+plan_revision: 5
 depends_on: [] # 可独立调查；集成消费 006 的公共契约与 007 的共享组件
 current_step: 2
 total_steps: 7
@@ -26,7 +26,7 @@ touched_goals: []
 
 ## 2. 架构方案
 
-WinGet 适配接入 AutoMan 的公共安装和任务接口，接收 AutoOS 的受信任目录映射。007 交付 App 及构建时固定版本的 FeaturePack。调用方提交可信目录 ID 和预览凭据，后台检查接口版本、主体、操作授权和实际宿主状态。CLI、App 与 FeaturePack 使用同一用户的任务记录，关闭面板仍可从 App 查到任务。 [006 公共接口](006-install-cli-and-nix-provider.md) · [007 产品与组件](007-install-app-and-featurepack.md)
+WinGet 适配接入 AutoMan 的公共安装和任务接口，接收 AutoOS 的受信任目录映射。007 交付 App 及构建时固定版本的 FeaturePack。调用方提交可信目录 ID 和预览凭据，后台检查接口版本、主体、操作授权和实际宿主状态。CLI、App 与 FeaturePack 使用同一用户的任务记录，关闭面板仍可从 App 查到任务。 [006 公共接口](archived/006-install-cli-and-nix-provider.md) · [007 产品与组件](007-install-app-and-featurepack.md)
 
 ## 3. 技术栈
 
@@ -63,6 +63,16 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
 | V-03 | AC-03 | 从已授权桌面组件确认安装，关闭视图后在 App 查到同一任务并见真实完成；重复提交只写一次。只读宿主、版本不兼容的写请求在后台拒绝 |
 | V-04 | AC-04 | 受控中断后重开，对比安装盘点与任务状态；外部修改或无法核实时不报成功，不自动重放卸载 |
 
+### 集中验收交接
+
+接 Man-007 提供的同版组件和接口，在 T-03 核宿主接入、T-04 仍跑原有真实 WinGet 及反例。交 UI-278 宿主部分，保留本案独立签收与授权边界。
+
+| 移交键 | 来源 | 验证范围（按上文分工执行） |
+|---|---|---|
+| D05-W | [Man-007 · D05](007-install-app-and-featurepack.md) | Man-008 用 WinGet 核独立与嵌入入口、身份拒绝、同一任务、关闭重开、失败与恢复。UI-278 核 Windows 宿主与焦点，另列 WinGet 外部结果。 |
+
+记录来源提交、工具和包、系统/架构、预期、实际、失败重放及负责人。移交时状态为待核，已有同版证据核实后可复用。原始分母、排除依据和未执行项单列。缺件、零执行、其他架构通过均不能抵扣。
+
 ## 7. 验收标准
 
 | ID | owner_stage | 判据 |
@@ -70,9 +80,11 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
 | AC-01 | work | 普通用户在无开发工具的 Windows 上通过实际 Core `auto.exe` 与 App 完成 V-01，两版可运行，卸载后用户数据仍在 |
 | AC-02 | work | V-02 的缺失/歧义/提升权限/外部归属可区分，保留原应用与权限范围 |
 | AC-03 | work | 两个 Windows 原生入口使用同一版组件与任务；重复提交、未授权调用及版本错误按 V-03 处理 |
-| AC-04 | work | V-04 中断及失败按实际盘点对账，记录目标/来源/版本、日志与边界 |
+| AC-04 | work | V-04 中断及失败按实际盘点对账，记录目标/来源/版本、日志与边界。核 §6 集中验收交接项及其适用范围。 |
 | AC-05 | review | 在冻结的源码和产物上复核 AC-01～04、规范和 Windows 专属证据 |
 | AC-06 | merge | 线性合入，复核产品 pin/规范和路线支持状态，归档并按规约清理本计划实施树 |
+
+**集中验收通过条件**　上述本案适用项逐项有可复算的同版通过证据或明确范围裁定。首败需具名修复和重验。独立复审确认无漏项后方可归档或签收。
 
 ## 8. 执行步骤
 
@@ -82,7 +94,7 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
   - 记录两个可用版本、scope、来源、操作和回读命令，先做真实探测；可独立于 088/062 开始。
 - [x] T-02 接入 WinGet 和任务恢复（owner_stage: work；AC-01/02/04）
   - 依赖 T-01 及 006 的 T-02/T-04 公共交付；接入 WinGet，先用 `auto install <样本ID>` 跑通真实安装、更新、卸载和状态回读，再进入 T-03 的原生联验。
-- [ ] T-03 交付 Windows 双入口（owner_stage: work；AC-03）
+- [ ] T-03 交付 Windows 双入口（owner_stage: work；AC-03） 同步核本案集中验收交接项。
   - 消费 007 同版组件与 T-02 后台，交付独立启动与已授权嵌入入口，验证用户确认和焦点恢复。
 - [ ] T-04 执行真实生命周期与反例（owner_stage: work；AC-01～04）
   - 运行 V-01～04，保存两版运行、双入口、失败和保护外部安装的证据。
@@ -93,6 +105,7 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
 
 ## 9. 复审记录
 
+### 修订前记录（以下旧排期按本节末尾的修订执行）
 
 2026-12-02 stage:new / revision:1 / outcome:pass / next:T-01。合同就绪，Windows 软件和 GUI 验证均未执行。
 
@@ -140,6 +153,14 @@ T-02 发现并修复的缺陷（`33ef746` 及其后续提交）：提供方回�
 保留的限度：修复后二进制的真机更新成功未重新演示（三次尝试中更新一次因网络失败，另两次止于安装失败），更新路径的归属由假宿主用例 `winget_lifecycle_install_update_uninstall_with_receipt_identity` 覆盖；恢复路径的升格无专门用例（`tests/core.rs` 的 FakeProvider 本就报 `managed`）。实测备注：已在最新版本时目录仍给出 `update` 动作，`plan` 才以 `unsupported_action` 拒绝；`before` 快照保留原始 `external`（它是本次成功之前的观测）。
 
 测试（`33ef746` 加缩进与身份校验之后；test profile；机器空闲时运行）：`cargo nextest run -p auto-man-install --no-fail-fast` 25/25（0.55 s）；`cargo tcore --no-fail-fast` 35 通过/1 跳过（1.78 s）；Full `cargo check -p auto` 通过。新增断言在修复前的提交 `349bfb7` 上会失败。独立只读复核对 `33ef746` 的结论为 pass。
+
+### 2026-12-21 · stage: new · PLAN-008 · revision: 5 · outcome: pass（仅分工修订） · next: work（T-03）
+
+用户确认两台主机、四种系统与架构组合。原计划 r4 文本 SHA-256 为 `07da441a7fb25ed4f2a7270ee2d35c24e46abd61e64eb6757b7db4218d6f5ea4`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
+
+接收 D05-W。保留原有验证和未决项，按本版分工完成目标环境的实测或签收核对。
+
+采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
 
 ## 10. 待澄清事项
 
