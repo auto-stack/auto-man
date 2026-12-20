@@ -4,7 +4,7 @@ status: executing
 feature_name: Install搜索面板与轻量软件管理界面
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-06
+updated_at: 2026-12-20
 plan_revision: 5
 depends_on: [] # 006 T-02/T-04 提供接口和任务；Autonix 联验另需 auto-os/PLAN-088 与 PLAN-062
 current_step: 0
@@ -175,6 +175,8 @@ T-01 只读核查结论：
 - dev 轨所需的 `auto-ui-tool.exe` 只存在于其他 owner 的主检出，版本与同版 `auto.exe` 的匹配未经确认（PLAN-005 刚出现过两次错位）。
 
 结论：T-01 不能判定接缝“可行”，按 §5.3 应在具备真实后端的目标上再做有界验证。未写任何界面代码，未运行 GUI/Nix/VM。V-01～V-08 均 NOT_RUN。
+
+**2026-12-20 · 排期核对**　[顺序 1 · Spark](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#spark)。仅恢复 D05 的 T-01 依赖与真实后台接线核查。D03 已归档。B07、D04 齐备后在 Aunix 验用户级安装、更新、卸载。 OS-062、088 及 Man-006 已归档，原 2026-12-06 的依赖状态仅作历史。以真实 Nix 后端核查为准，先接 Man-009 和 OS-106 阶段产物。 本次仅更新分工，未新增实测或签收。
 
 ## 10. 待澄清事项
 
