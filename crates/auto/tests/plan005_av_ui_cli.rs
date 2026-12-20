@@ -1234,8 +1234,52 @@ mod plan009_rq {
         UnixStream::connect(sock(name)).is_ok()
     }
 
+    fn rq_dir() -> PathBuf {
+        sock("x").parent().unwrap().to_path_buf()
+    }
+
+    /// Remove this pipe's socket and lock files. The host reclaims a stale
+    /// socket lazily on its next start instead of unlinking it on exit, so a
+    /// test that owns a pipe removes its own files.
+    fn remove_sock_files(name: &str) {
+        let Ok(entries) = std::fs::read_dir(rq_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let is_ours = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|file| file.starts_with(name));
+            if is_ours {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// The test's standalone RQHost. A failing assertion must not leave the
+    /// host process or its socket files behind, so the owner kills and reaps
+    /// it on every exit path.
+    struct Host {
+        child: std::process::Child,
+        name: String,
+    }
+
+    impl Host {
+        fn kill(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            self.kill();
+            remove_sock_files(&self.name);
+        }
+    }
+
     /// Start the standalone RQHost and wait for its listener.
-    fn spawn_host(tool: &Path, name: &str) -> std::process::Child {
+    fn spawn_host(tool: &Path, name: &str) -> Host {
         let mut child = Command::new(tool)
             .args(["rqhost", "--pipe", name])
             .stdin(Stdio::null())
@@ -1243,10 +1287,14 @@ mod plan009_rq {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn rqhost");
+        let mut host = Host {
+            child,
+            name: name.to_string(),
+        };
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline && !listening(name) {
             assert!(
-                child.try_wait().expect("wait rqhost").is_none(),
+                host.child.try_wait().expect("wait rqhost").is_none(),
                 "rqhost exited"
             );
             std::thread::sleep(Duration::from_millis(40));
@@ -1256,7 +1304,7 @@ mod plan009_rq {
             "rqhost `{name}` never listened at {}",
             sock(name).display()
         );
-        child
+        host
     }
 
     fn history(root: &Path) -> Vec<String> {
@@ -1463,8 +1511,7 @@ mod plan009_rq {
             ],
             "instance a must reach 2 and instance b 1"
         );
-        host.kill().expect("terminate rqhost");
-        host.wait().expect("reap rqhost");
+        host.kill();
         let status = loop {
             if let Some(status) = child.try_wait().expect("wait auto") {
                 break status;
