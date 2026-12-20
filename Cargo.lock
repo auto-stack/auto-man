@@ -163,6 +163,8 @@ name = "ace-core"
 version = "0.1.0"
 dependencies = [
  "ace-foreign-contract",
+ "ace-frontend-autoparser",
+ "ace-source-ast",
  "ace-syntax-grammar",
  "ace-syntax-runtime",
  "anyhow",
@@ -179,6 +181,15 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ace-frontend-autoparser"
+version = "0.1.0"
+dependencies = [
+ "ace-source-ast",
+ "ace-syntax-grammar",
+ "ace-syntax-runtime",
 ]
 
 [[package]]
@@ -208,6 +219,7 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-module",
  "cranelift-object",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -244,6 +256,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "ace-source-ast"
+version = "0.1.0"
 
 [[package]]
 name = "ace-source-cte"
