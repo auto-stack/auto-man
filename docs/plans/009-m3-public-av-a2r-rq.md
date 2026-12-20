@@ -121,7 +121,7 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 未执行：`cargo t`、`cargo ti`（非本案受影响范围）。
 
 **未闭，保留待验。**
-- **P-01 · T-02 · V-02 键鼠触发**　首轮采集时会话 `LockedHint=yes`、屏保激活，按规不注入输入、不尝试登录。会话解锁后做了第二轮：**AV independent 双开经真实 XTest 鼠标点击成立**，a 窗标签 0→1→2、操作 b 后再读仍为 2，b 窗点击后为 1（`plan-artifacts/plan-009/auto-man/spark/r01/live-real/av-independent-pair-{a,b}.png`）。其余未得：AV independent 单实例的键鼠序列两次被外部窗口 `0x7400004` 夺走焦点，守卫按规中止输入，AV rq 与两格 A2R 的真实输入未执行。桌面同时有其他执行者和使用者在开窗，不满足独占。逐窗像素比对未做。解除条件：Spark 原生 X11 解锁、独占、无其他窗口专项。重放：启动命令同上表，逐次读窗口 ID、`_NET_WM_PID`、焦点，向一个实例发 `+`、`↑`、`↓`、`Home`、`+`、`Reset`，预期 A `0121010`、B `0232020`。工具：`xprop`、`xwininfo`、`libXtst`。
+- **P-01 · T-02 · V-02 键鼠触发**　首轮采集时会话 `LockedHint=yes`、屏保激活，按规不注入输入、不尝试登录。会话解锁后做了第二轮：**AV independent 双开经真实 XTest 鼠标点击成立**，a 窗标签 0→1→2、操作 b 后再读仍为 2，b 窗点击后为 1（`plan-artifacts/plan-009/auto-man/spark/r01/live-real/av-independent-pair-{a,b}.png`）。**AV independent 单实例的键鼠序列也成立**：真实鼠标 `+`、`+`，键盘 `↑`、`↓`、`Home`，标签依次 0、1、2、3、2、0（`…/live-real/av-independent-single.png`）；发真实 `WM_DELETE_WINDOW` 后 CLI 493 ms 返回 `Completed`，无残留窗与进程。其余未得：AV rq 与两格 A2R 的单实例、双开，以及 AV independent 双开的本轮重采，均被焦点守卫中止。前一轮是外部窗口 `0x7400004` 夺焦，后一轮会话再次 `LockedHint=yes`（`_NET_ACTIVE_WINDOW=0x0`）。桌面同时有其他执行者和使用者在开窗，不满足独占。逐窗像素比对未做。解除条件：Spark 原生 X11 解锁、独占、无其他窗口专项。重放：启动命令同上表，逐次读窗口 ID、`_NET_WM_PID`、焦点，向一个实例发 `+`、`↑`、`↓`、`Home`、`+`、`Reset`，预期 A `0121010`、B `0232020`。工具：`xprop`、`xwininfo`、`libXtst`。
 - **P-02 · V-02 后两格**　`ui-desktop --launch-installed` 的正路径要求 x86-64 主机，交 OS-106（D04）、OS-107（C02）。输入：Aunix x86-64 Counter 包与独立发行记录（OS-100 H2 档 `share/autoos/packages/counter`、`releases/counter.release.json`）。
 - **P-03 · T-04 · V-04**　Aunix 最小预装包四格与 Windows 公开参数回归由接收侧执行，Spark 只交上表的命令、预期和负控。
 
