@@ -153,9 +153,17 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 
 ### 2026-12-20 · stage: review · r2 · outcome: phase pass（仅 Spark 已闭范围）
 
-`review_scope: phase`，独立只读上下文两轮。`reviewed_commit` `f93ecbc`；修复 `38556b4`（R-01 宿主孤儿、R-02 陈旧 socket，已闭）经复审，`815483c`（R-06 前缀误删，收窄为精确匹配）只经实现会话的 p009 运行验证。专树当前 `815483c` 之后另有仅文档的复核提交。AC-01 已证；AC-02 部分（AV rq 第二实例真实鼠标、源改 B 的真实输入未得）；AC-03 的 V-03 基本已证、V-04 本机不可执行；SD-01 成立。完整记录见 [docs/reviews/plan-009.md](../../.wt/man-009/auto-man/docs/reviews/plan-009.md)（合入后相对本计划为 `../reviews/plan-009.md`）。T-05 是最终复核，未勾选；计划保持 `executing`。
+`review_scope: phase`，独立只读上下文两轮。`reviewed_commit` `f93ecbc`；修复 `38556b4`（R-01 宿主孤儿、R-02 陈旧 socket，已闭）经复审，`815483c`（R-06 前缀误删，收窄为精确匹配）只经实现会话的 p009 运行验证。专树当前 `815483c` 之后另有仅文档的复核提交。AC-01 已证；AC-02 部分（AV rq 第二实例真实鼠标、源改 B 的真实输入未得）；AC-03 的 V-03 基本已证、V-04 本机不可执行；SD-01 成立。完整记录见 [docs/reviews/plan-009.md](../reviews/plan-009.md)。T-05 是最终复核，未勾选；计划保持 `executing`。
 
 **下一步。** T-04 与 P-02、P-03 由接收侧执行。范围受限落地 Spark 部分需负责人授权；未经授权不合入、不归档。
+
+### 2026-12-20 · stage: merge · r2 · outcome: 范围受限落地（负责人授权），计划仍 `executing`
+
+- **prepared → landed**　分支变基到 master `2962261`，`git range-diff` 五个提交逐一 `=`；变基前后 `crates/` 与 `Cargo.lock` 无差异，差异只有 master 上的计划簿记。`git merge --ff-only` 后 master 为 `f86b8be`。
+- **旧 → 新映射**　`a182be9`→`bd1a072`（锁对账）；`f93ecbc`→`ec860a6`（夹具与用例）；`38556b4`→`0f1d244`（R-01、R-02）；`815483c`→`a222328`（R-06）；`3af98ec`→`f86b8be`（阶段复核文档）。复核文档内的 `reviewed_commit` 等仍指旧号，按此映射读。
+- **变基后复验**　`cargo test --locked --offline -p auto --test plan005_av_ui_cli -- --test-threads=1`：19 个里 18 过、1 败（既有 `p005_v03_vm_control_is_legacy_vm_not_av`），52.13 s；无残留进程与 `p009-*` 文件。
+- **canonical_verified**　SD-01 无规范变更，`docs/specs/cli/linux-av-window.md` 未动；`docs/reviews/plan-009.md` 已在 master。
+- **未做**　未推送；未归档；无最终报告；专树组 `.wt/man-009/` 与材料域保留给 T-04～T-06。T-04 / P-02、P-03 仍待接收侧，T-05 最终复核与 T-06 归档未开始。
 
 ## 10. 待澄清事项
 
