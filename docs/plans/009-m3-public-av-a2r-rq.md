@@ -121,9 +121,11 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 未执行：`cargo t`、`cargo ti`（非本案受影响范围）。
 
 **未闭，保留待验。**
-- **P-01 · T-02 · V-02 键鼠触发**　采集时会话 `LockedHint=yes`、屏保激活，按规不注入输入、不尝试登录。四格的真实键鼠、逐窗截图和像素比对未做。解除条件：Spark 原生 X11 解锁且独占。重放：启动命令同上表，逐次读窗口 ID、`_NET_WM_PID`、焦点，向一个实例发 `+`、`↑`、`↓`、`Home`、`+`、`Reset`，预期 A `0121010`、B `0232020`。工具：`xprop`、`xwininfo`、`libXtst`。
+- **P-01 · T-02 · V-02 键鼠触发**　首轮采集时会话 `LockedHint=yes`、屏保激活，按规不注入输入、不尝试登录。会话解锁后做了第二轮：**AV independent 双开经真实 XTest 鼠标点击成立**，a 窗标签 0→1→2、操作 b 后再读仍为 2，b 窗点击后为 1（`plan-artifacts/plan-009/auto-man/spark/r01/live-real/av-independent-pair-{a,b}.png`）。其余未得：AV independent 单实例的键鼠序列两次被外部窗口 `0x7400004` 夺走焦点，守卫按规中止输入，AV rq 与两格 A2R 的真实输入未执行。桌面同时有其他执行者和使用者在开窗，不满足独占。逐窗像素比对未做。解除条件：Spark 原生 X11 解锁、独占、无其他窗口专项。重放：启动命令同上表，逐次读窗口 ID、`_NET_WM_PID`、焦点，向一个实例发 `+`、`↑`、`↓`、`Home`、`+`、`Reset`，预期 A `0121010`、B `0232020`。工具：`xprop`、`xwininfo`、`libXtst`。
 - **P-02 · V-02 后两格**　`ui-desktop --launch-installed` 的正路径要求 x86-64 主机，交 OS-106（D04）、OS-107（C02）。输入：Aunix x86-64 Counter 包与独立发行记录（OS-100 H2 档 `share/autoos/packages/counter`、`releases/counter.release.json`）。
 - **P-03 · T-04 · V-04**　Aunix 最小预装包四格与 Windows 公开参数回归由接收侧执行，Spark 只交上表的命令、预期和负控。
+
+**观察。** 宿主退出后监听消失（连接被拒），但 socket 文件留在 `$XDG_RUNTIME_DIR/autoos-rq/`，由下一次同名启动按“陈旧”回收，不是退出即删。本案自己的 `man009-*`、`p009-*` 已清。AV 窗口在本机为 960×1360，`window: "fit"` 未收缩。
 
 **发现，均不在本案修。**
 - **F-01 · auto-ui · 违反 V-03“关闭后进程树可回收”**　`auto run -r av --av-window rq`：会话自身已关（evidence `closed:true`），客户端进程不退出，持续向宿主推 revision，56 s 内 CLI 不返回；独立窗同脚本 1.4 s 返回。只有宿主被 SIGTERM 才结束。重放：`AUTO_RQHOST_WELLKNOWN=<名>`，先 `auto-ui-tool rqhost --pipe <名>`，再 `auto run -r av --av-window rq` 配 `AUTO_UI_SCRIPT=3:click:0:2,5:click:0:2,7:close`。归属：UI-272 一线。
@@ -133,7 +135,9 @@ SD-01 · 沿用 `docs/specs/cli/linux-av-window.md`，本案验证既有合同�
 
 **SD-01**　无新增公共行为，`docs/specs/cli/linux-av-window.md` 未改。该规范 §3 的“关窗 EOF 干净退出”来自 Aunix 实机，与 F-01 的脚本关闭路径不是同一入口，是否修订待 UI 侧结论。
 
-**下一步。** work：P-01 待解锁会话后执行；T-02、T-04 未勾选，计划保持 `executing`，不进入 review。
+**主线已前进。** 本轮期间各主检出前进到 auto-lang `0d6835774`、auto-ui `bc918b21`。上述证据绑定于钉住的依赖头，重新钉头或变基后受影响部分需重验。
+
+**下一步。** work：P-01 待独占会话后执行；T-02、T-04 未勾选，计划保持 `executing`，不进入 review。
 
 ## 10. 待澄清事项
 
