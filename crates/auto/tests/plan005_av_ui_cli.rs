@@ -1246,10 +1246,20 @@ mod plan009_rq {
             return;
         };
         for entry in entries.flatten() {
-            let is_ours = entry
-                .file_name()
-                .to_str()
-                .is_some_and(|file| file.starts_with(name));
+            // `{name}.sock`, `{name}-lock.lock`, `{name}-app-<n>.sock` and
+            // nothing else: a plain prefix would also match a longer pipe
+            // name that merely starts with this one.
+            let is_ours = entry.file_name().to_str().is_some_and(|file| {
+                file.strip_prefix(name).is_some_and(|rest| {
+                    rest == ".sock"
+                        || rest == "-lock.lock"
+                        || rest.strip_prefix("-app-").is_some_and(|tail| {
+                            tail.strip_suffix(".sock").is_some_and(|n| {
+                                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                            })
+                        })
+                })
+            });
             if is_ours {
                 let _ = std::fs::remove_file(entry.path());
             }
