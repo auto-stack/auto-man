@@ -1,0 +1,422 @@
+//! PLAN-007: Optional UI session state machine, FeaturePack authorization gate,
+//! background worker lifecycle, and HTTP/1.1 loopback bridge over `auto-man-install`.
+//!
+//! Zero GUI toolkit dependencies live in `auto-man-core` or `auto-man-install`;
+//! both the standalone Software app and embedded FeaturePack reuse this crate
+//! and the `auto.install/1` contract.
+
+pub mod http_host;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use auto_man_install::contract::{
+    CatalogView, Code, InstallError, Interface, Inventory, Op, Plan, PlanRequest, Result, Scope,
+    SubmitReceipt, Task, TaskList, INTERFACE, SCHEMA_VERSION,
+};
+use auto_man_install::service::InstallService;
+use serde::{Deserialize, Serialize};
+
+/// FeaturePack-v0 compatible caller authorization entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyEntry {
+    pub cred: String,
+    pub principal: String,
+    pub operations: BTreeSet<String>,
+}
+
+/// Policy file schema loaded by `auto-install-ui-host` and embedded sessions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyConfig {
+    pub entries: Vec<PolicyEntry>,
+}
+
+impl PolicyConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            InstallError::new(Code::ReadFailed, format!("cannot read policy {}: {e}", path.display()))
+        })?;
+        serde_json::from_str(&raw).map_err(|e| {
+            InstallError::new(Code::InvalidSchema, format!("invalid policy JSON: {e}"))
+        })
+    }
+
+    pub fn allow_all_local(cred: impl Into<String>, principal: impl Into<String>) -> Self {
+        let ops: BTreeSet<String> = ["search", "inventory", "plan", "submit", "task", "retry"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        Self {
+            entries: vec![PolicyEntry {
+                cred: cred.into(),
+                principal: principal.into(),
+                operations: ops,
+            }],
+        }
+    }
+
+    pub fn authorize(&self, auth: &CallerAuth, operation: &str) -> Result<String> {
+        if auth.interface_version != INTERFACE {
+            return Err(InstallError::new(
+                Code::InvalidSchema,
+                format!(
+                    "unsupported interface_version `{}`; expected `{INTERFACE}`",
+                    auth.interface_version
+                ),
+            ));
+        }
+        let Some(entry) = self.entries.iter().find(|e| e.cred == auth.cred) else {
+            return Err(InstallError::new(
+                Code::UnsupportedAction,
+                "permission_denied: unknown caller credential",
+            ));
+        };
+        if !entry.operations.contains(operation) {
+            return Err(InstallError::new(
+                Code::UnsupportedAction,
+                format!(
+                    "permission_denied: principal `{}` is not authorized for `{operation}`",
+                    entry.principal
+                ),
+            ));
+        }
+        Ok(entry.principal.clone())
+    }
+}
+
+/// Caller identity envelope carried by every App or FeaturePack call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallerAuth {
+    pub interface_version: String,
+    pub cred: String,
+}
+
+impl CallerAuth {
+    pub fn new(cred: impl Into<String>) -> Self {
+        Self {
+            interface_version: INTERFACE.to_owned(),
+            cred: cred.into(),
+        }
+    }
+}
+
+/// Active view inside the Software app / FeaturePack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    Search,
+    Detail(String),
+    Installed,
+    Tasks,
+}
+
+/// Cached plan preview bound to the catalog revision and target item.
+#[derive(Debug, Clone)]
+pub struct CachedPlan {
+    pub plan_id: String,
+    pub item_id: String,
+    pub op: Op,
+    pub catalog_revision: String,
+    pub expires_at_ms: u64,
+}
+
+/// Snapshot of the UI state driven by real `InstallService` responses.
+#[derive(Debug, Clone)]
+pub struct InstallUiState {
+    pub active_query: String,
+    pub query_rev: u64,
+    pub applied_query_rev: u64,
+    pub catalog_revision: Option<String>,
+    pub view: ViewMode,
+    pub entries: Vec<auto_man_install::contract::CatalogEntry>,
+    pub selected_index: Option<usize>,
+    pub selected_id: Option<String>,
+    pub pending_plan: Option<CachedPlan>,
+    pub last_error: Option<InstallError>,
+    pub open_windows: usize,
+    pub host_focus_restored_count: usize,
+    pub embedded_open: bool,
+}
+
+impl Default for InstallUiState {
+    fn default() -> Self {
+        Self {
+            active_query: String::new(),
+            query_rev: 0,
+            applied_query_rev: 0,
+            catalog_revision: None,
+            view: ViewMode::Search,
+            entries: Vec::new(),
+            selected_index: None,
+            selected_id: None,
+            pending_plan: None,
+            last_error: None,
+            open_windows: 1,
+            host_focus_restored_count: 0,
+            embedded_open: false,
+        }
+    }
+}
+
+/// Shared UI session wrapping a real `InstallService`, policy gate, and
+/// background worker thread.
+pub struct InstallUiSession {
+    service: Arc<InstallService>,
+    policy: Arc<PolicyConfig>,
+    state: Mutex<InstallUiState>,
+    backend_calls: AtomicUsize,
+    worker_running: Arc<AtomicBool>,
+    worker_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl InstallUiSession {
+    pub fn new(service: Arc<InstallService>, policy: Arc<PolicyConfig>) -> Self {
+        Self {
+            service,
+            policy,
+            state: Mutex::new(InstallUiState::default()),
+            backend_calls: AtomicUsize::new(0),
+            worker_running: Arc::new(AtomicBool::new(false)),
+            worker_handle: Mutex::new(None),
+        }
+    }
+
+    pub fn backend_call_count(&self) -> usize {
+        self.backend_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn state(&self) -> InstallUiState {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn begin_search(&self, query: &str) -> u64 {
+        let mut st = self.state.lock().unwrap();
+        st.query_rev += 1;
+        st.active_query = query.to_owned();
+        st.query_rev
+    }
+
+    /// Apply a search response only when its revision is >= the active query revision.
+    /// Out-of-order late responses are dropped without mutating selection or entries.
+    pub fn apply_search_response(&self, rev: u64, view: CatalogView) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if rev < st.query_rev || rev < st.applied_query_rev {
+            return false;
+        }
+        st.applied_query_rev = rev;
+        st.catalog_revision = Some(view.catalog_revision);
+        st.entries = view.entries;
+        if st.entries.is_empty() {
+            st.selected_index = None;
+            st.selected_id = None;
+        } else {
+            st.selected_index = Some(0);
+            st.selected_id = Some(st.entries[0].id.clone());
+        }
+        true
+    }
+
+    /// Execute a real catalog search through the policy gate (never executes query as shell).
+    pub fn search(&self, auth: &CallerAuth, query: &str) -> Result<CatalogView> {
+        self.policy.authorize(auth, "search")?;
+        let rev = self.begin_search(query);
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        let view = self.service.catalog_view(query)?;
+        let _ = self.apply_search_response(rev, view.clone());
+        Ok(view)
+    }
+
+    pub fn move_selection(&self, delta: isize) {
+        let mut st = self.state.lock().unwrap();
+        let len = st.entries.len();
+        if len == 0 {
+            st.selected_index = None;
+            st.selected_id = None;
+            return;
+        }
+        let cur = st.selected_index.unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, (len - 1) as isize) as usize;
+        st.selected_index = Some(next);
+        st.selected_id = Some(st.entries[next].id.clone());
+    }
+
+    pub fn click_item(&self, id: &str) -> Result<()> {
+        let mut st = self.state.lock().unwrap();
+        let Some(pos) = st.entries.iter().position(|e| e.id == id) else {
+            return Err(InstallError::new(Code::UnknownId, format!("item `{id}` not in current results")));
+        };
+        st.selected_index = Some(pos);
+        st.selected_id = Some(id.to_owned());
+        Ok(())
+    }
+
+    /// Enter opens the Detail view for the selected stable ID; never submits an install.
+    pub fn press_enter_open_detail(&self) -> Option<String> {
+        let mut st = self.state.lock().unwrap();
+        let id = st.selected_id.clone()?;
+        st.view = ViewMode::Detail(id.clone());
+        Some(id)
+    }
+
+    /// Esc navigates back without cancelling any active background task.
+    pub fn press_esc(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.view = ViewMode::Search;
+    }
+
+    pub fn inventory(&self, auth: &CallerAuth) -> Result<Inventory> {
+        self.policy.authorize(auth, "inventory")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        self.service.inventory()
+    }
+
+    pub fn tasks(&self, auth: &CallerAuth) -> Result<TaskList> {
+        self.policy.authorize(auth, "task")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        self.service.tasks()
+    }
+
+    pub fn task(&self, auth: &CallerAuth, task_id: &str) -> Result<Task> {
+        self.policy.authorize(auth, "task")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        self.service.task(task_id)
+    }
+
+    /// Preview a concrete operation after enforcing policy and catalog freshness.
+    pub fn plan_action(
+        &self,
+        auth: &CallerAuth,
+        id: &str,
+        op: Op,
+        scope: Option<Scope>,
+    ) -> Result<Plan> {
+        self.policy.authorize(auth, "plan")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        let plan = self.service.plan(&PlanRequest {
+            op,
+            id: id.to_owned(),
+            scope,
+        })?;
+        let mut st = self.state.lock().unwrap();
+        st.pending_plan = Some(CachedPlan {
+            plan_id: plan.plan_id.clone(),
+            item_id: plan.id.clone(),
+            op: plan.op,
+            catalog_revision: plan.catalog_revision.clone(),
+            expires_at_ms: plan.expires_at_ms,
+        });
+        st.last_error = None;
+        Ok(plan)
+    }
+
+    /// Enqueue a task without blocking the UI event loop, then spawn a background
+    /// worker thread to drive it to completion even if all windows are closed.
+    pub fn submit_action(
+        &self,
+        auth: &CallerAuth,
+        plan_id: &str,
+        idempotency_key: Option<&str>,
+    ) -> Result<SubmitReceipt> {
+        self.policy.authorize(auth, "submit")?;
+        {
+            let st = self.state.lock().unwrap();
+            if let Some(cached) = &st.pending_plan {
+                if cached.plan_id == plan_id {
+                    if let Some(cur_rev) = &st.catalog_revision {
+                        if &cached.catalog_revision != cur_rev {
+                            return Err(InstallError::new(
+                                Code::StateChanged,
+                                "catalog revision changed since plan preview",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        let receipt = self.service.submit(plan_id, idempotency_key, false)?;
+        self.spawn_background_driver();
+        Ok(receipt)
+    }
+
+    fn spawn_background_driver(&self) {
+        if self.worker_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let svc = Arc::clone(&self.service);
+        let flag = Arc::clone(&self.worker_running);
+        let handle = std::thread::spawn(move || {
+            let _ = svc.drive();
+            flag.store(false, Ordering::SeqCst);
+        });
+        *self.worker_handle.lock().unwrap() = Some(handle);
+    }
+
+    pub fn wait_for_background_worker(&self) {
+        let handle = self.worker_handle.lock().unwrap().take();
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+
+    pub fn has_active_tasks(&self) -> bool {
+        if self.worker_running.load(Ordering::SeqCst) || self.service.is_driving() {
+            return true;
+        }
+        self.service
+            .tasks()
+            .map(|list| list.tasks.iter().any(|t| t.state.is_active()))
+            .unwrap_or(false)
+    }
+
+    pub fn open_window(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.open_windows += 1;
+    }
+
+    pub fn close_window(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.open_windows > 0 {
+            st.open_windows -= 1;
+        }
+    }
+
+    pub fn open_embedded_featurepack(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.embedded_open = true;
+    }
+
+    /// Close embedded FeaturePack view and restore host focus without cancelling tasks.
+    pub fn close_embedded_and_restore_focus(&self) {
+        let mut st = self.state.lock().unwrap();
+        if st.embedded_open {
+            st.embedded_open = false;
+            st.host_focus_restored_count += 1;
+        }
+    }
+
+    /// The native host may exit only when no windows remain AND no tasks are active.
+    pub fn can_exit(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.open_windows == 0 && !self.has_active_tasks()
+    }
+
+    /// Reopen reads fresh authoritative state from `InstallService`.
+    pub fn reopen_and_reconcile(&self, auth: &CallerAuth) -> Result<(TaskList, Inventory)> {
+        self.open_window();
+        let tasks = self.tasks(auth)?;
+        let inv = self.inventory(auth)?;
+        Ok((tasks, inv))
+    }
+
+    /// Re-plan from a failed or interrupted task.
+    pub fn retry_task(&self, auth: &CallerAuth, task_id: &str) -> Result<Plan> {
+        self.policy.authorize(auth, "retry")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        let req = self.service.retry_request(task_id)?;
+        self.plan_action(auth, &req.id, req.op, req.scope)
+    }
+}

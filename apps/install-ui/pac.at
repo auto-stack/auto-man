@@ -1,0 +1,14 @@
+// apps/install-ui/pac.at — PLAN-007 Software App (auto.install/1)
+name: "install-ui"
+version: "0.1.0"
+description: "AutoOS Software Search & Lightweight Manager (auto.install/1)"
+
+scene: "ui"
+render: "vm"
+title: "Software"
+title_zh: "软件"
+icon: "package"
+category: "system"
+desktop: "true"
+front_port: 17850
+back_port: 17851

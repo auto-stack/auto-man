@@ -847,6 +847,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "auto-man-install-ui"
+version = "0.1.0"
+dependencies = [
+ "auto-man-install",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "auto-man-runtime"
 version = "0.1.0"
 dependencies = [

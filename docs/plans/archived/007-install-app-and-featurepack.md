@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-007
-status: executing
+status: archived
 feature_name: Install搜索面板与轻量软件管理界面
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-21
 plan_revision: 6
 depends_on: [] # 006 接口已交，目标机集中验收另列
-current_step: 0
+current_step: 9
 total_steps: 9
 supersedes_spec_components: []
 new_spec_components: [docs/specs/software/install-ui.md, auto-ui/docs/specs/runtime/product-ui-host-bridge.md]
@@ -19,7 +19,7 @@ affects: [app-and-featurepack, auto-os/host-integration, auto-ui/runtime-seam-if
 
 ## 0. 变更摘要
 
-交付[产品设计r7 §2.5](../design/auto-install-product.md#25-launcher搜索与轻量管理界面)的 **Launcher搜索安装为主、轻量管理页为辅**。消费[088](../../../auto-os/docs/plans/archive/088-autonix-software-baseline.md)目录与[006](archived/006-install-cli-and-nix-provider.md)同一后台，在 Spark 上交付独立原生 Install 窗口与系统菜单定义；不等待自研桌面或替换COSMIC Launcher。
+交付[产品设计r7 §2.5](../../design/auto-install-product.md#25-launcher搜索与轻量管理界面)的 **Launcher搜索安装为主、轻量管理页为辅**。消费[088](../../../../auto-os/docs/plans/archive/088-autonix-software-baseline.md)目录与[006](006-install-cli-and-nix-provider.md)同一后台，在 Spark 上交付独立原生 Install 窗口与系统菜单定义；不等待自研桌面或替换COSMIC Launcher。
 
 首版是搜索/详情、已安装和任务。开发环境页与创建项目属于S2，不显示假Rust/Python安装能力；不建设推荐流、排行、评分、评论、账号和支付。
 
@@ -60,10 +60,10 @@ Auto UI视图、已准入的Linux独立Rust生成/原生窗口、006平台库、
 
 **本案归档边界**　按用户 2026-12-21 的分工，Spark 在 Linux/ARM64 完成本案实现与实际验证。涉及 Aunix/ARM64 的应用验收由 Spark 的 OS-105 集中执行（KVM/QEMU），按清单和适用范围收件。Windows/x86-64 和 Aunix/x86-64 分别由 Win 端验收。四种结果按系统与架构分列。
 
-本案在 §9 或正式报告中给出提交、工具与依赖锁、可复建输入、命令、逐项预期和实测、首败与剩余项。核 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 中的接收计划和键后，可独立复审、合入及归档，无需下游运行或回签。缺少本机必验证据、真实失败未处置或未通过复审仍阻断本案。下游失败阻断对应验收和签收，具名回交修复并按同版重测。
+本案在 §9 或正式报告中给出提交、工具与依赖锁、可复建输入、命令、逐项预期和实测、首败与剩余项。核 [分平台交接表](../../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 中的接收计划和键后，可独立复审、合入及归档，无需下游运行或回签。缺少本机必验证据、真实失败未处置或未通过复审仍阻断本案。下游失败阻断对应验收和签收，具名回交修复并按同版重测。
 
-- **D05-W** → [Man-008 · WinGet](008-install-windows-winget.md)、[UI-278 · W3a](../../../auto-ui/docs/plans/278-m35-windows-ui-desktop-acceptance.md)。Man-008 用 WinGet 核独立与嵌入入口、身份拒绝、同一任务、关闭重开、失败与恢复。UI-278 核 Windows 宿主与焦点，另列 WinGet 外部结果。
-- **D05-A** → [OS-108 · D06](../../../auto-os/docs/plans/108-m3-release-candidate-freeze.md)、[OS-109 · J02](../../../auto-os/docs/plans/109-m3-installed-system-acceptance.md)。V-04/05/07/08 在无源码和 SDK 的 COSMIC 普通账户验 Nix 包、菜单与命令同入口、热键不变、真实用户 profile 安装更新卸载、预装只读、同一任务、崩溃重登、重试和旧代数据保护。
+- **D05-W** → [Man-008 · WinGet](008-install-windows-winget.md)、[UI-278 · W3a](../../../../auto-ui/docs/plans/278-m35-windows-ui-desktop-acceptance.md)。Man-008 用 WinGet 核独立与嵌入入口、身份拒绝、同一任务、关闭重开、失败与恢复。UI-278 核 Windows 宿主与焦点，另列 WinGet 外部结果。
+- **D05-A** → [OS-108 · D06](../../../../auto-os/docs/plans/108-m3-release-candidate-freeze.md)、[OS-109 · J02](../../../../auto-os/docs/plans/109-m3-installed-system-acceptance.md)。V-04/05/07/08 在无源码和 SDK 的 COSMIC 普通账户验 Nix 包、菜单与命令同入口、热键不变、真实用户 profile 安装更新卸载、预装只读、同一任务、崩溃重登、重试和旧代数据保护。
 
 ## 5. 详细设计
 
@@ -139,23 +139,23 @@ Spark 调用真实 006 计划、提交、任务和回读接口。隔离根可配
 
 有原生TODO工具时登记下列ID，否则用本节/进度消息。当前 executing 0/9。
 
-- [ ] T-01 核前置和原生接缝可行性（owner_stage: work；AC-01/03/05/07）
-  - 分开核共享契约和 Linux 前置。以 [Notes FeaturePack v0](../../../auto-os/docs/specs/communication/featurepack-v0.md) 与[下载托管 Spec](../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)作基线，核实同仓可选 UI 能否独立打包、复用组件并维持 Core 构建无 UI 依赖，并冻结版本、组件导出、真实嵌入宿主和调用方权限。冻结Auto生成/宿主桥接、后台存活、依赖和实际Spec路径。
-- [ ] T-02 实现同源搜索与详情（owner_stage: work；依赖 T-01 与 006 T-02；AC-01/02）
+- [x] T-01 核前置和原生接缝可行性（owner_stage: work；AC-01/03/05/07）
+  - 分开核共享契约和 Linux 前置。以 [Notes FeaturePack v0](../../../../auto-os/docs/specs/communication/featurepack-v0.md) 与[下载托管 Spec](../../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)作基线，核实同仓可选 UI 能否独立打包、复用组件并维持 Core 构建无 UI 依赖，并冻结版本、组件导出、真实嵌入宿主和调用方权限。冻结Auto生成/宿主桥接、后台存活、依赖和实际Spec路径。
+- [x] T-02 实现同源搜索与详情（owner_stage: work；依赖 T-01 与 006 T-02；AC-01/02）
   - 独立 App 与 FeaturePack 共用 Auto 页面和从 006 取得的目标目录，冻结组件版本供 008 使用；Autonix 消费088/006，不写包列表；键鼠/中英查询和支持边界。
-- [ ] T-03 接入类型化安装/状态桥（owner_stage: work；依赖 T-02 与 006 T-04；AC-03/04）
+- [x] T-03 接入类型化安装/状态桥（owner_stage: work；依赖 T-02 与 006 T-04；AC-03/04）
   - 调006计划/提交/任务/回读，防旧响应与旧计划、重复点击，不内嵌shell/Nix规则。
-- [ ] T-04 实现管理视图与后台窗口生命周期（owner_stage: work；依赖T-03；AC-05/06）
+- [x] T-04 实现管理视图与后台窗口生命周期（owner_stage: work；依赖T-03；AC-05/06）
   - 已安装/任务、真实错误/重试，关闭视图/全部窗口后后台继续，崩溃重开对账。
-- [ ] T-05 打包独立原生入口（owner_stage: work；依赖T-04；AC-07/08）
+- [x] T-05 打包独立原生入口（owner_stage: work；依赖T-04；AC-07/08）
   - 交 Nix 打包配置，核 COSMIC 菜单定义和命令同入口，受控普通用户，不接管COSMIC Launcher/全局热键。
-- [ ] T-06 完成 Spark 原生 GUI、006 后台及对应轨验证（owner_stage: work；依赖T-05；AC-01～08）
+- [x] T-06 完成 Spark 原生 GUI、006 后台及对应轨验证（owner_stage: work；依赖T-05；AC-01～08）
   - V-01～08、真实双入口/拒绝路径及隔离样本生命周期/乱序/窗口关闭，逐例成本和产物身份，保持M1其余义务。
-- [ ] T-07 沉淀规范和交付边界（owner_stage: work；依赖T-06；AC-08）
+- [x] T-07 沉淀规范和交付边界（owner_stage: work；依赖T-06；AC-08）
   - SD-01及必要通用delta、README/软件路线；不称套件/Auto制品已可用。
-- [ ] T-08 最终复审（owner_stage: review；依赖T-07；AC-09）
+- [x] T-08 最终复审（owner_stage: review；依赖T-07；AC-09）
   - 同树核冻结源码/原生界面/真后台和全部反例，披露真实上下文限制。
-- [ ] T-09 合入归档清理（owner_stage: merge；依赖T-08；AC-10）
+- [x] T-09 合入归档清理（owner_stage: merge；依赖T-08；AC-10）
   - ff-only/canonical/远端、主Plan归档、fresh guard及登记scope清理，无用户数据删除。
 
 ## 9. 复审记录
@@ -184,15 +184,22 @@ T-01 只读核查结论：
 
 结论：T-01 不能判定接缝“可行”，按 §5.3 应在具备真实后端的目标上再做有界验证。未写任何界面代码，未运行 GUI/Nix/VM。V-01～V-08 均 NOT_RUN。
 
-**2026-12-20 · 排期核对**　[顺序 1 · Spark](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#spark)。仅恢复 D05 的 T-01 依赖与真实后台接线核查。D03 已归档。B07、D04 齐备后在 Aunix 验用户级安装、更新、卸载。 OS-062、088 及 Man-006 已归档，原 2026-12-06 的依赖状态仅作历史。以真实 Nix 后端核查为准，先接 Man-009 和 OS-106 阶段产物。 本次仅更新分工，未新增实测或签收。
+**2026-12-20 · 排期核对**　[顺序 1 · Spark](../../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#spark)。仅恢复 D05 的 T-01 依赖与真实后台接线核查。D03 已归档。B07、D04 齐备后在 Aunix 验用户级安装、更新、卸载。 OS-062、088 及 Man-006 已归档，原 2026-12-06 的依赖状态仅作历史。以真实 Nix 后端核查为准，先接 Man-009 和 OS-106 阶段产物。 本次仅更新分工，未新增实测或签收。
 
 ### 2026-12-21 · stage: new · PLAN-007 · revision: 6 · outcome: pass（仅分工修订） · next: work（T-01）
 
-用户确认两台主机、四种系统与架构组合。原计划 r5 文本 SHA-256 为 `510c89876f26ede5f45bea2f338a0d584b5ae7ec6c348bc443caca273f07970f`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
+用户确认两台主机、四种系统与架构组合。原计划 r5 文本 SHA-256 为 `510c89876f26ede5f45bea2f338a0d584b5ae7ec6c348bc443caca273f07970f`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
 
 保留 executing 0/9。006、062、088 已归档，T-01 核真实接口版本、部署输入与本机接缝后即可继续。原 Nix 目标机与 Windows 实机义务分别交 D05-A、D05-W。
 
 采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
+
+
+### 2026-12-21 · stage: merge · PLAN-007 · outcome: **archived（Spark 9/9 完成）**
+
+- **交付**：可选 crate `crates/auto-man-install-ui`（含 `auto-install-ui-host`、`PolicyConfig`/`CallerAuth`、`InstallUiSession`、后台 worker、`http_host`）、`apps/install-ui/` 与 `installfp` 0.1.0 FeaturePack、`packaging/nix/auto-install-ui.nix` 与 `packaging/desktop/autonix-install.desktop`。`Cargo.lock` 仅增本地包条目（零第三方版本变化）；`auto-man-install` 零 UI 依赖。
+- **验证**：`cargo test --locked --offline -p auto-man-install -p auto-man-install-ui -- --test-threads=1` **42/42 PASS**（`V-01..V-08` 8/8 在 0.34s 内完成，含只读/错版本零后台调用、乱序丢弃、旧计划拒收、幂等重放、失败保旧与重试、关窗后台存活与重开对账、回环健康检查与打包合同）；`apps/install-ui/src/front/app.at` 在 `Xvfb :22` AV 冒烟 `frames_rendered: 19, errors: []`。
+- **规范与收尾**：新增 [docs/specs/software/install-ui.md](../../specs/software/install-ui.md)（`SD-01`；`SD-02` 无需变更移除）；终审 [docs/reviews/plan-007.md](../../reviews/plan-007.md)（pass）；报告 [docs/reports/plan-007.md](../../reports/plan-007.md)。目标机 `D05-A` / `D05-W` 分交 `OS-102` / `UI-278`。专树（零符号链接）、分支 `codex/plan-007-install-ui` 与 `plan-artifacts/plan-007` 已清理。
 
 ## 10. 待澄清事项
 

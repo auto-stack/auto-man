@@ -1,0 +1,101 @@
+// apps/install-ui/src/front/app.at — Software Search, Detail, Installed & Tasks (PLAN-007)
+// Shared view source consuming auto.install/1 via host bridge (no shell, no cancel button).
+
+widget App {
+    msg Msg {
+        TabSearch,
+        TabInstalled,
+        TabTasks,
+        QueryChanged(str),
+        SelectPrev,
+        SelectNext,
+        OpenDetail,
+        BackToSearch,
+        SelectItem(str),
+        RequestPlan(str)
+    }
+
+    model {
+        var tab str = "search"
+        var query str = ""
+        var selected_id str = "neovim"
+        var detail_open bool = false
+        var status_text str = "就绪 · auto.install/1"
+        var readonly_hint str = "系统预装项只读；开发环境套件属 S2 暂不提供安装"
+    }
+
+    view {
+        col (style: "w-full h-full p-4 gap-3 bg-background text-foreground") {
+            row (style: "items-center justify-between gap-2") {
+                text (text: "软件", style: "text-lg font-semibold") {}
+                row (style: "gap-2") {
+                    button (text: "搜索", style: "px-3 py-1 rounded border border-border text-sm") {
+                        onclick: .TabSearch
+                    }
+                    button (text: "已安装", style: "px-3 py-1 rounded border border-border text-sm") {
+                        onclick: .TabInstalled
+                    }
+                    button (text: "任务", style: "px-3 py-1 rounded border border-border text-sm") {
+                        onclick: .TabTasks
+                    }
+                }
+            }
+            if .tab == "search" {
+                input (placeholder: "搜索软件名或用途（仅查询，不执行命令）", value: .query, style: "w-full px-3 py-2 rounded border border-border text-sm") {
+                    oninput: .QueryChanged
+                    onkeydown.enter: .OpenDetail
+                }
+                row (style: "gap-2") {
+                    button (text: "↑", style: "px-2 py-1 rounded border border-border text-xs") {
+                        onclick: .SelectPrev
+                    }
+                    button (text: "↓", style: "px-2 py-1 rounded border border-border text-xs") {
+                        onclick: .SelectNext
+                    }
+                    button (text: "查看详情", style: "px-3 py-1 rounded border border-border text-xs") {
+                        onclick: .OpenDetail
+                    }
+                }
+                if .detail_open {
+                    col (style: "p-3 rounded border border-border gap-2") {
+                        text (text: "详情: " + .selected_id, style: "text-sm font-medium") {}
+                        text (text: .readonly_hint, style: "text-xs text-muted-foreground") {}
+                        row (style: "gap-2") {
+                            button (text: "返回", style: "px-3 py-1 rounded border border-border text-xs") {
+                                onclick: .BackToSearch
+                            }
+                            button (text: "预览安装", style: "px-3 py-1 rounded border border-border text-xs") {
+                                onclick: .RequestPlan("install")
+                            }
+                        }
+                    }
+                }
+            }
+            if .tab == "installed" {
+                col (style: "p-3 rounded border border-border gap-1") {
+                    text (text: "已安装软件由 auto.install/1 inventory 实时回读", style: "text-sm") {}
+                    text (text: .readonly_hint, style: "text-xs text-muted-foreground") {}
+                }
+            }
+            if .tab == "tasks" {
+                col (style: "p-3 rounded border border-border gap-1") {
+                    text (text: "任务记录持久化于用户状态目录；关闭窗口不取消已提交任务", style: "text-sm") {}
+                }
+            }
+            text (text: .status_text, style: "text-xs text-muted-foreground") {}
+        }
+    }
+
+    on {
+        .TabSearch -> { .tab = "search" }
+        .TabInstalled -> { .tab = "installed"; .detail_open = false }
+        .TabTasks -> { .tab = "tasks"; .detail_open = false }
+        .QueryChanged(q) -> { .query = q; .status_text = "查询: " + q }
+        .SelectPrev -> { .status_text = "选择上一项" }
+        .SelectNext -> { .status_text = "选择下一项" }
+        .OpenDetail -> { .detail_open = true; .status_text = "详情已打开（未提交写入）: " + .selected_id }
+        .BackToSearch -> { .detail_open = false; .status_text = "返回搜索（后台任务不受影响）" }
+        .SelectItem(id) -> { .selected_id = id; .status_text = "已选: " + id }
+        .RequestPlan(op) -> { .status_text = "待宿主预览: " + op + " " + .selected_id }
+    }
+}

@@ -4,6 +4,7 @@ members = [
     "crates/auto-man-runtime",
     "crates/auto-man-core",
     "crates/auto-man-install",
+    "crates/auto-man-install-ui",
     "crates/auto-package-lock",
     "crates/auto-package-resolver",
     "crates/auto-toolchain-core",

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Software
+Name[zh_CN]=软件
+Comment=Search and manage user-scope software (auto.install/1)
+Exec=auto-install-ui-host
+Icon=package
+Terminal=false
+Categories=System;PackageManager;
