@@ -13,7 +13,11 @@ use auto_man_install::provider::nix::{NixProvider, PROVIDER_ID};
 use auto_man_install::provider::InstallProvider as _;
 use auto_man_install::service::InstallService;
 
-const HOST: &str = env!("CARGO_BIN_EXE_fake-host");
+fn host_bin() -> PathBuf {
+    std::env::var_os("AUTO_INSTALL_TEST_FAKE_HOST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_fake-host")))
+}
 const CATALOG: &str = r#"{
   "schema": "auto-install-catalog/1",
   "revision": "r1",
@@ -42,7 +46,7 @@ fn setup() -> Setup {
     std::fs::write(dir.path().join("system.json"), r#"[{"pname":"neovim","version":"0.10.8"}]"#).unwrap();
     let profile = dir.path().join("state").join("profile");
     let nix = NixProvider {
-        nix: PathBuf::from(HOST),
+        nix: host_bin(),
         profile: profile.clone(),
         system_packages: Some(dir.path().join("system.json")),
     };
@@ -274,7 +278,7 @@ fn nix_queue_is_bound_to_the_original_empty_profile() {
         s._dir.path().join("state"),
         s._dir.path().join("catalog.json"),
         vec![Box::new(NixProvider {
-            nix: PathBuf::from(HOST),
+            nix: host_bin(),
             profile: other.clone(),
             system_packages: None,
         })],
