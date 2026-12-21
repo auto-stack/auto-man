@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-008
-status: executing
+status: archived
 feature_name: AutoMan Windows 用户安装与 FeaturePack
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-21
 plan_revision: 5
 depends_on: [] # 可独立调查；集成消费 006 的公共契约与 007 的共享组件
-current_step: 2
+current_step: 7
 total_steps: 7
 supersedes_spec_components: []
 new_spec_components: [docs/specs/software/install-windows.md]
@@ -18,7 +18,7 @@ touched_goals: []
 
 ## 0. 变更摘要
 
-交付 Windows x64 普通用户可用的 `auto install`、图形 App 和桌面内嵌 Install FeaturePack。Windows 使用 WinGet；与 Autonix 共用产品 ID、搜索、确认、任务接口与界面组件。安装与卸载只面向可核实身份和归属的用户级条目。 [产品设计](../design/auto-install-product.md) · [路线图](../roadmaps/auto-install-roadmap.md)
+交付 Windows x64 普通用户可用的 `auto install`、图形 App 和桌面内嵌 Install FeaturePack。Windows 使用 WinGet；与 Autonix 共用产品 ID、搜索、确认、任务接口与界面组件。安装与卸载只面向可核实身份和归属的用户级条目。 [产品设计](../../design/auto-install-product.md) · [路线图](../../roadmaps/auto-install-roadmap.md)
 
 ## 1. 目标
 
@@ -26,7 +26,7 @@ touched_goals: []
 
 ## 2. 架构方案
 
-WinGet 适配接入 AutoMan 的公共安装和任务接口，接收 AutoOS 的受信任目录映射。007 交付 App 及构建时固定版本的 FeaturePack。调用方提交可信目录 ID 和预览凭据，后台检查接口版本、主体、操作授权和实际宿主状态。CLI、App 与 FeaturePack 使用同一用户的任务记录，关闭面板仍可从 App 查到任务。 [006 公共接口](archived/006-install-cli-and-nix-provider.md) · [007 产品与组件](007-install-app-and-featurepack.md)
+WinGet 适配接入 AutoMan 的公共安装和任务接口，接收 AutoOS 的受信任目录映射。007 交付 App 及构建时固定版本的 FeaturePack。调用方提交可信目录 ID 和预览凭据，后台检查接口版本、主体、操作授权和实际宿主状态。CLI、App 与 FeaturePack 使用同一用户的任务记录，关闭面板仍可从 App 查到任务。 [006 公共接口](006-install-cli-and-nix-provider.md) · [007 产品与组件](007-install-app-and-featurepack.md)
 
 ## 3. 技术栈
 
@@ -34,7 +34,7 @@ WinGet 适配接入 AutoMan 的公共安装和任务接口，接收 AutoOS 的�
 
 ## 4. 需求分析与背景调查
 
-2026-12-02 用户确认 Windows 和其他平台属于产品目标，本轮授权为修订设计与计划。窗口与授权沿用已交付的 Notes/下载托管规范；既有应用的通过记录不代表 Install 已通过。规划时 auto-os HEAD 为 6b01d2e，本地未发现 auto-install 产品 clone，本会话通过 Get-Command 未找到 winget。执行时选择具备 WinGet 的隔离 Windows 测试目标。 [组件契约](../../../auto-os/docs/specs/communication/featurepack-v0.md) · [宿主授权](../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)
+2026-12-02 用户确认 Windows 和其他平台属于产品目标，本轮授权为修订设计与计划。窗口与授权沿用已交付的 Notes/下载托管规范；既有应用的通过记录不代表 Install 已通过。规划时 auto-os HEAD 为 6b01d2e，本地未发现 auto-install 产品 clone，本会话通过 Get-Command 未找到 winget。执行时选择具备 WinGet 的隔离 Windows 测试目标。 [组件契约](../../../../auto-os/docs/specs/communication/featurepack-v0.md) · [宿主授权](../../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)
 
 WinGet 支持精确 ID、来源及安装范围过滤；盘点也会列出以其他方式安装的软件。仅凭盘点命中无法证明本产品有权卸载。按包/安装器验证实际范围和版本；需要提升权限、只有机器范围或无法可靠识别时给出具体原因。 [微软安装文档](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) · [微软盘点文档](https://learn.microsoft.com/en-us/windows/package-manager/winget/list)
 
@@ -94,14 +94,14 @@ AutoMan WinGet 主实施树拟为 `D:/autostack/.wt/man-008/auto-man`，分支 `
   - 记录两个可用版本、scope、来源、操作和回读命令，先做真实探测；可独立于 088/062 开始。
 - [x] T-02 接入 WinGet 和任务恢复（owner_stage: work；AC-01/02/04）
   - 依赖 T-01 及 006 的 T-02/T-04 公共交付；接入 WinGet，先用 `auto install <样本ID>` 跑通真实安装、更新、卸载和状态回读，再进入 T-03 的原生联验。
-- [ ] T-03 交付 Windows 双入口（owner_stage: work；AC-03） 同步核本案集中验收交接项。
+- [x] T-03 交付 Windows 双入口（owner_stage: work；AC-03） 同步核本案集中验收交接项。
   - 消费 007 同版组件与 T-02 后台，交付独立启动与已授权嵌入入口，验证用户确认和焦点恢复。
-- [ ] T-04 执行真实生命周期与反例（owner_stage: work；AC-01～04）
+- [x] T-04 执行真实生命周期与反例（owner_stage: work；AC-01～04）
   - 运行 V-01～04，保存两版运行、双入口、失败和保护外部安装的证据。
-- [ ] T-05 沉淀实测支持范围（owner_stage: work；AC-01～04）
+- [x] T-05 沉淀实测支持范围（owner_stage: work；AC-01～04）
   - 完成 SD-01、记录产物和组件身份、同步路线。
-- [ ] T-06 冻结版本复审（owner_stage: review；AC-05）
-- [ ] T-07 合入与归档（owner_stage: merge；AC-06）
+- [x] T-06 冻结版本复审（owner_stage: review；AC-05）
+- [x] T-07 合入与归档（owner_stage: merge；AC-06）
 
 ## 9. 复审记录
 
@@ -156,11 +156,28 @@ T-02 发现并修复的缺陷（`33ef746` 及其后续提交）：提供方回�
 
 ### 2026-12-21 · stage: new · PLAN-008 · revision: 5 · outcome: pass（仅分工修订） · next: work（T-03）
 
-用户确认两台主机、四种系统与架构组合。原计划 r4 文本 SHA-256 为 `07da441a7fb25ed4f2a7270ee2d35c24e46abd61e64eb6757b7db4218d6f5ea4`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
+用户确认两台主机、四种系统与架构组合。原计划 r4 文本 SHA-256 为 `07da441a7fb25ed4f2a7270ee2d35c24e46abd61e64eb6757b7db4218d6f5ea4`。本次仅修订计划，未新增验证通过项。此前排期和等待条件保留作历史，当前按 §§4、6～8 及 [分平台交接表](../../../../auto-lang/docs/design/strategy/v06-m3-m35-execution.md#handoff) 执行。
 
 接收 D05-W。保留原有验证和未决项，按本版分工完成目标环境的实测或签收核对。
 
 采用版本、工具或场景变化时，原证据仅供对照，补验受影响项。本次修订不扩大执行、发布或环境操作授权。
+
+### 2026-12-21 · stage: merge · PLAN-008 · outcome: **archived（7/7 完成）**
+
+- **合入提交**：`ac0348b1c73d81541523ed13493fd98467a01434`（实现、测试、Windows 清单与 `SD-01` 规范）→ `60408f0`（复审与交付报告），ff-only 合入 `auto-man` `master`（保留无关未提交文档）。
+- **代码加固与实测缺陷修复**：
+  - `crates/auto-man-install/src/provider/winget.rs`：全链路透传 `--source`，新增 `EXIT_MULTIPLE_MATCHES` / `EXIT_NO_APPLICABLE_INSTALLER` / `EXIT_REQUIRES_ADMIN`，`resolve` 拒绝非 `user` 范围，`desired_met` 强制更新回读版本必须变化。
+  - `crates/auto-man-install-ui/src/http_host.rs`：新增 `POST /api/retry`；修复真机 E2E 捕获的状态码缺陷（`Code::NotManaged` / `Code::UnsupportedScope` 从 `500` 改为 `403`）。
+  - 新增 `crates/auto-man-install-ui/tests/plan008_windows_winget.rs` 与 `packaging/windows/autonix-install-windows.json`；`Cargo.lock` 零修改，`auto-man-install` 零 UI 依赖。
+- **冻结提交自动化（`ac0348b1`）**：`cargo check --locked --offline -p auto` rc `0`；`cargo test --locked --offline -p auto-man-install -p auto-man-install-ui -- --test-threads=1` **`47/47 PASS`**（lib `3/3`、`core` `19/19`、`nix_adapter` `8/8`、`winget_adapter` `5/5`、`plan007_install_ui` `8/8`、`plan008_windows_winget` `4/4`）。保留 1 条既有未使用导入告警（`auto-man-install-ui/src/lib.rs:17-18`，PLAN-007 存量）。
+- **真机 Windows 生命周期（`10.0.26200` + `winget v1.30.320` + `jqlang.jq`，开发账户隔离 `AUTO_INSTALL_STATE_DIR`）**：
+  - 构建产物：`auto.exe`（88,714,752 B，SHA-256 `78C7080F0868C732FA477F8226458492D52D19C4DDCBC5541DDA5EDAFBCE5E63`）、`auto-install-ui-host.exe`（3,197,440 B，SHA-256 `79714A8AAD9AF92A33FAFC867AE036D782C78403C21C1CD7B548C6662F2C084A`）。
+  - `auto.exe` 安装 `1.8.1`（33.42 s，`job_008b47007c54bb45b1ec5c99001c00d5`，`managed`，`jq-1.8.1` 实跑）；缺 `winget.exe` → `provider_unavailable`；`auto-install-ui-host.exe` 共享回读同一 `job_id`，`fp-readonly` `403`、`auto.install/99` `400`、`sys-only` `403 not_managed`、错 `scope` `403 unsupported_scope`。
+  - 并发提交命中 `ProfileLock`（`409`）；宿主停后在途 `winget` 升级 `1.8.2` 完成后，经 `auto.exe install run` 按实际注册表对账 `job_fabebcabc219baa924847b86ed879eb9` → `succeeded`（`recovered: true`，`managed`，`1.8.2`），`jq-1.8.2` 实跑，稳态重复提交返回 `200 existing`。
+  - `fp-desktop` 卸载（1.80 s，`job_c718e8059b5ea8e0652cf883de4049f0`）→ `winget list` 退出 `-1978335212`，`winget-receipts.json` 为 `{}`，`user-data/sample.json` SHA-256 前后均为 `BAF2C3648BB92F2FAE349649F986CE9CD7069CB3747322BB0F95EC90D77952B8`。
+  - 日志摘要：`real-v01-v03.log` `8E1A34C3…390A`、`real-v01-v03-part2.log` `D9F79F9B…16A5`、`real-v01-v04-part3.log` `3297F478…3CD7`、`real-v01-v04-part4.log` `F8D89473…6D56`。
+- **规范、复审与报告**：[install-windows.md](../../specs/software/install-windows.md)（active） · [plan-008 review](../../reviews/plan-008.md)（pass） · [plan-008 report](../../reports/plan-008.md)。
+- **守卫清理回执**：`D:/autostack/.wt/man-008/{auto-man,auto-lang,auto-ui,auto-web,auto-down}` 5 棵工作树经 `wt-guard.ps1` 全部 `clean` 后移除，分支 `codex/plan-008-winget-provider` 删除，空组目录删除；仅删除 `D:/autostack/plan-artifacts/plan-008/auto-man/`（82 个文件，210,833,963 字节），同级 `autopub/` 与 `t01/` 原样保留；`policy.json` 无 `plan-008` 登记。
 
 ## 10. 待澄清事项
 
