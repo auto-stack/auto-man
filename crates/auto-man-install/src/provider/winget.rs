@@ -30,7 +30,20 @@ pub const PROVIDER_ID: &str = "winget";
 /// measured on the target: the full WinGet HRESULT (seen from a real
 /// process) and the low byte shells report.
 pub const EXIT_NO_MATCH: [i32; 3] = [-1978335212, -1978335189, 20];
+/// `winget` exit code when more than one package/source matches the query.
+pub const EXIT_MULTIPLE_MATCHES: i32 = -1978335211;
+/// `winget` exit code when no applicable installer exists for the target scope/arch.
+pub const EXIT_NO_APPLICABLE_INSTALLER: i32 = -1978335216;
+/// `winget` exit code when the installer requires elevation / admin rights.
+pub const EXIT_REQUIRES_ADMIN: i32 = -1978335190;
 const RECEIPTS_FILE: &str = "winget-receipts.json";
+
+fn append_source_arg<'a>(args: &mut Vec<&'a str>, source: Option<&'a str>) {
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--source");
+        args.push(src);
+    }
+}
 
 /// Where the uninstall registry is read from: the real registry (`reg.exe`)
 /// or, for tests, a JSON file with the same shape.
@@ -160,14 +173,19 @@ impl WingetProvider {
     /// Entry for a package this adapter installed, when its registry key
     /// still exists. Reported as external ownership; the core promotes it
     /// from its own successful task records.
-    fn receipt_entry(&self, arp: &Arp, receipts: &Receipts, package_id: &str) -> Option<InstalledEntry> {
+    fn receipt_entry(&self, arp: &Arp, receipts: &Receipts, package_id: &str, source: Option<&str>) -> Option<InstalledEntry> {
         let receipt = receipts.packages.get(package_id)?;
         let entry = arp.user.get(receipt.arp_key.strip_prefix("HKCU\\")?)?;
+        let source = source
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("winget")
+            .to_string();
         Some(InstalledEntry {
             package: ProviderRef {
                 provider: PROVIDER_ID.to_string(),
                 package_id: package_id.to_string(),
-                source: Some("winget".to_string()),
+                source: Some(source),
                 scope: Scope::User,
             },
             catalog_id: None,
@@ -180,11 +198,19 @@ impl WingetProvider {
 
     /// Whether the host manager reports `package_id` installed in the user
     /// scope. Only the exit code is trusted.
-    fn listed_in_user_scope(&self, package_id: &str) -> Result<bool> {
-        let out = self.winget(&["list", "--id", package_id, "-e", "--scope", "user", "--disable-interactivity"])?;
+    fn listed_in_user_scope(&self, package_id: &str, source: Option<&str>) -> Result<bool> {
+        let mut args = vec!["list", "--id", package_id, "-e", "--scope", "user"];
+        append_source_arg(&mut args, source);
+        args.push("--disable-interactivity");
+        let out = self.winget(&args)?;
         match out.exit_code {
             Some(0) => Ok(true),
             Some(code) if EXIT_NO_MATCH.contains(&code) => Ok(false),
+            Some(code) if code == EXIT_MULTIPLE_MATCHES => Err(InstallError::new(
+                Code::ReadFailed,
+                format!("`winget list` reported multiple matching sources/packages for `{package_id}` (ambiguous source)"),
+            )
+            .with_detail(serde_json::to_value(&out).unwrap_or(serde_json::Value::Null))),
             other => Err(InstallError::new(
                 Code::ReadFailed,
                 format!("`winget list` could not answer for `{package_id}` (exit {other:?})"),
@@ -213,7 +239,23 @@ impl WingetProvider {
 
     /// Versions the source offers, newest first (first line wins).
     pub fn available_versions(&self, package_id: &str) -> Result<Vec<String>> {
-        let out = self.winget(&["show", "--id", package_id, "-e", "--versions", "--disable-interactivity"])?;
+        self.available_versions_from_source(package_id, None)
+    }
+
+    /// Versions the specified source offers, newest first (first line wins).
+    pub fn available_versions_from_source(&self, package_id: &str, source: Option<&str>) -> Result<Vec<String>> {
+        let mut args = vec!["show", "--id", package_id, "-e"];
+        append_source_arg(&mut args, source);
+        args.push("--versions");
+        args.push("--disable-interactivity");
+        let out = self.winget(&args)?;
+        if out.exit_code == Some(EXIT_MULTIPLE_MATCHES) {
+            return Err(InstallError::new(
+                Code::InvalidArgument,
+                format!("`winget show --versions` matched multiple sources/packages for `{package_id}` (ambiguous source)"),
+            )
+            .with_detail(serde_json::to_value(&out).unwrap_or(serde_json::Value::Null)));
+        }
         if out.exit_code != Some(0) {
             return Err(InstallError::new(
                 Code::ReadFailed,
@@ -240,7 +282,12 @@ impl WingetProvider {
     }
 
     fn observe_with(&self, arp: &Arp, receipts: &Receipts, mapping: &Mapping) -> Result<Observation> {
-        if let Some(mut entry) = self.receipt_entry(arp, receipts, &mapping.package_id) {
+        let source = mapping
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(mut entry) = self.receipt_entry(arp, receipts, &mapping.package_id, source) {
             let receipt = &receipts.packages[&mapping.package_id];
             let raw = arp.user.get(receipt.arp_key.strip_prefix("HKCU\\").ok_or_else(|| {
                 InstallError::new(Code::CorruptState, format!("receipt of `{}` names no HKCU key", mapping.package_id))
@@ -256,12 +303,12 @@ impl WingetProvider {
             entry.actions = mapping.support.actions();
             return Ok(Observation { state_token: token, installed: Some(entry) });
         }
-        let present = self.listed_in_user_scope(&mapping.package_id)?;
+        let present = self.listed_in_user_scope(&mapping.package_id, source)?;
         let installed = present.then(|| InstalledEntry {
             package: ProviderRef {
                 provider: PROVIDER_ID.to_string(),
                 package_id: mapping.package_id.clone(),
-                source: Some("winget".to_string()),
+                source: Some(source.unwrap_or("winget").to_string()),
                 scope: Scope::User,
             },
             catalog_id: None,
@@ -312,7 +359,7 @@ impl InstallProvider for WingetProvider {
         let mut entries: Vec<InstalledEntry> = Vec::new();
         for (key, e) in &arp.user {
             if let Some((id, _)) = receipts.packages.iter().find(|(_, r)| r.arp_key == format!("HKCU\\{key}")) {
-                if let Some(entry) = self.receipt_entry(&arp, &receipts, id) {
+                if let Some(entry) = self.receipt_entry(&arp, &receipts, id, None) {
                     entries.push(entry);
                     continue;
                 }
@@ -343,7 +390,7 @@ impl InstallProvider for WingetProvider {
                     package: ProviderRef {
                         provider: PROVIDER_ID.to_string(),
                         package_id: m.package_id.clone(),
-                        source: Some("winget".to_string()),
+                        source: m.source.clone().or_else(|| Some("winget".to_string())),
                         scope: m.scope,
                     },
                     catalog_id: None,
@@ -357,9 +404,17 @@ impl InstallProvider for WingetProvider {
     }
 
     fn resolve(&self, op: Op, mapping: &Mapping, observed: &Observation) -> Result<Resolution> {
+        if mapping.scope != Scope::User {
+            return Err(InstallError::new(
+                Code::UnsupportedScope,
+                format!("WinGet adapter writes user scope only, not `{}`", mapping.scope.as_str()),
+            ));
+        }
         let target = match (&mapping.version, op) {
             (Some(pinned), Op::Install) => pinned.clone(),
-            _ => self.available_versions(&mapping.package_id)?.remove(0),
+            _ => self
+                .available_versions_from_source(&mapping.package_id, mapping.source.as_deref())?
+                .remove(0),
         };
         if op == Op::Update {
             let current = observed.installed.as_ref().and_then(|i| i.version.clone());
@@ -383,16 +438,28 @@ impl InstallProvider for WingetProvider {
         let before = self.read_arp()?;
         let receipts = self.read_receipts()?;
         let previous = receipts.packages.get(id).cloned();
+        let source = task.target.source.as_deref();
         let outcome = match task.op {
-            Op::Uninstall => self.winget_write(&[
-                "uninstall", "--id", id, "-e", "--scope", "user", "--silent", "--disable-interactivity",
-            ]),
+            Op::Uninstall => {
+                let mut args = vec!["uninstall", "--id", id, "-e", "--scope", "user"];
+                append_source_arg(&mut args, source);
+                args.push("--silent");
+                args.push("--disable-interactivity");
+                self.winget_write(&args)
+            }
             Op::Install | Op::Update => {
                 let version = resolution.target_version.clone().unwrap_or_default();
-                self.winget_write(&[
-                    "install", "--id", id, "-e", "--scope", "user", "--version", &version, "--silent",
-                    "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity",
-                ])
+                let mut args = vec!["install", "--id", id, "-e", "--scope", "user"];
+                append_source_arg(&mut args, source);
+                args.extend([
+                    "--version",
+                    &version,
+                    "--silent",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ]);
+                self.winget_write(&args)
             }
         }?;
         if outcome.exit_code != Some(0) {
@@ -443,7 +510,20 @@ impl InstallProvider for WingetProvider {
         match task.op {
             Op::Uninstall => installed.is_none(),
             // Success needs a receipt: the entry must be one this adapter owns.
-            Op::Install | Op::Update => installed.is_some_and(|i| !i.actions.is_empty()),
+            Op::Install => installed.is_some_and(|i| !i.actions.is_empty()),
+            // An update must also move the read-back registry version off the previous version.
+            Op::Update => installed.is_some_and(|i| {
+                if i.actions.is_empty() {
+                    return false;
+                }
+                match (
+                    task.before.as_ref().and_then(|b| b.version.as_deref()),
+                    i.version.as_deref(),
+                ) {
+                    (Some(before_v), Some(after_v)) => before_v != after_v,
+                    _ => true,
+                }
+            }),
         }
     }
 }

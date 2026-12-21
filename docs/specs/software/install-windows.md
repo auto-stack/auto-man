@@ -1,85 +1,77 @@
 # Windows 安装（WinGet 用户范围）（install-windows）
 
-> PLAN-008 T-01/T-02 交付合同（r1）。Windows x64 普通用户的 `auto install`
-> 适配与回读规则。分类：behavior ｜ 状态：proposed（适配与只读回读已实现并在
-> 目标机只读验证；真实安装/升级/卸载样本与图形双入口未验收，见 §7）｜
-> 来源计划：[PLAN-008](../../plans/008-install-windows-winget.md)
-> 上位合同：[install-provider](install-provider.md)
+> PLAN-008 SD-01 交付合同（r2，2026-12-21）。Windows x64 普通用户的 `auto install`
+> 适配、双入口宿主与回读规则。分类：behavior ｜ 状态：**active（as-built @ PLAN-008，2026-12-21）**｜
+> 来源计划：[PLAN-008](../../plans/archived/008-install-windows-winget.md)
+> 上位合同：[install-provider](install-provider.md) · [install-ui](install-ui.md)
 
-实现：`crates/auto-man-install/src/provider/winget.rs`、`registry_win.rs`。
+实现：`crates/auto-man-install/src/provider/winget.rs`、`registry_win.rs`、`crates/auto-man-install-ui/src/{lib.rs,http_host.rs,main.rs}`、Windows 入口清单 `packaging/windows/autonix-install-windows.json`。
 
-## 1. 目标机实测（2026-12-06，Windows 10.0.26200，App Installer 1.29.380）
+## 1. 目标机实测（Windows 10.0.26200；App Installer 1.29.380 → 1.30.320）
 
 | 接口 | 实测结果 | 结论 |
 |---|---|---|
-| 管理 API `Microsoft.Management.Deployment`（`windows-bindgen` 生成绑定，Rust 进程激活） | `PackageManager` 激活失败 `0x80040154 没有注册类` | 未打包进程（`auto.exe`）不可用 |
+| 管理 API `Microsoft.Management.Deployment`（Rust 进程激活） | `PackageManager` 激活失败 `0x80040154 没有注册类` | 未打包进程（`auto.exe`）不可用 |
 | `winget list --output json` | 参数不被识别 | CLI 无 JSON 输出 |
-| `winget export -o f.json` | 有 `PackageIdentifier` 的 JSON，但无版本/范围，耗时 38.8 s 且联网 | 不用于回读 |
-| `winget list --id X -e --scope user` | 命中退出 0；未命中退出 **-1978335212（0x8A150014）** | 只信退出码；shell 里看到的 20 是取模结果 |
+| `winget export -o f.json` | 无版本/范围，耗时 38.8 s 且联网 | 不用于回读 |
+| `winget list --id X -e --scope user [--source S]` | 命中退出 0；未命中退出 **-1978335212（0x8A150014）**；多源歧义退出 **-1978335211（0x8A150015）** | 只信退出码；多匹配报 `read_failed`（歧义），不当作未装 |
 | `winget list`（无过滤） | 本地化表格，一次约 1.5 s | 包 ID 是整词，按词匹配不按列 |
-| `winget show --id X -e --versions` | 单列版本、最新在前，约 1 s | 用于取目标版本 |
-| 卸载注册表 HKCU / HKLM / WOW6432Node | 386 项（36 / 350），有名称、版本、发布者、位置；无包 ID | 回读来源，Win32 API 读取 0.10 s |
-| `reg.exe query … /s` | 间歇性卡住 30 s 以上，控制台代码页使中文名乱码 | 不使用 |
+| `winget show --id X -e [--source S] --versions` | 单列版本、最新在前，约 1 s | 用于取目标版本；多源歧义返回 `invalid_argument` |
+| 卸载注册表 HKCU / HKLM / WOW6432Node | 有名称、版本、发布者、位置；无包 ID | 回读来源，Win32 API 读取 0.10 s |
+| `reg.exe query … /s` | 间歇性卡住 30 s 以上且中文乱码 | 不使用 |
 
-## 2. 身份与归属
+## 2. 身份、来源绑定与归属
 
-WinGet 的 CLI 与注册表都不带可关联的结构化包身份，所以归属由本适配的
-**凭据（receipt）**证明：
+WinGet 的 CLI 与注册表都不带可关联的结构化包身份，归属由本适配的**凭据（receipt）**证明：
 
-- 用户范围安装成功后，对比装前/装后的 HKCU 卸载项。**恰好一个新键**出现
-  才把它记为该包的凭据（`winget-receipts.json`：注册表键、目标版本、更新前
-  版本）。零个或多个新键且无既有凭据 → 不记凭据，任务判为失败（宿主退出 0
-  也不算成功）。
-- 凭据键仍存在 → 该包可读回版本，核心再依据自身成功任务记录开放
-  update/uninstall。卸载成功即移除凭据。
-- 没有凭据的条目一律只读：注册表项以 `arp:<键>` / `arp-machine:<键>` 列出，
-  归属 `external`；`winget list` 能见到但无凭据的包同样只读
-  （`not_managed`）。
-- 预览与提交都用 `winget list --id X -e --scope user` 精确复核；目录视图的
-  “已安装”是一次 `winget list` 的词匹配，仅作提示。
+- 目录映射声明 `source` 时，`list`、`show --versions`、`install`、`update`、`uninstall` 全链路显式透传 `--source <S>`，防止同名异源歧义。
+- `resolve` 显式拒绝 `scope != user`（`unsupported_scope`）；`install`/`update` 仅在用户范围执行，不提权。
+- 诊断 HRESULT 常量：`EXIT_NO_MATCH`（`-1978335212` / `-1978335189` / `20`）、`EXIT_MULTIPLE_MATCHES`（`-1978335211`）、`EXIT_NO_APPLICABLE_INSTALLER`（`-1978335216`）、`EXIT_REQUIRES_ADMIN`（`-1978335190`）。
+- 用户范围安装成功后，对比装前/装后的 HKCU 卸载项。**恰好一个新键**出现才记入 `winget-receipts.json`（`arp_key`、`target_version`、`previous_version`）；零个或多个新键且无既有凭据 → 不记凭据，任务判失败。
+- 没有凭据的条目一律只读：`arp:<键>` / `arp-machine:<键>` 归属 `external`；`winget list` 可见但无凭据的包同样只读（`not_managed`）。
 
-## 3. 写操作
+## 3. 写操作与更新判据
 
 全部为结构化 argv、无 shell、仅用户范围、不提权：
 
 ```text
-winget install   --id <包ID> -e --scope user --version <V> --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-winget uninstall --id <包ID> -e --scope user --silent --disable-interactivity
+winget install   --id <包ID> -e --scope user [--source <S>] --version <V> --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+winget uninstall --id <包ID> -e --scope user [--source <S>] --silent --disable-interactivity
 ```
 
-- 目标版本：目录映射的 `version`（固定）或 `show --versions` 的第一行。
-  已是该版本时 update 拒绝（`unsupported_action`）。
-- 更新 = 以新版本 install；回读要求凭据键的版本与更新前不同。
-- 接受包协议与源协议发生在用户确认那一步；无人确认不安装。
-- `winget list` 的其他退出码、`show` 失败、读取超过 30 s → `read_failed`，
-  不当作未安装。写操作上限 20 分钟。
-- 卸载走 WinGet；不承诺 Nix 式代际回退。保留用户数据。
+- 目标版本：目录固定 `version` 或 `show --versions` 首行；已是目标版本时 `update` 拒绝（`unsupported_action`）。
+- **更新回读硬判据**（`desired_met`）：除要求凭据键仍存在且可写外，当 `before` 含版本号时，回读注册表版本必须与更新前不同；宿主退出 0 但版本未变一律判 `failed`。
+- `winget list` 非未命中退出码、`show` 失败、读取超过 30 s → `read_failed`；写操作上限 20 分钟。
+- 卸载保留用户数据；不承诺 Nix 式代际回退。
 
-## 4. 回读
+## 4. 双入口、FeaturePack 与 HTTP 回环桥
 
-注册表经 Win32 API（`RegOpenKeyExW`/`RegEnumKeyExW`/`RegGetValueW`）读取
-三个视图的**直接子键**，只收有 `DisplayName` 的项；UTF-16 → 字符串，无
-子进程。`HKCU` = `user` 范围；两个 HKLM 视图 = `system` 范围、只读。
+- CLI（`auto.exe`）、独立应用宿主（`auto-install-ui-host.exe`）与内嵌 FeaturePack（`installfp` `0.1.0`，导出 `FpInstallSearch`）共享同一 `AUTO_INSTALL_STATE_DIR`、`AUTO_INSTALL_CATALOG`、`auto.install/1` 接口与任务 ID。
+- 所有回环请求携带 `interface_version` 与 `cred`，由 `PolicyConfig::authorize` 在接触 `InstallService` 前鉴权（错版本 `400`、未授权/只读 `403`、`not_managed`/`unsupported_scope` `403`、`profile_busy`/`state_changed`/`idempotency_conflict` `409`）。
+- 端点：`GET /api/health`、`GET /api/catalog`、`GET /api/inventory`、`GET /api/tasks`、`GET /api/tasks/:task_id`、`POST /api/plan`、`POST /api/submit`、`POST /api/retry`。
+- Windows 入口清单：`packaging/windows/autonix-install-windows.json`；`auto-man-install` 保持零 UI 依赖。
 
 ## 5. 中断与对账
 
-沿用 [install-provider §6](install-provider.md)：持有锁的 worker 先按实际
-状态结清遗留任务。Windows 上“实际状态”= 凭据键是否存在及其版本。
+沿用 [install-provider §6](install-provider.md)：持有 `profile.lock` 的 worker 先按实际 HKCU 凭据键与版本对账遗留任务。
 
-## 6. 测试锚点
+- 进行中 `install` 若凭据键存在 → 对账为 `succeeded`（`recovered: true`，`after.ownership: managed`）；若不存在 → `interrupted`（可重试）。
+- 进行中 `update` 若实际注册表版本等于计划版本 → `succeeded`（`recovered: true`）；若被外部改成其他版本 → `interrupted`，绝不误报成功。
+- 进行中 `uninstall` 若包仍存在 → `interrupted`，绝不自动重放卸载。
 
-- `cargo nextest run -p auto-man-install`：`tests/winget_adapter.rs` 用
-  `fake-host`（`FAKE_HOST_AS=winget`）和 JSON 注册表替身覆盖装/更新/卸载、
-  固定版本、外部项只读、身份不可证明/歧义不算成功、宿主失败、本机真实
-  注册表只读读取。
-- 真机只读：Core `auto install inventory`（386 项，0.10 s）、`catalog`、
-  `plan`（jq → 1.8.2）已在目标机执行，未安装任何软件。
+## 6. 测试锚点与实测记录
 
-## 7. 未交付边界
+- 自动化：`cargo test --locked --offline -p auto-man-install -p auto-man-install-ui -- --test-threads=1`（**47/47 PASS**）：
+  - `auto-man-install`：lib 3/3、`core` 19/19、`nix_adapter` 8/8、`winget_adapter` 5/5（含本机真实注册表读取）。
+  - `auto-man-install-ui`：`plan007_install_ui` `V-01..V-08` 8/8、`plan008_windows_winget` 4/4（缺失、仅机器、多源歧义、外部只读、过期预览、鉴权拒绝、双入口共享任务与焦点恢复、中断恢复/外部改版/不重放卸载、同版退出 0 判失败、Windows 入口清单）。
+- 真机生命周期（2026-12-21，`winget v1.30.320`，`jqlang.jq`）：
+  - `auto.exe` 安装 `1.8.1`（33.42 s，`jq-1.8.1` 实跑，`managed`，`--source winget`）。
+  - `auto-install-ui-host.exe` 共享回读同一 `job_id`，`fp-readonly` `403`、`auto.install/99` `400`、`sys-only` `403`、错 `scope` `403`、缺 `winget.exe` `provider_unavailable`。
+  - 并发提交命中 `ProfileLock` 保护（`409`）；宿主停止后在途 `winget` 升级 `1.8.2` 完成后，经 `auto.exe install run` 按实际注册表对账为 `succeeded`（`recovered: true`，`managed`，`1.8.2`）；`jq-1.8.2` 实跑；重放同幂等键返回 `200 existing`（同一 `job_id`）。
+  - `fp-desktop` 卸载（1.8 s）→ `winget list` 退出 `-1978335212`，`winget-receipts.json` 清空，`user-data/sample.json` SHA-256 逐字节一致。
 
-- 真实安装 → 运行 → 升级 → 卸载（V-01）与中断恢复（V-04）未执行：需在
-  隔离 Windows 测试账户内接受包协议并安装样本（候选 `jqlang.jq`，portable，
-  用户范围，有 1.8.1 / 1.8.2）。
-- 安装器需要提升权限、仅机器范围、或安装器不写 HKCU 卸载项的包：当前
-  表现为失败/不可写，尚未按原因分类（V-02 部分）。
-- 嵌入入口、同版组件与双入口一致性（AC-03）依赖 PLAN-007，未交付。
+## 7. 已知边界（诚实披露）
+
+- 真机验证在当前 Windows 开发账户（`10.0.26200`）隔离 `AUTO_INSTALL_STATE_DIR` 下执行，未新建独立本地测试账户；`jqlang.jq` 在验收前后均保持未安装状态。
+- WinGet 不承诺 Nix 式代际回退。
+- 不写入 HKCU 卸载注册表键的安装器仍按不可证明归属拒绝为失败/不可写。

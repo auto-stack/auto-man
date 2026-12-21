@@ -30,6 +30,13 @@ struct SubmitBody {
     idempotency_key: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct RetryBody {
+    interface_version: String,
+    cred: String,
+    task_id: String,
+}
+
 pub async fn serve(listener: TcpListener, session: Arc<InstallUiSession>) -> std::io::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
@@ -133,6 +140,16 @@ async fn handle_conn(mut stream: TcpStream, session: Arc<InstallUiSession>) -> s
             }
             Err(e) => write_err(&mut stream, InstallError::new(Code::InvalidArgument, e.to_string())).await,
         },
+        ("POST", "/api/retry") => match serde_json::from_str::<RetryBody>(body) {
+            Ok(b) => {
+                let auth = CallerAuth {
+                    interface_version: b.interface_version,
+                    cred: b.cred,
+                };
+                reply_result(&mut stream, session.retry_task(&auth, &b.task_id)).await
+            }
+            Err(e) => write_err(&mut stream, InstallError::new(Code::InvalidArgument, e.to_string())).await,
+        },
         _ => write_json(&mut stream, 404, json!({"error": "not found"})).await,
     }
 }
@@ -151,7 +168,7 @@ async fn write_err(stream: &mut TcpStream, err: InstallError) -> std::io::Result
     let status = match err.code {
         Code::InvalidSchema | Code::InvalidArgument => 400,
         Code::UnknownId | Code::TaskUnknown | Code::PlanUnknown => 404,
-        Code::UnsupportedAction => 403,
+        Code::UnsupportedAction | Code::NotManaged | Code::UnsupportedScope => 403,
         Code::StateChanged | Code::IdempotencyConflict | Code::ProfileBusy => 409,
         _ => 500,
     };

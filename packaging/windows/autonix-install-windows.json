@@ -1,0 +1,54 @@
+{
+  "schema": "autonix.install-windows-entry/1",
+  "plan": "PLAN-008",
+  "platform": {
+    "os": "windows",
+    "arch": "x86_64",
+    "provider": "winget",
+    "scope": "user",
+    "requires_elevation": false
+  },
+  "interface": "auto.install/1",
+  "schema_version": 1,
+  "binaries": {
+    "cli": "auto.exe",
+    "ui_host": "auto-install-ui-host.exe"
+  },
+  "app": {
+    "id": "install-ui",
+    "manifest": "apps/install-ui/pac.at",
+    "front_port": 17850,
+    "back_port": 17851
+  },
+  "featurepack": {
+    "package": "installfp",
+    "version": "0.1.0",
+    "interface": "auto.install/1",
+    "manifest": "apps/install-ui/src/front/components/package.at",
+    "exports": [
+      "FpInstallSearch"
+    ]
+  },
+  "env": {
+    "state_dir": "AUTO_INSTALL_STATE_DIR",
+    "catalog": "AUTO_INSTALL_CATALOG",
+    "policy": "AUTO_INSTALL_POLICY",
+    "port": "AUTO_INSTALL_PORT",
+    "winget_bin": "AUTO_INSTALL_WINGET_BIN"
+  },
+  "endpoints": [
+    "GET /api/health",
+    "GET /api/catalog",
+    "GET /api/inventory",
+    "GET /api/tasks",
+    "GET /api/tasks/:task_id",
+    "POST /api/plan",
+    "POST /api/submit",
+    "POST /api/retry"
+  ],
+  "notes": [
+    "CLI, standalone App, and embedded FeaturePack share one user state dir and task IDs.",
+    "User-scope WinGet only; no elevation, no Nix generational rollback.",
+    "Read-only callers and incompatible interface_version values are rejected before hitting InstallService."
+  ]
+}

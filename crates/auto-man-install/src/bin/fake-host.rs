@@ -89,11 +89,16 @@ fn winget_fake(args: &[String]) {
     };
     let save = |arp: &Arp| std::fs::write(&arp_path, serde_json::to_string_pretty(arp).unwrap());
     let value_of = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned());
+    let _source = value_of("--source");
     let id = value_of("--id").unwrap_or_default();
     let key = format!("fake-{id}");
     let arp = load();
     match args.first().map(String::as_str).unwrap_or("") {
         "list" => {
+            if flag("FAKE_WINGET_AMBIGUOUS_SOURCE") {
+                eprintln!("Multiple packages found matching input criteria.");
+                std::process::exit(-1978335211);
+            }
             if let Some(code) = var("FAKE_WINGET_LIST_EXIT").and_then(|v| v.parse::<i32>().ok()) {
                 std::process::exit(code);
             }
@@ -118,6 +123,10 @@ fn winget_fake(args: &[String]) {
             std::process::exit(20);
         }
         "show" => {
+            if flag("FAKE_WINGET_AMBIGUOUS_SOURCE") {
+                eprintln!("Multiple packages found matching input criteria.");
+                std::process::exit(-1978335211);
+            }
             let versions: BTreeMap<String, Vec<String>> = var("FAKE_WINGET_VERSIONS")
                 .and_then(|v| serde_json::from_str(&v).ok())
                 .unwrap_or_default();
@@ -129,6 +138,14 @@ fn winget_fake(args: &[String]) {
             }
         }
         "install" | "uninstall" => {
+            if flag("FAKE_WINGET_MACHINE_ONLY") {
+                eprintln!("No applicable installer found; see logs for more details.");
+                std::process::exit(-1978335216);
+            }
+            if flag("FAKE_WINGET_REQUIRES_ADMIN") {
+                eprintln!("This installer requires administrator privileges.");
+                std::process::exit(-1978335190);
+            }
             if flag("FAKE_WINGET_FAIL") {
                 eprintln!("fake-host winget: operation refused");
                 std::process::exit(19);
@@ -143,7 +160,11 @@ fn winget_fake(args: &[String]) {
                 return;
             }
             let mut arp = arp;
-            let version = value_of("--version");
+            let version = if flag("FAKE_WINGET_SAME_VERSION") {
+                arp.user.get(&key).and_then(|e| e.display_version.clone()).or_else(|| value_of("--version"))
+            } else {
+                value_of("--version")
+            };
             let add = |name: String, version: &Option<String>, arp: &mut Arp| {
                 arp.user.insert(name, Entry { display_name: id.clone(), display_version: version.clone() });
             };
