@@ -24,6 +24,11 @@
 既有9模块（cmd_service/cmd_ui/cmd_watch/cmd_docs/cmd_a2c_stdlib/cmd_stdlib/
 cmd_bp/cmd_autodesk/tool_ui_ops）职责不变，复用不重造。
 
+> 2026-12-21 更新（UI-278 / DEBT-023）：Route B（`80527ac`，2026-12-17）已删除 `cmd_bp`、
+> `cmd_autodesk` 与 `cmd_ui`，auto-man 不再依赖 auto-ui。原 `cmd_autodesk` 承担的桌面外壳入口
+> `auto run --autodesk-shell` 因此消失，现由 auto-ui 自己的 `auto-ui-tool --internal-desktop-shell`
+> 承接；auto-man 不再介入桌面外壳。
+
 ## 2. owner与不变量
 
 - 工具进程唯一设施：`tool_ui_ops`（I-TOOL seam）+ `auto_tool_client`；daemon
