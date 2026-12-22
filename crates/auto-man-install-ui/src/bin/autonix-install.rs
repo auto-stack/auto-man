@@ -36,7 +36,10 @@ fn error_json(e: &InstallError) -> String {
 }
 
 fn emit<T: Serialize>(value: &T) {
-    println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    );
 }
 
 fn open() -> StdResult<InstallService, String> {
@@ -48,7 +51,9 @@ fn parse_op(s: &str) -> StdResult<Op, String> {
         "install" | "add" => Ok(Op::Install),
         "update" | "upgrade" => Ok(Op::Update),
         "uninstall" | "remove" => Ok(Op::Uninstall),
-        other => Err(format!("unknown op `{other}` (install | update | uninstall)")),
+        other => Err(format!(
+            "unknown op `{other}` (install | update | uninstall)"
+        )),
     }
 }
 
@@ -75,7 +80,9 @@ fn flags(args: &[String]) -> StdResult<(Vec<String>, Vec<(String, Option<String>
             let (key, val) = match name.split_once('=') {
                 Some((k, v)) => (k.to_string(), v.to_string()),
                 None => {
-                    let v = args.get(i + 1).ok_or_else(|| format!("missing value for --{name}"))?;
+                    let v = args
+                        .get(i + 1)
+                        .ok_or_else(|| format!("missing value for --{name}"))?;
                     i += 1;
                     (name.to_string(), v.clone())
                 }
@@ -90,15 +97,27 @@ fn flags(args: &[String]) -> StdResult<(Vec<String>, Vec<(String, Option<String>
 }
 
 fn opt<'a>(opts: &'a [(String, Option<String>)], key: &str) -> Option<&'a str> {
-    opts.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_deref())
+    opts.iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| v.as_deref())
 }
 
 fn has(opts: &[(String, Option<String>)], key: &str) -> bool {
     opts.iter().any(|(k, _)| k == key)
 }
 
-fn apply(svc: &InstallService, op: Op, id: &str, scope: Option<Scope>, key: Option<&str>) -> ExitCode {
-    let plan = match svc.plan(&PlanRequest { op, id: id.to_string(), scope }) {
+fn apply(
+    svc: &InstallService,
+    op: Op,
+    id: &str,
+    scope: Option<Scope>,
+    key: Option<&str>,
+) -> ExitCode {
+    let plan = match svc.plan(&PlanRequest {
+        op,
+        id: id.to_string(),
+        scope,
+    }) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{}", error_json(&e));
@@ -116,7 +135,11 @@ fn apply(svc: &InstallService, op: Op, id: &str, scope: Option<Scope>, key: Opti
         Ok(task) => {
             let ok = matches!(task.state, TaskState::Succeeded | TaskState::Queued);
             emit(&task);
-            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         Err(e) => {
             eprintln!("{}", error_json(&e));
@@ -153,17 +176,35 @@ fn main() -> ExitCode {
         "catalog" | "search" => {
             let q = positional.first().map(String::as_str).unwrap_or("");
             match svc.catalog_view(q) {
-                Ok(v) => { emit(&v); ExitCode::SUCCESS }
-                Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+                Ok(v) => {
+                    emit(&v);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", error_json(&e));
+                    ExitCode::from(1)
+                }
             }
         }
         "inventory" | "installed" => match svc.inventory() {
-            Ok(v) => { emit(&v); ExitCode::SUCCESS }
-            Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+            Ok(v) => {
+                emit(&v);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}", error_json(&e));
+                ExitCode::from(1)
+            }
         },
         "tasks" => match svc.tasks() {
-            Ok(v) => { emit(&v); ExitCode::SUCCESS }
-            Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+            Ok(v) => {
+                emit(&v);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}", error_json(&e));
+                ExitCode::from(1)
+            }
         },
         "task" => {
             let Some(id) = positional.first() else {
@@ -174,36 +215,76 @@ fn main() -> ExitCode {
                 Ok(t) => {
                     let ok = !matches!(t.state, TaskState::Failed | TaskState::Interrupted);
                     emit(&t);
-                    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                    if ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
                 }
-                Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+                Err(e) => {
+                    eprintln!("{}", error_json(&e));
+                    ExitCode::from(1)
+                }
             }
         }
         "run" => match svc.drive() {
             Ok(v) => {
-                let failed = v.tasks.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Interrupted));
+                let failed = v
+                    .tasks
+                    .iter()
+                    .any(|t| matches!(t.state, TaskState::Failed | TaskState::Interrupted));
                 emit(&v);
-                if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
+                if failed {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                }
             }
-            Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+            Err(e) => {
+                eprintln!("{}", error_json(&e));
+                ExitCode::from(1)
+            }
         },
         "plan" => {
             let Some(op_s) = opt(&opts, "op") else {
-                eprintln!("usage: autonix-install plan --op <op> --id <item> [--scope user|system]");
+                eprintln!(
+                    "usage: autonix-install plan --op <op> --id <item> [--scope user|system]"
+                );
                 return ExitCode::from(2);
             };
             let Some(id) = opt(&opts, "id") else {
-                eprintln!("usage: autonix-install plan --op <op> --id <item> [--scope user|system]");
+                eprintln!(
+                    "usage: autonix-install plan --op <op> --id <item> [--scope user|system]"
+                );
                 return ExitCode::from(2);
             };
-            let op = match parse_op(op_s) { Ok(v) => v, Err(m) => { eprintln!("{m}"); return ExitCode::from(2); } };
+            let op = match parse_op(op_s) {
+                Ok(v) => v,
+                Err(m) => {
+                    eprintln!("{m}");
+                    return ExitCode::from(2);
+                }
+            };
             let scope = match opt(&opts, "scope").map(parse_scope).transpose() {
                 Ok(v) => v,
-                Err(m) => { eprintln!("{m}"); return ExitCode::from(2); }
+                Err(m) => {
+                    eprintln!("{m}");
+                    return ExitCode::from(2);
+                }
             };
-            match svc.plan(&PlanRequest { op, id: id.to_string(), scope }) {
-                Ok(p) => { emit(&p); ExitCode::SUCCESS }
-                Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+            match svc.plan(&PlanRequest {
+                op,
+                id: id.to_string(),
+                scope,
+            }) {
+                Ok(p) => {
+                    emit(&p);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", error_json(&e));
+                    ExitCode::from(1)
+                }
             }
         }
         "submit" => {
@@ -212,8 +293,14 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             match svc.submit(plan, opt(&opts, "key"), !has(&opts, "detach")) {
-                Ok(r) => { emit(&r); ExitCode::SUCCESS }
-                Err(e) => { eprintln!("{}", error_json(&e)); ExitCode::from(1) }
+                Ok(r) => {
+                    emit(&r);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", error_json(&e));
+                    ExitCode::from(1)
+                }
             }
         }
         "install" | "update" | "uninstall" => {
@@ -221,10 +308,19 @@ fn main() -> ExitCode {
                 eprintln!("usage: autonix-install {cmd} <item> [--key <key>]");
                 return ExitCode::from(2);
             };
-            let op = match parse_op(cmd) { Ok(v) => v, Err(m) => { eprintln!("{m}"); return ExitCode::from(2); } };
+            let op = match parse_op(cmd) {
+                Ok(v) => v,
+                Err(m) => {
+                    eprintln!("{m}");
+                    return ExitCode::from(2);
+                }
+            };
             let scope = match opt(&opts, "scope").map(parse_scope).transpose() {
                 Ok(v) => v,
-                Err(m) => { eprintln!("{m}"); return ExitCode::from(2); }
+                Err(m) => {
+                    eprintln!("{m}");
+                    return ExitCode::from(2);
+                }
             };
             apply(&svc, op, id, scope, opt(&opts, "key"))
         }
