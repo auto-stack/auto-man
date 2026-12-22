@@ -372,6 +372,16 @@ impl InstallProvider for NixProvider {
     }
 
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome> {
+        // `nix profile add --profile <path>` needs the profile's parent directory
+        // to exist; the dedicated Autonix profile directory is ours to create.
+        if let Some(parent) = self.profile.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                InstallError::new(
+                    Code::ReadFailed,
+                    format!("cannot create profile directory {}: {e}", parent.display()),
+                )
+            })?;
+        }
         let profile = self.profile_arg();
         let detail = &resolution.detail;
         let args: Vec<String> = match task.op {

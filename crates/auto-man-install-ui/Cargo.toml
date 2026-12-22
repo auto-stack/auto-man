@@ -8,6 +8,10 @@ description = "Optional UI session state machine, FeaturePack policy gate, and H
 name = "auto-install-ui-host"
 path = "src/main.rs"
 
+[[bin]]
+name = "autonix-install"
+path = "src/bin/autonix-install.rs"
+
 [dependencies]
 auto-man-install = { path = "../auto-man-install" }
 serde = { workspace = true }
