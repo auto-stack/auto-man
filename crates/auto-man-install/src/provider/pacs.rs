@@ -347,6 +347,7 @@ impl InstallProvider for PacsProvider {
         let register_user_path = std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none()
             && self.profile == crate::service::default_state_dir();
         let (path, download) = archive::install(
+            &self.profile,
             &layout,
             artifact,
             &selection.source,

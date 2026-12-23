@@ -22,6 +22,10 @@ path = "../auto/tests/plan890_web_consumers.rs"
 name = "plan006_install_cli"
 path = "../auto/tests/plan006_install_cli.rs"
 
+[[test]]
+name = "plan002_pacs_cli"
+path = "../auto/tests/plan002_pacs_cli.rs"
+
 [dependencies]
 auto-web = { version = "=0.1.0", path = "../../../auto-web/crates/auto-web" }
 clap = { workspace = true }
@@ -62,4 +66,8 @@ mpv-widget = ["mpv-gpu"]
 mpv = ["mpv-native", "mpv-gpu", "mpv-widget"]
 
 [dev-dependencies]
+base64 = "0.22"
+hex = "0.4"
+ring = "0.17"
 tempfile = "3"
+zip = { version = "3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

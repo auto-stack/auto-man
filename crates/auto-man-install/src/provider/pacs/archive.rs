@@ -79,11 +79,41 @@ fn copy_checked(
 }
 
 fn download_zip(
+    profile: &Path,
     path: &Path,
     artifact: &Artifact,
     progress: &mut dyn FnMut(InstallProgress),
 ) -> Result<DownloadMode> {
     let total = artifact.bytes;
+    if let Some(fixture_zip) = index::fixture_archive_path(profile, artifact)? {
+        progress(InstallProgress::Connecting { total });
+        let input = File::open(&fixture_zip).map_err(|e| io_at(&fixture_zip, e))?;
+        let mut output = File::create_new(path).map_err(|e| io_at(path, e))?;
+        let checked = copy_checked(input, &mut output, total);
+        drop(output);
+        let (bytes, sha256) = match checked {
+            Ok(result) => result,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let _ = fs::remove_file(path);
+                return Err(failure(
+                    "downloaded ZIP does not match the signed length and SHA-256",
+                ));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(path);
+                return Err(io_at(path, e));
+            }
+        };
+        progress(InstallProgress::Downloading { bytes, total });
+        progress(InstallProgress::Verifying);
+        if bytes != total || sha256 != artifact.sha256 {
+            let _ = fs::remove_file(path);
+            return Err(failure(
+                "downloaded ZIP does not match the signed length and SHA-256",
+            ));
+        }
+        return Ok(DownloadMode::Single);
+    }
     let source = Source::parse(&artifact.url).map_err(failure)?;
     let checksum = ExpectedChecksum::parse("sha256", &artifact.sha256).map_err(failure)?;
     let request = DownloadRequest {
@@ -258,6 +288,7 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
 /// Stage under the destination volume so publishing the verified directory
 /// is a single rename; the ZIP is removed before the directory becomes live.
 pub fn install(
+    profile: &Path,
     layout: &Layout,
     artifact: &Artifact,
     index_url: &str,
@@ -281,7 +312,7 @@ pub fn install(
         .tempdir_in(root)
         .map_err(|e| io_at(root, e))?;
     let zip = staging.path().join("download.zip");
-    let mode = download_zip(&zip, artifact, progress)?;
+    let mode = download_zip(profile, &zip, artifact, progress)?;
     progress(InstallProgress::Extracting);
     extract_zip(&zip, staging.path(), artifact)?;
     fs::remove_file(&zip).map_err(|e| io_at(&zip, e))?;
@@ -318,6 +349,7 @@ pub fn install(
             .and_then(|_| marker.sync_all())
             .map_err(|e| io_at(&target, e))?;
         drop(marker);
+        stop_before_activate_for_test(staging.path())?;
         super::windows::activate(
             layout,
             &artifact.id,
@@ -327,8 +359,31 @@ pub fn install(
         )?;
     }
     #[cfg(not(windows))]
-    fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
+    {
+        stop_before_activate_for_test(staging.path())?;
+        fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
+    }
     Ok((destination, mode))
+}
+
+fn stop_before_activate_for_test(staging: &Path) -> Result<()> {
+    if std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none() {
+        return Ok(());
+    }
+    let Some(marker_path) = std::env::var_os("AUTO_PACS_TEST_STOP_BEFORE_ACTIVATE") else {
+        return Ok(());
+    };
+    let marker_path = PathBuf::from(marker_path);
+    let body = serde_json::json!({
+        "pid": std::process::id(),
+        "staging": staging.display().to_string(),
+    });
+    let bytes = serde_json::to_vec(&body).map_err(|e| failure(e.to_string()))?;
+    crate::store::write_atomic(&marker_path, &bytes)?;
+    for _ in 0..300 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(failure("test stop-before-activate timed out"))
 }
 
 #[cfg(test)]

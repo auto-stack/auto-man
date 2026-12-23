@@ -60,4 +60,8 @@ python = []
 ace-candidate = ["dep:auto-lang-ace-host"]
 
 [dev-dependencies]
+base64 = "0.22"
+hex = "0.4"
+ring = "0.17"
 tempfile = "3"
+zip = { version = "3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

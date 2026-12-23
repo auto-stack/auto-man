@@ -81,6 +81,7 @@ impl InstallProvider for FileBackedProvider {
                 catalog_id: Some(pkg.clone()),
                 version: Some(ver.clone()),
                 display_name: Some(pkg.clone()),
+                install_path: None,
                 ownership: *own,
                 actions: if *own == Ownership::Managed {
                     vec![Op::Update, Op::Uninstall]
@@ -103,6 +104,7 @@ impl InstallProvider for FileBackedProvider {
             catalog_id: Some(mapping.package_id.clone()),
             version: Some(ver.clone()),
             display_name: None,
+            install_path: None,
             ownership: *own,
             actions: if *own == Ownership::Managed {
                 vec![Op::Update, Op::Uninstall]
@@ -119,6 +121,7 @@ impl InstallProvider for FileBackedProvider {
             target_version: mapping.version.clone(),
             estimated_download_bytes: None,
             requires_elevation: false,
+            install_path: None,
             detail: serde_json::json!({}),
         })
     }

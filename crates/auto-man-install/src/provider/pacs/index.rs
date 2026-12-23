@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::prelude::*;
@@ -71,6 +71,10 @@ struct Accepted {
 struct Key {
     key_id: String,
     public_key_b64: String,
+    #[serde(default)]
+    fixture_index: Option<PathBuf>,
+    #[serde(default)]
+    fixture_archives: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +104,8 @@ impl Channel {
             Self::Preview => Ok(Key {
                 key_id: PREVIEW_KEY_ID.into(),
                 public_key_b64: PREVIEW_KEY.into(),
+                fixture_index: None,
+                fixture_archives: None,
             }),
             Self::Stable => read_json(&profile.join("pacs-trust.json"))?.ok_or_else(|| {
                 InstallError::new(
@@ -419,32 +425,79 @@ pub struct Index {
     artifacts: Vec<Artifact>,
 }
 
+fn read_bounded(reader: impl Read, source_desc: &str) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    reader
+        .take(MAX_INDEX_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| {
+            InstallError::new(
+                Code::ReadFailed,
+                format!("cannot read {source_desc}: {e}"),
+            )
+        })?;
+    if raw.len() as u64 > MAX_INDEX_BYTES {
+        return Err(invalid("AutoPacs index exceeds the size limit"));
+    }
+    Ok(raw)
+}
+
+pub(super) fn fixture_archive_path(profile: &Path, artifact: &Artifact) -> Result<Option<PathBuf>> {
+    if !matches!(Channel::current(), Channel::Stable) {
+        return Ok(None);
+    }
+    let Some(key) = read_json::<Key>(&profile.join("pacs-trust.json"))? else {
+        return Ok(None);
+    };
+    let Some(dir) = key.fixture_archives else {
+        return Ok(None);
+    };
+    if !dir.is_absolute() {
+        return Err(InstallError::new(
+            Code::InvalidArgument,
+            "AutoPacs fixture_archives path must be absolute",
+        ));
+    }
+    let url = reqwest::Url::parse(&artifact.url)
+        .map_err(|_| invalid("invalid AutoPacs artifact URL"))?;
+    let filename = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .filter(|name| valid_path(name) && !name.contains('/'))
+        .ok_or_else(|| invalid("invalid AutoPacs artifact filename"))?;
+    Ok(Some(dir.join(filename)))
+}
+
 impl Index {
     pub fn fetch(profile: &Path) -> Result<Self> {
         let channel = Channel::current();
         let key = channel.key(profile)?;
         let source = format!("{ORIGIN}/v1/{}/index.json", channel.route());
-        let response = client()?
-            .get(&source)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(network)?;
-        if response.url().as_str() != source {
-            return Err(invalid("AutoPacs redirected the signed index URL"));
-        }
-        let mut raw = Vec::new();
-        response
-            .take(MAX_INDEX_BYTES + 1)
-            .read_to_end(&mut raw)
-            .map_err(|e| {
+        let raw = if let Some(fixture_path) = key.fixture_index.as_deref() {
+            if !matches!(channel, Channel::Stable) || !fixture_path.is_absolute() {
+                return Err(InstallError::new(
+                    Code::InvalidArgument,
+                    "AutoPacs fixture_index requires the stable channel and an absolute path",
+                ));
+            }
+            let file = std::fs::File::open(fixture_path).map_err(|e| {
                 InstallError::new(
                     Code::ReadFailed,
-                    format!("cannot read signed AutoPacs index: {e}"),
+                    format!("cannot read AutoPacs fixture index {}: {e}", fixture_path.display()),
                 )
             })?;
-        if raw.len() as u64 > MAX_INDEX_BYTES {
-            return Err(invalid("AutoPacs index exceeds the size limit"));
-        }
+            read_bounded(file, "AutoPacs fixture index")?
+        } else {
+            let response = client()?
+                .get(&source)
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(network)?;
+            if response.url().as_str() != source {
+                return Err(invalid("AutoPacs redirected the signed index URL"));
+            }
+            read_bounded(response, "signed AutoPacs index")?
+        };
         let (payload, sha256) = verify(&raw, channel, &key, OffsetDateTime::now_utc())?;
         let path = profile.join(format!("pacs-{}-sequence.json", channel.route()));
         accept_sequence(&path, payload.sequence, &sha256)?;
@@ -578,6 +631,8 @@ mod tests {
         let key = Key {
             key_id: "test".into(),
             public_key_b64: BASE64_STANDARD.encode(signer.public_key().as_ref()),
+            fixture_index: None,
+            fixture_archives: None,
         };
         let payload = br#"{"schema":"auto-pacs-index/1","channel":"stable","sequence":1,"expires_at":"2026-12-24T06:16:08Z","artifacts":[]}"#;
         let mut envelope = serde_json::json!({
@@ -621,5 +676,31 @@ mod tests {
             "accepted"
         );
         accept_sequence(&path, 3, "new").unwrap();
+    }
+
+    #[test]
+    fn plan001_t01_frozen_fixture_verifies() {
+        let snapshot = br#"{
+  "schema": "auto-pacs-index-envelope/1",
+  "key_id": "fixture-v1",
+  "payload_b64": "ewogICJzY2hlbWEiOiAiYXV0by1wYWNzLWluZGV4LzEiLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInNlcXVlbmNlIjogMSwKICAiZXhwaXJlc19hdCI6ICIyMDMwLTAxLTAxVDAwOjAwOjAwWiIsCiAgImFydGlmYWN0cyI6IFsKICAgIHsKICAgICAgImlkIjogImF1dG8tc2NhcGUiLAogICAgICAidGl0bGUiOiAiQXV0b1NjYXBlIiwKICAgICAgInN1bW1hcnkiOiAi5LqS5pON5L2c5qC35pysIiwKICAgICAgInZlcnNpb24iOiAiMC4xLjAtZml4dHVyZSIsCiAgICAgICJvcyI6ICJ3aW5kb3dzIiwKICAgICAgImFyY2giOiAieDg2XzY0IiwKICAgICAgInNvdXJjZV9jb21taXQiOiAiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsCiAgICAgICJyZXBvc2l0b3J5X3VybCI6ICJodHRwczovL2dpdGh1Yi5jb20vYXV0by1zdGFjay9hdXRvLXNjYXBlIiwKICAgICAgInJlbGVhc2VfdXJsIjogImh0dHBzOi8vZ2l0aHViLmNvbS9hdXRvLXN0YWNrL2F1dG8tc2NhcGUvcmVsZWFzZXMvdGFnL3YwLjEuMC1maXh0dXJlIiwKICAgICAgInVybCI6ICJodHRwczovL2dpdGh1Yi5jb20vYXV0by1zdGFjay9hdXRvLXNjYXBlL3JlbGVhc2VzL2Rvd25sb2FkL3YwLjEuMC1maXh0dXJlL2F1dG8tc2NhcGUtd2luZG93cy14NjQuemlwIiwKICAgICAgImJ5dGVzIjogNDIsCiAgICAgICJzaGEyNTYiOiAiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsCiAgICAgICJhcmNoaXZlIjogInppcCIsCiAgICAgICJtYW5pZmVzdF9wYXRoIjogInBheWxvYWQvcmVzb3VyY2VzL3JlbGVhc2UtbWFuaWZlc3QuanNvbiIsCiAgICAgICJlbnRyeXBvaW50IjogInBheWxvYWQvYXV0by1zY2FwZS5leGUiLAogICAgICAicnVudGltZV9yZXF1aXJlbWVudHMiOiBbCiAgICAgICAgeyJpZCI6ICJ3aW5kb3dzLXdlYnZpZXcyIiwgIm5hbWUiOiAiTWljcm9zb2Z0IEVkZ2UgV2ViVmlldzIgUnVudGltZSJ9CiAgICAgIF0KICAgIH0KICBdCn0K",
+  "signature_b64": "OSwSFo4LWMGmNBlzkE1x6GaO3yVDV4qm8bcwnl30IcoeqfUNsNlqfqeiKKicFIYO2s74z+GOb+TMBergZyNmAA=="
+}"#;
+        let key = Key {
+            key_id: "fixture-v1".into(),
+            public_key_b64: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
+            fixture_index: None,
+            fixture_archives: None,
+        };
+        let now = OffsetDateTime::parse("2026-12-23T00:00:00Z", &Rfc3339).unwrap();
+        let (payload, sha256) = verify(snapshot, Channel::Stable, &key, now).unwrap();
+        assert_eq!(
+            sha256,
+            "ab58fd2abd9b647df20331b3c27c89f1f75f31e9222ebf48714086ea88f562ab"
+        );
+        assert_eq!(payload.sequence, 1);
+        assert_eq!(payload.artifacts.len(), 1);
+        assert_eq!(payload.artifacts[0].id, "auto-scape");
+        assert_eq!(payload.artifacts[0].version, "0.1.0-fixture");
     }
 }
