@@ -138,7 +138,7 @@ JSON，`--format text` 为人类摘要。
 | `AUTO_INSTALL_DISTRO` | 目标 distro 限定 |
 | `AUTO_PACS_PREVIEW=1` | 显式使用 AutoPacs 预览入口与预览公钥 |
 
-### AutoPacs Windows x64 原生预览
+### AutoPacs Windows x64 原生制品
 
 已有宿主目录 ID 继续走其声明的提供方。原生包按签名索引中的 ID、版本和目标平台精确匹配。正式入口为 `https://pacs.auto-lang.cn/v1/stable/index.json`，使用 profile 中预置的 `pacs-trust.json`，字段为 `key_id` 和标准 Base64 编码的 32 字节 Ed25519 公钥 `public_key_b64`。联调设置 `AUTO_PACS_PREVIEW=1` 后，CLI 读取同域的 `/v1/preview/index.json`，使用编入 CLI 的预览公钥与独立的防回退记录。
 
@@ -169,4 +169,4 @@ AutoPacs 的 HTTPS 请求使用标准 `HTTPS_PROXY` 和 `NO_PROXY`，Windows 支
 
 - **双格式目录兼容（`catalog.rs` / `contract.rs`）**：同时支持 `autonix.software-catalog/v1`（Aunix 目标盘 `/etc/autonix/software-catalog.json` 默认发现）与原 `auto-install-catalog/1`，保留 `Scope::System` 只读隔离及拒绝码：`unsupported_action`（如只读项 `install`）、`not_managed`（系统托管项 `firefox` `uninstall`）、`unknown_id`（不在目录项）。
 - **已合入验证**：Windows `auto-man-install` 全套（lib 3/3、core 16/16、nix_adapter 6/6、winget_adapter 5/5）+ `plan006_install_cli` 7/7 + `cmd_install::tests` 3/3；Aunix 26.05 真机 Nix 2.34.9 用户 profile 全生命周期与目标盘 50 条目目录实测全部通过；[auto-os-distro software-baseline](../../../../auto-os-distro/docs/specs/software-baseline.md) 同步记入 SD-02 只读目录边界。
-- **仍留待后续计划**：WinGet 真实写入生命周期与 Windows 双入口（PLAN-008 T-02/T-03、PLAN-007）；正式签名制品渠道待 AutoPacs PLAN-001 签发；套件/环境（S2）与系统级安装由各自的 Plan 维护。
+- **仍留待后续计划**：WinGet 真实写入生命周期与 Windows 双入口（PLAN-008 T-02/T-03、PLAN-007）；`auto-pacs` Windows x64 正式签名渠道（`https://pacs.auto-lang.cn/v1/stable/index.json`，`key_id: official-20261223`）安装链路已由 AutoPacs PLAN-002 r6 验证（原生更新/卸载、独立裸机 Windows 发行验证、S2 套件与系统级安装由后续计划维护）。

@@ -388,3 +388,150 @@ impl InstallProvider for PacsProvider {
             })
     }
 }
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod tests {
+    use std::io::Write;
+
+    use base64::prelude::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    use super::*;
+    use crate::service::InstallService;
+
+    #[test]
+    fn v06_first_install_custom_root_with_spaces_persists_and_reuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("Custom Auto Root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let make_zip = |id: &str, version: &str| {
+            let exe_bytes = fs::read(r"C:\Windows\System32\whoami.exe").unwrap();
+            let exe_sha = hex::encode(digest(&SHA256, &exe_bytes));
+            let commit = "0123456789abcdef0123456789abcdef01234567";
+            let manifest = serde_json::to_vec(&json!({
+                "app": id,
+                "version": version,
+                "source_revision": commit,
+                "files": [{
+                    "path": format!("{id}.exe"),
+                    "bytes": exe_bytes.len() as u64,
+                    "sha256": exe_sha,
+                }],
+            }))
+            .unwrap();
+            let filename = format!("{id}-{version}.zip");
+            let path = archives.join(&filename);
+            let mut writer = ZipWriter::new(fs::File::create(&path).unwrap());
+            let opts = SimpleFileOptions::default();
+            writer.start_file(format!("payload/{id}.exe"), opts).unwrap();
+            writer.write_all(&exe_bytes).unwrap();
+            writer
+                .start_file("payload/resources/release-manifest.json", opts)
+                .unwrap();
+            writer.write_all(&manifest).unwrap();
+            writer.finish().unwrap();
+            let zip_bytes = fs::read(&path).unwrap();
+            json!({
+                "id": id,
+                "title": id,
+                "summary": "Custom root fixture",
+                "version": version,
+                "os": "windows",
+                "arch": "x86_64",
+                "source_commit": commit,
+                "repository_url": "https://github.com/auto-stack/auto-scape",
+                "release_url": format!("https://github.com/auto-stack/auto-scape/releases/tag/v{version}"),
+                "url": format!("https://github.com/auto-stack/auto-scape/releases/download/v{version}/{filename}"),
+                "bytes": zip_bytes.len() as u64,
+                "sha256": hex::encode(digest(&SHA256, &zip_bytes)),
+                "archive": "zip",
+                "manifest_path": "payload/resources/release-manifest.json",
+                "entrypoint": format!("payload/{id}.exe"),
+                "runtime_requirements": [],
+            })
+        };
+
+        let scape = make_zip("auto-scape", "0.1.0");
+        let second = make_zip("second-app", "0.2.0");
+        let payload = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index/1",
+            "channel": "stable",
+            "sequence": 1,
+            "expires_at": "2030-01-01T00:00:00Z",
+            "artifacts": [scape, second],
+        }))
+        .unwrap();
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[91; 32]).unwrap();
+        let envelope = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index-envelope/1",
+            "key_id": "custom-root-test",
+            "payload_b64": BASE64_STANDARD.encode(&payload),
+            "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+        }))
+        .unwrap();
+        fs::write(&index_path, envelope).unwrap();
+        let trust = serde_json::to_vec(&json!({
+            "key_id": "custom-root-test",
+            "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+            "fixture_index": index_path,
+            "fixture_archives": archives,
+        }))
+        .unwrap();
+        fs::write(state.join("pacs-trust.json"), trust).unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+        let plan = service
+            .plan_at(
+                &PlanRequest {
+                    op: Op::Install,
+                    id: "auto-scape".into(),
+                    scope: None,
+                },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(
+            plan.install_path.as_deref(),
+            Some(custom_root.join("apps").join("auto-scape").as_path())
+        );
+
+        let receipt = service.submit(&plan.plan_id, None, true).unwrap();
+        assert_eq!(receipt.state, Some(TaskState::Succeeded));
+        assert_eq!(configured_root(&state).unwrap().as_deref(), Some(custom_root.as_path()));
+
+        let inventory = service.inventory().unwrap();
+        assert_eq!(inventory.entries.len(), 1);
+        assert_eq!(inventory.entries[0].package.package_id, "auto-scape");
+        assert_eq!(
+            inventory.entries[0].install_path.as_deref(),
+            Some(custom_root.join("apps").join("auto-scape").as_path())
+        );
+        assert!(custom_root.join("bin").join("auto-scape.exe").is_file());
+
+        // Subsequent plan without explicit root reuses the saved custom root.
+        let second_plan = service
+            .plan(&PlanRequest {
+                op: Op::Install,
+                id: "second-app".into(),
+                scope: None,
+            })
+            .unwrap();
+        assert_eq!(
+            second_plan.install_path.as_deref(),
+            Some(custom_root.join("apps").join("second-app").as_path())
+        );
+    }
+}
