@@ -860,18 +860,65 @@ fn real_main(cli: Cli) -> Result<()> {
             cmd_stdlib::run(action, cli.format)?;
         }
 
-        // ========== Application install (PLAN-006) ==========
-        Some(Commands::Install { action, app, op, scope, yes, key }) => {
-            let code = match (action, app) {
-                (Some(action), _) => cmd_install::run(action, cli.format),
-                (None, Some(app)) => cmd_install::run_app(app, op, scope, yes, key, cli.format),
-                (Some(_), Some(_)) => {
-                    eprintln!("usage: `auto install <app>` takes --op/--scope/--yes/--key, not a subcommand");
+        // ========== Application install (PLAN-006 / PLAN-012) ==========
+        Some(Commands::Install {
+            action,
+            app,
+            op,
+            scope,
+            yes,
+            key,
+            local,
+            root,
+            bin,
+            no_build,
+            clean,
+            dry_run,
+        }) => {
+            let effective_format = if ai_mode {
+                Some(OutputFormat::Json)
+            } else {
+                cli.format
+            };
+            let has_local_flags =
+                root.is_some() || bin.is_some() || no_build || clean || dry_run;
+            let code = if local {
+                if action.is_some() {
+                    eprintln!("usage: `auto install --local [path]` cannot be combined with a subcommand");
                     cmd_install::EXIT_USAGE
+                } else if op != "install" {
+                    eprintln!("usage: `auto install --local` supports --op install only, not --op {op}");
+                    cmd_install::EXIT_USAGE
+                } else {
+                    cmd_install::run_local(
+                        cmd_install::LocalInstallOptions {
+                            path: app.map(PathBuf::from),
+                            root,
+                            bin,
+                            no_build,
+                            clean,
+                            dry_run,
+                            yes,
+                        },
+                        effective_format,
+                    )
                 }
-                (None, None) => {
-                    eprintln!("usage: auto install <app> [--op install|update|uninstall] [--yes], or auto install <catalog|inventory|plan|submit|task|tasks|run>");
-                    cmd_install::EXIT_USAGE
+            } else {
+                match (action, app) {
+                    (Some(_), _) if has_local_flags => {
+                        eprintln!("usage: --root/--bin/--no-build/--clean/--dry-run require `--local` or `auto install local`");
+                        cmd_install::EXIT_USAGE
+                    }
+                    (Some(action), _) => cmd_install::run(action, effective_format),
+                    (None, _) if has_local_flags => {
+                        eprintln!("usage: --root/--bin/--no-build/--clean/--dry-run require `--local` or `auto install local`");
+                        cmd_install::EXIT_USAGE
+                    }
+                    (None, Some(app)) => cmd_install::run_app(app, op, scope, yes, key, effective_format),
+                    (None, None) => {
+                        eprintln!("usage: auto install <app> [--op install|update|uninstall] [--yes], auto install --local [path] [--root <dir>] [--bin <name>] [--no-build] [--clean] [--dry-run] [--yes], or auto install <local|catalog|inventory|plan|submit|task|tasks|run>");
+                        cmd_install::EXIT_USAGE
+                    }
                 }
             };
             if code != cmd_install::EXIT_OK {

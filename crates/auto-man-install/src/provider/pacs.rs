@@ -6,6 +6,7 @@ mod launcher_target;
 mod layout;
 #[cfg(unix)]
 mod unix;
+pub mod local;
 #[cfg(windows)]
 mod windows;
 
@@ -20,7 +21,8 @@ use self::layout::Layout;
 use super::{managed_entry, InstallProgress, InstallProvider, Observation, Resolution};
 use crate::contract::*;
 
-pub use self::index::{explicit_proxy_label, PROVIDER};
+pub use self::index::{explicit_proxy_label, is_id, valid_path, PROVIDER};
+pub use self::local::{install_local, resolve_local_root, LocalInstallResult, LocalPackageSpec};
 #[cfg(windows)]
 pub use self::windows::{drive_letter, drives};
 

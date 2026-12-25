@@ -13,6 +13,7 @@
 //! Exit codes: 0 = done; 1 = refused, failed or interrupted; 2 = usage.
 
 use std::io::IsTerminal;
+use std::path::PathBuf;
 
 use clap::Subcommand;
 use serde::Serialize;
@@ -22,7 +23,9 @@ use auto_man_install::service::{default_catalog_path, default_state_dir, Install
 #[cfg(windows)]
 use auto_man_install::provider::pacs;
 
+mod local;
 mod terminal;
+pub use local::{run_local, LocalInstallOptions};
 use terminal::InstallTerminal;
 
 pub const EXIT_OK: i32 = 0;
@@ -75,6 +78,29 @@ pub enum InstallAction {
     Rollback {
         /// Catalog item id
         id: String,
+    },
+    /// Build and install a local project directly from its pac.at (skips AutoPacs)
+    Local {
+        /// Project directory or path to pac.at (default: current directory)
+        path: Option<PathBuf>,
+        /// Override install root directory (defaults to configured AutoPacs root)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Override binary target name
+        #[arg(long)]
+        bin: Option<String>,
+        /// Skip building and install an already-built release binary
+        #[arg(long)]
+        no_build: bool,
+        /// Clean build artifacts after successful installation
+        #[arg(long)]
+        clean: bool,
+        /// Resolve pac.at and preview plan without building or installing
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation prompt
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -261,6 +287,26 @@ pub fn run(action: InstallAction, format: Option<crate::OutputFormat>) -> i32 {
             }
             Err(e) => fail(e),
         },
+        InstallAction::Local {
+            path,
+            root,
+            bin,
+            no_build,
+            clean,
+            dry_run,
+            yes,
+        } => run_local(
+            LocalInstallOptions {
+                path,
+                root,
+                bin,
+                no_build,
+                clean,
+                dry_run,
+                yes,
+            },
+            format,
+        ),
     }
 }
 
@@ -443,6 +489,72 @@ mod tests {
             Some(Commands::Env { action: crate::cli_spec::EnvAction::Install { file } }) if file == "am.at"
         ));
         eprintln!("route-parse {} ms", t.elapsed().as_millis());
+    }
+
+    #[test]
+    fn install_route_parses_local_flag_and_subcommand() {
+        match Cli::try_parse_from(["auto", "install", "--local"])
+            .expect("parses")
+            .command
+            .expect("command")
+        {
+            Commands::Install {
+                local,
+                action,
+                app,
+                ..
+            } => {
+                assert!(local);
+                assert!(action.is_none());
+                assert!(app.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from([
+            "auto",
+            "install",
+            "--local",
+            "./my-app",
+            "--root",
+            r"D:\auto",
+            "--bin",
+            "foo",
+            "--no-build",
+            "--clean",
+            "--dry-run",
+            "--yes",
+        ])
+        .expect("parses")
+        .command
+        .expect("command")
+        {
+            Commands::Install {
+                local,
+                app,
+                root,
+                bin,
+                no_build,
+                clean,
+                dry_run,
+                yes,
+                ..
+            } => {
+                assert!(local);
+                assert_eq!(app.as_deref(), Some("./my-app"));
+                assert_eq!(root.as_deref(), Some(std::path::Path::new(r"D:\auto")));
+                assert_eq!(bin.as_deref(), Some("foo"));
+                assert!(no_build && clean && dry_run && yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        assert!(matches!(
+            parse(&["auto", "install", "local", "./my-app", "--root", r"D:\auto", "--yes"]),
+            InstallAction::Local { path, root, yes: true, .. }
+                if path.as_deref() == Some(std::path::Path::new("./my-app"))
+                && root.as_deref() == Some(std::path::Path::new(r"D:\auto"))
+        ));
     }
 
     #[test]

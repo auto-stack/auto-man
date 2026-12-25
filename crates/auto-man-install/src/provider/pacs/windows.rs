@@ -93,10 +93,75 @@ pub(super) fn activate(
     destination: &Path,
     register_user_path: bool,
 ) -> Result<()> {
+    activate_inner(layout, id, payload, destination, register_user_path, false).map(|_| ())
+}
+
+pub(super) fn activate_or_replace(
+    layout: &Layout,
+    id: &str,
+    payload: &Path,
+    destination: &Path,
+    register_user_path: bool,
+) -> Result<bool> {
+    activate_inner(layout, id, payload, destination, register_user_path, true)
+}
+
+fn verify_managed_dir(destination: &Path, id: &str) -> Result<()> {
+    let meta = fs::symlink_metadata(destination).map_err(|e| launcher_error(destination, e))?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(InstallError::new(
+            Code::StateChanged,
+            format!(
+                "refusing to replace unmanaged directory: {}",
+                destination.display()
+            ),
+        ));
+    }
+    let receipt_path = destination.join(super::archive::RECEIPT);
+    let receipt = super::index::read_json::<super::archive::Receipt>(&receipt_path)?;
+    if !receipt.is_some_and(|r| r.id == id) {
+        return Err(InstallError::new(
+            Code::StateChanged,
+            format!(
+                "refusing to replace unmanaged directory: {}",
+                destination.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn activate_inner(
+    layout: &Layout,
+    id: &str,
+    payload: &Path,
+    destination: &Path,
+    register_user_path: bool,
+    allow_replace: bool,
+) -> Result<bool> {
     let _lock = ProfileLock::acquire(&layout.root.join(".auto-pacs.lock"), LOCK_TIMEOUT)?;
     let bin = layout.bin();
     let path = bin.join(format!("{id}.exe"));
     let already_linked = check_launcher(&bin, id)?;
+
+    let existing = match fs::symlink_metadata(destination) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(launcher_error(destination, e)),
+        Ok(_) if allow_replace => {
+            verify_managed_dir(destination, id)?;
+            true
+        }
+        Ok(_) => {
+            return Err(InstallError::new(
+                Code::StateChanged,
+                format!(
+                    "installation path already exists: {}",
+                    destination.display()
+                ),
+            ));
+        }
+    };
+
     if register_user_path {
         user_path::register_bin(&bin)?;
     }
@@ -111,13 +176,46 @@ pub(super) fn activate(
             .persist_noclobber(&path)
             .map_err(|e| launcher_error(&path, e.error))?;
     }
+
+    if existing {
+        let backup = layout.apps().join(format!(
+            ".auto-backup-{id}-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        if let Err(e) = fs::rename(destination, &backup) {
+            if !already_linked && check_launcher(&bin, id).is_ok_and(|found| found) {
+                let _ = fs::remove_file(&path);
+            }
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                return Err(InstallError::new(
+                    Code::ProviderFailed,
+                    format!(
+                        "cannot replace {} (is `{id}` currently running?): {e}",
+                        destination.display()
+                    ),
+                ));
+            }
+            return Err(launcher_error(destination, e));
+        }
+        if let Err(e) = fs::rename(payload, destination) {
+            let _ = fs::rename(&backup, destination);
+            if !already_linked && check_launcher(&bin, id).is_ok_and(|found| found) {
+                let _ = fs::remove_file(&path);
+            }
+            return Err(launcher_error(destination, e));
+        }
+        let _ = fs::remove_dir_all(&backup);
+        return Ok(true);
+    }
+
     if let Err(e) = fs::rename(payload, destination) {
         if !already_linked && check_launcher(&bin, id).is_ok_and(|found| found) {
             fs::remove_file(&path).map_err(|e| launcher_error(&path, e))?;
         }
         return Err(launcher_error(destination, e));
     }
-    Ok(())
+    Ok(false)
 }
 
 pub fn drive_letter(path: &Path) -> Option<char> {

@@ -868,7 +868,7 @@ pub(crate) enum Commands {
         /// A structured subcommand; omit it to run one operation on `<app>`
         #[command(subcommand)]
         action: Option<crate::cmd_install::InstallAction>,
-        /// Catalog item id for the one-shot flow: `auto install <app>`
+        /// Catalog item id for the one-shot flow (or project path when `--local` is set)
         app: Option<String>,
         /// One-shot flow: install | update | uninstall
         #[arg(long, default_value = "install")]
@@ -882,6 +882,24 @@ pub(crate) enum Commands {
         /// One-shot flow: idempotency key
         #[arg(long)]
         key: Option<String>,
+        /// Local install mode: read pac.at, build release binary, and install locally (skips AutoPacs)
+        #[arg(long)]
+        local: bool,
+        /// Local mode: override install root directory (defaults to configured AutoPacs root)
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+        /// Local mode: override Cargo/binary target name
+        #[arg(long)]
+        bin: Option<String>,
+        /// Local mode: skip building and install an already-built release binary
+        #[arg(long)]
+        no_build: bool,
+        /// Local mode: clean build artifacts (e.g. `cargo clean`) after successful installation
+        #[arg(long)]
+        clean: bool,
+        /// Local mode: resolve pac.at and preview build/install plan without executing
+        #[arg(long)]
+        dry_run: bool,
     },
 
     // ========== Auto Plugin Engine (PLAN-1214) ==========
