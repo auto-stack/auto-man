@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use auto_man_install::contract::{
-    CatalogView, Code, InstallError, Inventory, Op, Plan, PlanRequest, Result, Scope,
-    SubmitReceipt, Task, TaskList, INTERFACE,
+    CatalogView, Code, InstallError, Inventory, LaunchReceipt, Op, Plan, PlanRequest, Result,
+    Scope, SubmitReceipt, Task, TaskList, INTERFACE,
 };
 use auto_man_install::service::InstallService;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,15 @@ impl PolicyConfig {
     }
 
     pub fn allow_all_local(cred: impl Into<String>, principal: impl Into<String>) -> Self {
-        let ops: BTreeSet<String> = ["search", "inventory", "plan", "submit", "task", "retry"]
+        let ops: BTreeSet<String> = [
+            "search",
+            "inventory",
+            "plan",
+            "submit",
+            "task",
+            "retry",
+            "launch",
+        ]
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -472,5 +480,12 @@ impl InstallUiSession {
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
         let req = self.service.retry_request(task_id)?;
         self.preview_plan(&req.id, req.op, req.scope)
+    }
+
+    /// Launch a managed AutoPacs application through the `launch` policy gate.
+    pub fn launch_action(&self, auth: &CallerAuth, id: &str) -> Result<LaunchReceipt> {
+        self.policy.authorize(auth, "launch")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        self.service.launch(id)
     }
 }

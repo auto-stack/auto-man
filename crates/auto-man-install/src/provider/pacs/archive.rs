@@ -360,6 +360,16 @@ pub fn install(
     }
     #[cfg(not(windows))]
     {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let entry_path = payload.join(&receipt.entrypoint);
+            let mut perms = fs::metadata(&entry_path)
+                .map_err(|e| io_at(&entry_path, e))?
+                .permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            fs::set_permissions(&entry_path, perms).map_err(|e| io_at(&entry_path, e))?;
+        }
         stop_before_activate_for_test(staging.path())?;
         fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
     }

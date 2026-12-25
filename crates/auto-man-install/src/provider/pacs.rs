@@ -39,7 +39,18 @@ struct Selection {
 pub fn default_root() -> Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|p| p.join("AppData").join("Local")))
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::home_dir().map(|p| p.join("AppData").join("Local"))
+            }
+            #[cfg(not(windows))]
+            {
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share")))
+            }
+        })
         .ok_or_else(|| {
             InstallError::new(
                 Code::ReadFailed,
@@ -47,6 +58,56 @@ pub fn default_root() -> Result<PathBuf> {
             )
         })?;
     Ok(root.join("auto"))
+}
+
+pub fn verified_launch_target(install_path: &Path, id: &str) -> Result<(PathBuf, String)> {
+    if !index::is_id(id) {
+        return Err(InstallError::new(
+            Code::InvalidArgument,
+            "invalid AutoPacs package ID",
+        ));
+    }
+    let Some(receipt) = index::read_json::<archive::Receipt>(&install_path.join(archive::RECEIPT))?
+    else {
+        return Err(InstallError::new(
+            Code::CorruptState,
+            format!("missing AutoPacs receipt at {}", install_path.display()),
+        ));
+    };
+    if receipt.id != id
+        || !index::valid_path(&receipt.entrypoint)
+        || !index::is_hex(&receipt.archive_sha256, 64)
+    {
+        return Err(InstallError::new(
+            Code::CorruptState,
+            format!("damaged AutoPacs installation at {}", install_path.display()),
+        ));
+    }
+    let exe = launcher_target::app_executable(install_path, &receipt.entrypoint).map_err(|e| {
+        InstallError::new(
+            Code::CorruptState,
+            format!("invalid AutoPacs entrypoint at {}: {e}", install_path.display()),
+        )
+    })?;
+    let canon_dir = fs::canonicalize(install_path).map_err(|e| {
+        InstallError::new(
+            Code::ReadFailed,
+            format!("cannot resolve installation directory {}: {e}", install_path.display()),
+        )
+    })?;
+    let canon_exe = fs::canonicalize(&exe).map_err(|e| {
+        InstallError::new(
+            Code::ReadFailed,
+            format!("cannot resolve entrypoint {}: {e}", exe.display()),
+        )
+    })?;
+    if !canon_exe.starts_with(&canon_dir) || !canon_exe.is_file() {
+        return Err(InstallError::new(
+            Code::CorruptState,
+            format!("AutoPacs entrypoint escapes install directory: {}", exe.display()),
+        ));
+    }
+    Ok((canon_exe, receipt.entrypoint))
 }
 
 pub fn configured_root(profile: &Path) -> Result<Option<PathBuf>> {
@@ -146,12 +207,18 @@ impl InstallProvider for PacsProvider {
     }
 
     fn availability(&self) -> Result<()> {
-        if cfg!(all(windows, target_arch = "x86_64")) {
+        if cfg!(any(
+            all(windows, target_arch = "x86_64"),
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )) {
             Ok(())
         } else {
             Err(InstallError::new(
                 Code::PlatformUnsupported,
-                "AutoPacs native install currently supports Windows x64",
+                "AutoPacs native install currently supports Windows x64 and Linux x64/arm64",
             ))
         }
     }
@@ -533,5 +600,141 @@ mod tests {
             second_plan.install_path.as_deref(),
             Some(custom_root.join("apps").join("second-app").as_path())
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use std::io::Write;
+    use std::time::Duration;
+
+    use base64::prelude::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    use super::*;
+    use crate::service::InstallService;
+
+    #[test]
+    fn linux_pacs_install_and_managed_launch_executes_entrypoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        let marker = dir.path().join("launched.txt");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "linux-demo";
+        let version = "0.1.0";
+        let script = format!("#!/bin/sh\necho ok > '{}'\n", marker.display());
+        let exe_bytes = script.into_bytes();
+        let exe_sha = hex::encode(digest(&SHA256, &exe_bytes));
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let manifest = serde_json::to_vec(&json!({
+            "app": id,
+            "version": version,
+            "source_revision": commit,
+            "files": [{
+                "path": id,
+                "bytes": exe_bytes.len() as u64,
+                "sha256": exe_sha,
+            }],
+        }))
+        .unwrap();
+        let filename = format!("{id}-{version}.zip");
+        let zip_path = archives.join(&filename);
+        let mut writer = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        let opts = SimpleFileOptions::default();
+        writer.start_file(format!("payload/{id}"), opts).unwrap();
+        writer.write_all(&exe_bytes).unwrap();
+        writer
+            .start_file("payload/resources/release-manifest.json", opts)
+            .unwrap();
+        writer.write_all(&manifest).unwrap();
+        writer.finish().unwrap();
+        let zip_bytes = fs::read(&zip_path).unwrap();
+
+        let payload = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index/1",
+            "channel": "stable",
+            "sequence": 1,
+            "expires_at": "2030-01-01T00:00:00Z",
+            "artifacts": [{
+                "id": id,
+                "title": "Linux Demo",
+                "summary": "Linux launch fixture",
+                "version": version,
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "source_commit": commit,
+                "url": format!("https://github.com/auto-stack/{id}/releases/download/v{version}/{filename}"),
+                "bytes": zip_bytes.len() as u64,
+                "sha256": hex::encode(digest(&SHA256, &zip_bytes)),
+                "archive": "zip",
+                "manifest_path": "payload/resources/release-manifest.json",
+                "entrypoint": format!("payload/{id}"),
+                "runtime_requirements": [],
+            }],
+        }))
+        .unwrap();
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[93; 32]).unwrap();
+        let envelope = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index-envelope/1",
+            "key_id": "linux-launch-test",
+            "payload_b64": BASE64_STANDARD.encode(&payload),
+            "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+        }))
+        .unwrap();
+        fs::write(&index_path, envelope).unwrap();
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "linux-launch-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        // Launching an uninstalled ID fails with UnknownId.
+        let err = service.launch(id).unwrap_err();
+        assert_eq!(err.code, Code::UnknownId);
+
+        let plan = service
+            .plan_at(
+                &PlanRequest {
+                    op: Op::Install,
+                    id: id.into(),
+                    scope: Some(Scope::User),
+                },
+                Some(&custom_root),
+            )
+            .unwrap();
+        let receipt = service.submit(&plan.plan_id, None, true).unwrap();
+        assert_eq!(receipt.state, Some(TaskState::Succeeded));
+
+        let launched = service.launch(id).unwrap();
+        assert_eq!(launched.package_id, id);
+        assert!(launched.pid > 0);
+        for _ in 0..40 {
+            if marker.is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "ok");
     }
 }

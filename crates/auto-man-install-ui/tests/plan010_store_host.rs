@@ -1161,7 +1161,13 @@ async fn v04_signed_fixture_queries_and_bad_signature_expiry_rejection() {
     assert_eq!(zh_entry["mapping"]["provider"], "auto-pacs");
     assert_eq!(zh_entry["mapping"]["package_id"], "zh-editor");
     assert_eq!(zh_entry["mapping"]["version"], "0.1.0");
-    if cfg!(all(windows, target_arch = "x86_64")) {
+    if cfg!(any(
+        all(windows, target_arch = "x86_64"),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )) {
         assert_eq!(zh_entry["availability"], "supported");
         assert_eq!(zh_entry["actions"], json!(["install"]));
     } else {

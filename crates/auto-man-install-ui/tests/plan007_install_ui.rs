@@ -476,6 +476,7 @@ fn v08_featurepack_readonly_and_wrong_version_zero_backend_calls() {
     let rw = CallerAuth::new("rw-cred");
 
     assert!(sess.plan_action(&ro, "sample-note", Op::Install, Some(Scope::User)).is_err());
+    assert!(sess.launch_action(&ro, "sample-note").is_err());
     assert!(sess.plan_action(&bad_ver, "sample-note", Op::Install, Some(Scope::User)).is_err());
     assert_eq!(sess.backend_call_count(), 0, "unauthorized or wrong-version calls must never hit backend");
 

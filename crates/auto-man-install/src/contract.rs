@@ -454,6 +454,20 @@ pub struct SubmitReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchReceipt {
+    pub schema_version: u32,
+    pub interface: Interface,
+    pub id: ItemId,
+    pub package_id: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub install_path: std::path::PathBuf,
+    pub entrypoint: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub code: Code,
     pub message: String,

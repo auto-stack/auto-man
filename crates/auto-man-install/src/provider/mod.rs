@@ -116,6 +116,7 @@ pub fn default_providers() -> Vec<Box<dyn InstallProvider>> {
     match std::env::var("AUTO_INSTALL_PROVIDER").ok().as_deref() {
         Some("nix") => return vec![Box::new(nix::NixProvider::default())],
         Some("winget") => return vec![Box::new(winget::WingetProvider::default())],
+        Some("pacs") | Some("auto-pacs") => return vec![Box::new(pacs::PacsProvider::default())],
         Some(other) => {
             eprintln!("auto-install: unknown AUTO_INSTALL_PROVIDER `{other}`");
             return Vec::new();
@@ -124,7 +125,7 @@ pub fn default_providers() -> Vec<Box<dyn InstallProvider>> {
     }
     #[cfg(target_os = "linux")]
     {
-        vec![Box::new(nix::NixProvider::default())]
+        vec![Box::new(nix::NixProvider::default()), Box::new(pacs::PacsProvider::default())]
     }
     #[cfg(target_os = "windows")]
     {

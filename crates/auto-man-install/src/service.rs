@@ -147,7 +147,9 @@ impl InstallService {
         let mut catalog = match host {
             Ok(catalog) => catalog,
             Err(e) if e.code == Code::ReadFailed && std::env::var_os("AUTO_INSTALL_CATALOG").is_none()
-                && self.catalog_path == self.store.dir.join("catalog.json") && matches!(self.catalog_path.try_exists(), Ok(false))
+                && (self.catalog_path == self.store.dir.join("catalog.json")
+                    || self.catalog_path == Path::new("/etc/autonix/software-catalog.json"))
+                && matches!(self.catalog_path.try_exists(), Ok(false))
                 && (id.is_some() || pacs.catalog_enabled()) =>
             {
                 Catalog { schema: CATALOG_SCHEMA.into(), revision: "no-host-catalog".into(), items: Vec::new() }
@@ -197,9 +199,11 @@ impl InstallService {
             .transpose()?
             .unwrap_or_default();
         let mut notes = Vec::new();
+        let pacs_enabled = provider::find(&self.providers, provider::pacs::PROVIDER)
+            .is_some_and(InstallProvider::catalog_enabled);
         let mut entries = match p.inventory() {
             Ok(entries) => entries,
-            Err(e) if !native.is_empty() => {
+            Err(e) if !native.is_empty() || (pacs_enabled && e.code == Code::ProviderUnavailable) => {
                 notes.push(format!("{provider_id}: {}", e.message));
                 Vec::new()
             }
@@ -922,5 +926,55 @@ impl InstallService {
             ));
         }
         Ok(PlanRequest { op: task.op, id: task.id, scope: Some(task.target.scope) })
+    }
+
+    /// Launch an installed managed AutoPacs application using its verified receipt entrypoint.
+    pub fn launch(&self, id: &str) -> Result<LaunchReceipt> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(InstallError::new(Code::InvalidArgument, "application ID must not be empty"));
+        }
+        let inv = self.inventory()?;
+        let Some(entry) = inv.entries.into_iter().find(|e| {
+            e.package.provider == provider::pacs::PROVIDER
+                && e.ownership == Ownership::Managed
+                && (e.catalog_id.as_deref() == Some(trimmed) || e.package.package_id == trimmed)
+        }) else {
+            return Err(InstallError::new(
+                Code::UnknownId,
+                format!("managed AutoPacs app `{trimmed}` is not installed"),
+            ));
+        };
+        let install_path = entry.install_path.ok_or_else(|| {
+            InstallError::new(
+                Code::CorruptState,
+                format!("managed AutoPacs app `{trimmed}` has no install_path"),
+            )
+        })?;
+        let (exe, entrypoint) =
+            provider::pacs::verified_launch_target(&install_path, &entry.package.package_id)?;
+        let child = std::process::Command::new(&exe)
+            .current_dir(&install_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                InstallError::new(
+                    Code::ProviderFailed,
+                    format!("failed to launch `{}`: {e}", exe.display()),
+                )
+            })?;
+        Ok(LaunchReceipt {
+            schema_version: SCHEMA_VERSION,
+            interface: Interface,
+            id: entry.catalog_id.unwrap_or_else(|| entry.package.package_id.clone()),
+            package_id: entry.package.package_id,
+            provider: entry.package.provider,
+            version: entry.version,
+            install_path,
+            entrypoint,
+            pid: child.id(),
+        })
     }
 }

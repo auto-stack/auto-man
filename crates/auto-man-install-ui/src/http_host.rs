@@ -60,6 +60,13 @@ struct RetryBody {
     task_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct LaunchBody {
+    interface_version: String,
+    cred: String,
+    id: String,
+}
+
 struct HttpRequest {
     method: String,
     path: String,
@@ -496,6 +503,25 @@ async fn dispatch(
                 let sess = Arc::clone(&session);
                 let result =
                     run_blocking("retry", move || sess.retry_task(&auth, &b.task_id)).await;
+                reply_result(stream, result).await
+            }
+            Err(e) => {
+                write_err(
+                    stream,
+                    InstallError::new(Code::InvalidArgument, e.to_string()),
+                )
+                .await
+            }
+        },
+        ("POST", "/api/launch") => match serde_json::from_str::<LaunchBody>(&req.body) {
+            Ok(b) => {
+                let auth = CallerAuth {
+                    interface_version: b.interface_version,
+                    cred: b.cred,
+                };
+                let sess = Arc::clone(&session);
+                let result =
+                    run_blocking("launch", move || sess.launch_action(&auth, &b.id)).await;
                 reply_result(stream, result).await
             }
             Err(e) => {

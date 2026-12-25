@@ -12,7 +12,14 @@ pub fn app_executable(app: &Path, entrypoint: &str) -> io::Result<PathBuf> {
             || part.chars().any(|c| {
                 c.is_control() || matches!(c, '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*')
             })
-    }) || !Path::new(entrypoint)
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid installed entry point",
+        ));
+    }
+    #[cfg(windows)]
+    if !Path::new(entrypoint)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     {
