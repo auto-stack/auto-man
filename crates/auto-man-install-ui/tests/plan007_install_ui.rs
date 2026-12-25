@@ -189,7 +189,10 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
             CatalogItem {
                 id: "neovim".to_owned(),
                 title: "Neovim".to_owned(),
+                title_zh: None,
                 summary: "系统预装文本编辑器".to_owned(),
+                icon: None,
+                category: None,
                 keywords: vec!["editor".to_owned(), "编辑器".to_owned()],
                 item_kind: ItemKind::SystemComponent,
                 mappings: vec![Mapping {
@@ -205,7 +208,10 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
             CatalogItem {
                 id: "sample-note".to_owned(),
                 title: "Sample Note".to_owned(),
+                title_zh: None,
                 summary: "用户级隔离样本笔记".to_owned(),
+                icon: None,
+                category: None,
                 keywords: vec!["notes".to_owned(), "笔记".to_owned()],
                 item_kind: ItemKind::Application,
                 mappings: vec![Mapping {
@@ -221,7 +227,10 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
             CatalogItem {
                 id: "rust-suite".to_owned(),
                 title: "Rust Dev Suite".to_owned(),
+                title_zh: None,
                 summary: "开发环境套件（S2 暂不提供安装）".to_owned(),
+                icon: None,
+                category: None,
                 keywords: vec!["rust".to_owned(), "dev".to_owned()],
                 item_kind: ItemKind::Environment,
                 mappings: vec![Mapping {
@@ -237,7 +246,10 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
             CatalogItem {
                 id: "other-os-app".to_owned(),
                 title: "Other OS App".to_owned(),
+                title_zh: None,
                 summary: "跨平台不可用示例".to_owned(),
+                icon: None,
+                category: None,
                 keywords: vec!["unsupported".to_owned()],
                 item_kind: ItemKind::Application,
                 mappings: vec![Mapping {

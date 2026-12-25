@@ -276,8 +276,14 @@ pub struct Mapping {
 pub struct CatalogItem {
     pub id: ItemId,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_zh: Option<String>,
     #[serde(default)]
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     #[serde(default)]
     pub keywords: Vec<String>,
     pub item_kind: ItemKind,
@@ -364,7 +370,13 @@ pub enum Availability {
 pub struct CatalogEntry {
     pub id: ItemId,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_zh: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     pub keywords: Vec<String>,
     pub item_kind: ItemKind,
     pub availability: Availability,

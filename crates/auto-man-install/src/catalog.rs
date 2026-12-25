@@ -404,7 +404,10 @@ fn project_autonix_catalog(
         items.push(CatalogItem {
             id,
             title,
+            title_zh: None,
             summary,
+            icon: None,
+            category: None,
             keywords,
             item_kind,
             mappings,

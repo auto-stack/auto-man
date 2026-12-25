@@ -281,10 +281,12 @@ impl InstallService {
         let mut entries = Vec::new();
         for item in &catalog.items {
             let hay = format!(
-                "{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}",
                 item.id,
                 item.title,
+                item.title_zh.as_deref().unwrap_or(""),
                 item.summary,
+                item.category.as_deref().unwrap_or(""),
                 item.keywords.join("\n")
             )
             .to_lowercase();
@@ -339,7 +341,10 @@ impl InstallService {
         let mut entry = CatalogEntry {
             id: item.id.clone(),
             title: item.title.clone(),
+            title_zh: item.title_zh.clone(),
             summary: item.summary.clone(),
+            icon: item.icon.clone(),
+            category: item.category.clone(),
             keywords: item.keywords.clone(),
             item_kind: item.item_kind,
             availability: Availability::Unsupported,

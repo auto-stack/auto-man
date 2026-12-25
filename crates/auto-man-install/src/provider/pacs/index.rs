@@ -30,7 +30,15 @@ pub struct RuntimeRequirement {
 pub struct Artifact {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_zh: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
     pub version: String,
     pub os: String,
     pub arch: String,
@@ -382,6 +390,10 @@ fn verify(
             .collect::<Vec<_>>();
         if !is_id(&entry.id)
             || !valid_path(&entry.id)
+            || entry.icon.as_deref().is_some_and(|v| !is_id(v))
+            || entry.category.as_deref().is_some_and(|v| !is_id(v))
+            || entry.title_zh.as_deref().is_some_and(|v| v.trim().is_empty())
+            || entry.keywords.iter().any(|k| k.trim().is_empty())
             || Version::parse(&entry.version).is_err()
             || entry.os.is_empty()
             || entry.arch.is_empty()
@@ -525,11 +537,26 @@ impl Index {
             let item = items.entry(&artifact.id).or_insert_with(|| CatalogItem {
                 id: artifact.id.clone(),
                 title: artifact.title.clone(),
+                title_zh: artifact.title_zh.clone(),
                 summary: artifact.summary.clone(),
-                keywords: Vec::new(),
+                icon: artifact.icon.clone(),
+                category: artifact.category.clone(),
+                keywords: artifact.keywords.clone(),
                 item_kind: ItemKind::Application,
                 mappings: Vec::new(),
             });
+            if item.title_zh.is_none() {
+                item.title_zh = artifact.title_zh.clone();
+            }
+            if item.icon.is_none() {
+                item.icon = artifact.icon.clone();
+            }
+            if item.category.is_none() {
+                item.category = artifact.category.clone();
+            }
+            if item.keywords.is_empty() && !artifact.keywords.is_empty() {
+                item.keywords = artifact.keywords.clone();
+            }
             item.mappings.push(Mapping {
                 provider: PROVIDER.into(),
                 package_id: artifact.id.clone(),
@@ -702,5 +729,65 @@ mod tests {
         assert_eq!(payload.artifacts.len(), 1);
         assert_eq!(payload.artifacts[0].id, "auto-scape");
         assert_eq!(payload.artifacts[0].version, "0.1.0-fixture");
+    }
+
+    #[test]
+    fn optional_display_metadata_round_trips_and_validates_slugs() {
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[77; 32]).unwrap();
+        let key = Key {
+            key_id: "meta-test".into(),
+            public_key_b64: BASE64_STANDARD.encode(signer.public_key().as_ref()),
+            fixture_index: None,
+            fixture_archives: None,
+        };
+        let make_env = |icon: &str| {
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": 1,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [{
+                    "id": "auto-explorer",
+                    "title": "AutoExplorer",
+                    "title_zh": "文件管理器",
+                    "summary": "Dual-pane file browser",
+                    "icon": icon,
+                    "category": "system",
+                    "keywords": ["files", "文件管理器"],
+                    "version": "0.1.0",
+                    "os": "linux",
+                    "arch": "aarch64",
+                    "source_commit": "0123456789abcdef0123456789abcdef01234567",
+                    "url": "https://github.com/auto-stack/auto-explorer/releases/download/v0.1.0/auto-explorer-0.1.0-linux-aarch64-0123456789ab.zip",
+                    "bytes": 128,
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "archive": "zip",
+                    "manifest_path": "payload/resources/release-manifest.json",
+                    "entrypoint": "payload/auto-explorer",
+                    "runtime_requirements": [],
+                }],
+            }))
+            .unwrap();
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": key.key_id,
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap()
+        };
+        let now = OffsetDateTime::parse("2026-12-25T00:00:00Z", &Rfc3339).unwrap();
+        let (payload, _) = verify(&make_env("folder"), Channel::Stable, &key, now).unwrap();
+        let idx = Index {
+            source: "https://pacs.auto-lang.cn/v1/stable/index.json".into(),
+            revision: "rev".into(),
+            artifacts: payload.artifacts,
+        };
+        let cat = idx.catalog();
+        assert_eq!(cat.items[0].title_zh.as_deref(), Some("文件管理器"));
+        assert_eq!(cat.items[0].icon.as_deref(), Some("folder"));
+        assert_eq!(cat.items[0].category.as_deref(), Some("system"));
+        assert_eq!(cat.items[0].keywords, vec!["files", "文件管理器"]);
+        assert!(verify(&make_env("../bad"), Channel::Stable, &key, now).is_err());
     }
 }

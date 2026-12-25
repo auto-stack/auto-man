@@ -431,7 +431,11 @@ mod tests {
         let candidate = Artifact {
             id: "fixture".into(),
             title: "Fixture".into(),
+            title_zh: None,
             summary: String::new(),
+            icon: None,
+            category: None,
+            keywords: Vec::new(),
             version: "1.0.0".into(),
             os: "windows".into(),
             arch: "x86_64".into(),

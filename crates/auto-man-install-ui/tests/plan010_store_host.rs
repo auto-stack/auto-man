@@ -316,7 +316,10 @@ fn item(id: &str, title: &str, summary: &str, keywords: &[&str]) -> CatalogItem 
     CatalogItem {
         id: id.to_owned(),
         title: title.to_owned(),
+        title_zh: None,
         summary: summary.to_owned(),
+        icon: None,
+        category: None,
         keywords: keywords.iter().map(|s| (*s).to_owned()).collect(),
         item_kind: ItemKind::Application,
         mappings: vec![Mapping {
