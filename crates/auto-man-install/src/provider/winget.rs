@@ -158,16 +158,40 @@ impl WingetProvider {
             .map_err(|e| InstallError::new(Code::ReadFailed, format!("cannot write {}: {e}", path.display())))
     }
 
+    /// POSIX keeps only the low byte of a process exit code while WinGet
+    /// reports full HRESULT-style values. On non-Windows cross-runs of the
+    /// scripted fake host, restore the known full code so the adapter's
+    /// outcome (and task record) is identical to a Windows x64 run.
+    fn normalize_outcome(outcome: ProcessOutcome) -> ProcessOutcome {
+        #[cfg(not(windows))]
+        {
+            let mut outcome = outcome;
+            if let Some(code) = outcome.exit_code {
+                outcome.exit_code = Some(match code {
+                    21 => EXIT_MULTIPLE_MATCHES,
+                    16 => EXIT_NO_APPLICABLE_INSTALLER,
+                    42 => EXIT_REQUIRES_ADMIN,
+                    other => other,
+                });
+            }
+            outcome
+        }
+        #[cfg(windows)]
+        {
+            outcome
+        }
+    }
+
     /// A host-manager write (install, upgrade, uninstall).
     fn winget_write(&self, args: &[&str]) -> Result<ProcessOutcome> {
         let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        process::run(&self.winget, &argv)
+        process::run(&self.winget, &argv).map(Self::normalize_outcome)
     }
 
     /// A host-manager read (list, show), bounded by the read timeout.
     fn winget(&self, args: &[&str]) -> Result<ProcessOutcome> {
         let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        process::run_read(&self.winget, &argv)
+        process::run_read(&self.winget, &argv).map(Self::normalize_outcome)
     }
 
     /// Entry for a package this adapter installed, when its registry key

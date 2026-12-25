@@ -315,6 +315,9 @@ impl InstallUiSession {
             scope,
         })?;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // The preview was produced against the current catalog; keep the UI
+        // cache in step so a fresh preview is not rejected by an older search.
+        st.catalog_revision = Some(plan.catalog_revision.clone());
         st.pending_plan = Some(CachedPlan {
             plan_id: plan.plan_id.clone(),
             item_id: plan.id.clone(),
@@ -380,10 +383,15 @@ impl InstallUiSession {
             drop(gate);
             loop {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svc.drive()));
-                if result.is_err() {
-                    eprintln!(
+                match result {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => eprintln!(
+                        "[auto-install-ui] background driver stopped with {}: {}; queued tasks stay stored for the next drive",
+                        error.code, error.message
+                    ),
+                    Err(_) => eprintln!(
                         "[auto-install-ui] background driver panicked; queued tasks stay stored for the next drive"
-                    );
+                    ),
                 }
                 let mut gate = driver.lock().unwrap_or_else(|e| e.into_inner());
                 if gate.pending {

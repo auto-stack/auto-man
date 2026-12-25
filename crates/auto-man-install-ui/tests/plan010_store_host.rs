@@ -112,6 +112,7 @@ struct Behavior {
     block_first_inventory: Option<Arc<Gate>>,
     execute_failures: usize,
     execute_delay: Option<Duration>,
+    block_first_execute: Option<Arc<Gate>>,
     availability_failure: bool,
     panic_inventory: bool,
 }
@@ -243,14 +244,17 @@ impl InstallProvider for MockProvider {
     }
 
     fn execute(&self, task: &Task, resolution: &Resolution) -> Result<ProcessOutcome> {
-        let (fail, delay) = {
+        let (fail, delay, gate) = {
             let mut b = self.behavior.lock().unwrap_or_else(|e| e.into_inner());
             let fail = b.execute_failures > 0;
             if fail {
                 b.execute_failures -= 1;
             }
-            (fail, b.execute_delay)
+            (fail, b.execute_delay, b.block_first_execute.take())
         };
+        if let Some(gate) = gate {
+            gate.block_here();
+        }
         if let Some(delay) = delay {
             std::thread::sleep(delay);
         }
@@ -305,6 +309,7 @@ struct Harness {
     svc: Arc<InstallService>,
     sess: Arc<InstallUiSession>,
     behavior: Arc<Mutex<Behavior>>,
+    installed: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 fn item(id: &str, title: &str, summary: &str, keywords: &[&str]) -> CatalogItem {
@@ -358,6 +363,16 @@ fn write_catalog(path: &Path, revision: &str, version: &str) {
 }
 
 fn setup_with(policy: Arc<PolicyConfig>, behavior: Behavior, revision: &str, version: &str) -> Harness {
+    setup_with_ttl(policy, behavior, revision, version, PLAN_TTL_MS)
+}
+
+fn setup_with_ttl(
+    policy: Arc<PolicyConfig>,
+    behavior: Behavior,
+    revision: &str,
+    version: &str,
+    ttl_ms: u64,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
     let cat_path = dir.path().join("catalog.json");
@@ -371,9 +386,10 @@ fn setup_with(policy: Arc<PolicyConfig>, behavior: Behavior, revision: &str, ver
         installed: Arc::clone(&installed),
         behavior: Arc::clone(&behavior),
     };
-    let svc = Arc::new(
-        InstallService::with_providers(&state_dir, &cat_path, vec![Box::new(provider)]).unwrap(),
-    );
+    let mut svc =
+        InstallService::with_providers(&state_dir, &cat_path, vec![Box::new(provider)]).unwrap();
+    svc.plan_ttl_ms = ttl_ms;
+    let svc = Arc::new(svc);
     let sess = Arc::new(InstallUiSession::new(Arc::clone(&svc), policy));
     Harness {
         _dir: dir,
@@ -382,6 +398,7 @@ fn setup_with(policy: Arc<PolicyConfig>, behavior: Behavior, revision: &str, ver
         svc,
         sess,
         behavior,
+        installed,
     }
 }
 
@@ -1065,8 +1082,8 @@ fn fixture_artifact(id: &str, title: &str, summary: &str) -> Value {
         "title": title,
         "summary": summary,
         "version": "0.1.0",
-        "os": "windows",
-        "arch": "x86_64",
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
         "source_commit": commit,
         "url": format!("https://github.com/auto-stack/{id}/releases/download/v0.1.0/{id}-0.1.0.zip"),
         "bytes": 42,
@@ -1134,11 +1151,23 @@ async fn v04_signed_fixture_queries_and_bad_signature_expiry_rejection() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["query"], "中文 编辑器");
     assert!(body["catalog_revision"].as_str().unwrap().contains("pacs-stable"));
-    assert!(body["entries"]
+    let zh_entry = body["entries"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|e| e["id"] == "zh-editor" && e["title"] == "中文 编辑器"));
+        .find(|e| e["id"] == "zh-editor")
+        .unwrap();
+    assert_eq!(zh_entry["title"], "中文 编辑器");
+    assert_eq!(zh_entry["mapping"]["provider"], "auto-pacs");
+    assert_eq!(zh_entry["mapping"]["package_id"], "zh-editor");
+    assert_eq!(zh_entry["mapping"]["version"], "0.1.0");
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        assert_eq!(zh_entry["availability"], "supported");
+        assert_eq!(zh_entry["actions"], json!(["install"]));
+    } else {
+        assert_eq!(zh_entry["availability"], "unsupported");
+        assert_eq!(zh_entry["reason"], "platform_unsupported");
+    }
     let query_cpp = auth_get(
         "/api/catalog?interface_version=auto.install%2F1&q=C%2B%2B",
         "rw-cred",
@@ -1761,14 +1790,29 @@ async fn v06_idempotency_revision_interleaving_and_retry() {
     assert!(!MockProvider::marker(&h.root, "sample-note").exists());
     assert_eq!(h.svc.tasks().unwrap().tasks.len(), 1);
 
-    // Interleaving: enqueue a second task while the first drive is still active;
-    // both must be driven to completion.
-    h.behavior.lock().unwrap().execute_delay = Some(Duration::from_millis(200));
+    // Interleaving: hold the first task inside the provider while a second
+    // submit is already queued behind the profile lock; both must finish.
+    let execute_gate = Gate::new();
+    h.behavior.lock().unwrap().block_first_execute = Some(Arc::clone(&execute_gate));
     let (status, first_receipt) = plan_and_submit(addr, "sample-note", Some("interleave-1"), "install").await;
     assert_eq!(status, 200, "{first_receipt}");
-    let (status, second_receipt) = plan_and_submit(addr, "cpp-tool", Some("interleave-2"), "install").await;
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while !execute_gate.entered.load(Ordering::SeqCst) {
+        assert!(Instant::now() < wait_deadline, "first drive never reached the provider");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(h.sess.has_active_tasks(), "first drive must still be active");
+    let second = tokio::spawn(async move {
+        plan_and_submit(addr, "cpp-tool", Some("interleave-2"), "install").await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !second.is_finished(),
+        "second submit must still be waiting behind the active first drive"
+    );
+    execute_gate.release();
+    let (status, second_receipt) = second.await.unwrap();
     assert_eq!(status, 200, "{second_receipt}");
-    h.behavior.lock().unwrap().execute_delay = None;
     let first_task = first_receipt["task_id"].as_str().unwrap().to_owned();
     let second_task = second_receipt["task_id"].as_str().unwrap().to_owned();
     let first_done = wait_task_done(addr, &first_task, "rw-cred").await;
@@ -1895,4 +1939,122 @@ async fn v06_idempotency_revision_interleaving_and_retry() {
 
     server.abort();
     assert!(t.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v06_state_token_change_and_plan_expiry_over_http() {
+    let t = Instant::now();
+    let h = setup();
+    let (addr, server) = start_server(Arc::clone(&h.sess)).await;
+
+    // A state-token change after preview invalidates submit even when the
+    // catalog revision did not move.
+    let plan_body = json!({
+        "interface_version": INTERFACE,
+        "cred": "rw-cred",
+        "id": "sample-note",
+        "op": "install",
+        "scope": "user"
+    })
+    .to_string();
+    let (status, plan) = parse_response(&http_raw(addr, &post_request("/api/plan", &plan_body)).await);
+    assert_eq!(status, 200, "{plan}");
+    h.installed
+        .lock()
+        .unwrap()
+        .insert("sample-note".to_owned(), "9.9.9".to_owned());
+    let submit_body = json!({
+        "interface_version": INTERFACE,
+        "cred": "rw-cred",
+        "plan_id": plan["plan_id"],
+        "idempotency_key": "state-token-key"
+    })
+    .to_string();
+    let (status, changed) = parse_response(&http_raw(addr, &post_request("/api/submit", &submit_body)).await);
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "state_changed");
+    assert!(h.svc.tasks().unwrap().tasks.is_empty());
+    assert!(!MockProvider::marker(&h.root, "sample-note").exists());
+    server.abort();
+
+    // Plan expiry keeps the existing status mapping (500) and creates no task.
+    let h_exp = setup_with_ttl(
+        make_policy(),
+        Behavior::default(),
+        "rev-exp",
+        "1.0.0",
+        1,
+    );
+    let (exp_addr, exp_server) = start_server(Arc::clone(&h_exp.sess)).await;
+    let exp_plan_body = json!({
+        "interface_version": INTERFACE,
+        "cred": "rw-cred",
+        "id": "alpha",
+        "op": "install",
+        "scope": "user"
+    })
+    .to_string();
+    let (status, exp_plan) =
+        parse_response(&http_raw(exp_addr, &post_request("/api/plan", &exp_plan_body)).await);
+    assert_eq!(status, 200, "{exp_plan}");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let exp_submit = json!({
+        "interface_version": INTERFACE,
+        "cred": "rw-cred",
+        "plan_id": exp_plan["plan_id"],
+        "idempotency_key": "expired-key"
+    })
+    .to_string();
+    let (status, expired) =
+        parse_response(&http_raw(exp_addr, &post_request("/api/submit", &exp_submit)).await);
+    assert_eq!(status, 500, "{expired}");
+    assert_eq!(expired["code"], "plan_expired");
+    assert!(h_exp.svc.tasks().unwrap().tasks.is_empty());
+    assert!(!MockProvider::marker(&h_exp.root, "alpha").exists());
+    exp_server.abort();
+    assert!(t.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn ui_search_cache_does_not_reject_a_newer_preview() {
+    let t = Instant::now();
+    let h = setup();
+    let auth = CallerAuth::new("rw-cred");
+    // A search records revision rev-1 in the UI cache.
+    h.sess.search(&auth, "alpha").unwrap();
+    assert_eq!(h.sess.state().catalog_revision.as_deref(), Some("rev-1"));
+    // The catalog moves to rev-2 and a fresh preview is produced without
+    // another search; submitting that current preview must be accepted.
+    write_catalog(&h.cat_path, "rev-2", "1.0.0");
+    let plan = h
+        .sess
+        .plan_action(&auth, "sample-note", Op::Install, Some(Scope::User))
+        .unwrap();
+    assert_eq!(plan.catalog_revision, "rev-2");
+    let receipt = h
+        .sess
+        .submit_action(&auth, &plan.plan_id, Some("cache-key"))
+        .unwrap();
+    h.sess.wait_for_background_worker();
+    assert_eq!(h.svc.task(&receipt.task_id).unwrap().state, TaskState::Succeeded);
+    assert!(MockProvider::marker(&h.root, "sample-note").exists());
+    assert!(t.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_read_timeout_is_bounded() {
+    let h = setup();
+    let (addr, server) = start_server(Arc::clone(&h.sess)).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /api/health HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    stream.flush().await.unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    let raw = String::from_utf8_lossy(&buf);
+    assert!(raw.contains("400 Bad Request"), "{raw}");
+    assert!(raw.contains("HTTP request was not completed within 5000 ms"), "{raw}");
+    server.abort();
 }
