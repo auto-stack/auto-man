@@ -1,6 +1,6 @@
 # PLAN-011：版本化原子更新、回滚与文件级增量更新
 
-- **状态**：已立项（分 Stage 1 / Stage 2 实施）
+- **状态**：Stage 1 / Stage 2 / Stage 3 已实现
 - **日期**：2026-12-25
 - **路线对齐**：[auto-install-roadmap.md](../roadmaps/auto-install-roadmap.md)（M2-A / M2-B / M4）
 - **关联计划**：

@@ -9,7 +9,7 @@ use flate2::read::DeflateDecoder;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
-use super::index::{self, Artifact, PROVIDER};
+use super::index::{self, Artifact, BinaryPatch, PROVIDER};
 use super::launcher_target::{app_executable, TARGET_FILE};
 use super::layout::Layout;
 use crate::contract::{
@@ -52,6 +52,8 @@ struct FileMapEntry {
 struct IncrementalStats {
     reused_files: usize,
     reused_bytes: u64,
+    patched_files: usize,
+    patched_bytes: u64,
     downloaded_files: usize,
     downloaded_bytes: u64,
 }
@@ -512,8 +514,90 @@ fn apply_unix_mode(_path: &Path, _unix_mode: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+fn fetch_patch_bytes(profile: &Path, patch: &BinaryPatch) -> Result<Vec<u8>> {
+    let raw = if let Some(loopback_url) = index::fixture_range_url(profile, &patch.url)? {
+        let client = index::range_client(true)?;
+        let resp = client
+            .get(&loopback_url)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(index::network)?;
+        let mut buf = Vec::new();
+        resp.take(patch.bytes + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| failure(format!("cannot read fixture patch: {e}")))?;
+        buf
+    } else if let Some(patch_path) = index::fixture_patch_path(profile, &patch.url)? {
+        let file = File::open(&patch_path).map_err(|e| io_at(&patch_path, e))?;
+        let mut buf = Vec::new();
+        file.take(patch.bytes + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| io_at(&patch_path, e))?;
+        buf
+    } else {
+        let client = index::range_client(false)?;
+        let resp = client
+            .get(&patch.url)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(index::network)?;
+        let mut buf = Vec::new();
+        resp.take(patch.bytes + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| failure(format!("cannot read remote patch: {e}")))?;
+        buf
+    };
+    if raw.len() as u64 != patch.bytes {
+        return Err(failure("AutoPacs binary patch byte length mismatch"));
+    }
+    let actual_sha = hex::encode(ring::digest::digest(&SHA256, &raw));
+    if actual_sha != patch.sha256 {
+        return Err(failure("AutoPacs binary patch SHA-256 mismatch"));
+    }
+    Ok(raw)
+}
+
+fn apply_zstd_patch(
+    profile: &Path,
+    patch: &BinaryPatch,
+    old_file_path: &Path,
+    output: &Path,
+    expected_crc32: u32,
+) -> Result<u64> {
+    let old_bytes = fs::read(old_file_path).map_err(|e| io_at(old_file_path, e))?;
+    let old_sha = hex::encode(ring::digest::digest(&SHA256, &old_bytes));
+    if old_sha != patch.from_sha256 {
+        return Err(failure("local base binary SHA-256 does not match patch from_sha256"));
+    }
+    let patch_bytes = fetch_patch_bytes(profile, patch)?;
+    let mut decoder = zstd::stream::Decoder::with_dictionary(patch_bytes.as_slice(), &old_bytes)
+        .map_err(|e| failure(format!("zstd patch decoder init failed: {e}")))?;
+    let _ = decoder.window_log_max(31);
+    let mut out_file = File::create_new(output).map_err(|e| io_at(output, e))?;
+    let checked = copy_checked(&mut decoder, &mut out_file, patch.target_bytes);
+    drop(out_file);
+    let (bytes, sha) = match checked {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = fs::remove_file(output);
+            return Err(failure(format!("zstd patch apply failed: {e}")));
+        }
+    };
+    if bytes != patch.target_bytes || sha != patch.target_sha256 {
+        let _ = fs::remove_file(output);
+        return Err(failure("patched binary length or SHA-256 mismatch"));
+    }
+    let written = fs::read(output).map_err(|e| io_at(output, e))?;
+    if crc32fast::hash(&written) != expected_crc32 {
+        let _ = fs::remove_file(output);
+        return Err(failure("patched binary CRC-32 mismatch"));
+    }
+    Ok(bytes)
+}
+
 fn try_stage_incremental(
     profile: &Path,
+    old_version: &str,
     old_payload_dir: &Path,
     staging: &Path,
     artifact: &Artifact,
@@ -565,6 +649,8 @@ fn try_stage_incremental(
     let mut to_download = Vec::<&FileMapEntry>::new();
     let mut reused_files = 0usize;
     let mut reused_bytes = 0u64;
+    let mut patched_files = 0usize;
+    let mut patched_bytes = 0u64;
 
     for entry in &filemap.entries {
         if !index::valid_path(&entry.path)
@@ -628,6 +714,29 @@ fn try_stage_incremental(
                         } else {
                             let _ = fs::remove_file(&output);
                         }
+                    }
+                }
+            }
+        }
+        if !reused && entry.path != artifact.manifest_path {
+            if let Some(patch) = artifact.patches.iter().find(|p| {
+                p.from_version == old_version
+                    && p.target_path == entry.path
+                    && p.target_sha256 == entry.sha256
+                    && p.target_bytes == entry.uncompressed_size
+            }) {
+                let old_file_path = old_payload_dir.join(&relative);
+                if old_file_path.is_file() {
+                    if let Ok(bytes) =
+                        apply_zstd_patch(profile, patch, &old_file_path, &output, entry.crc32)
+                    {
+                        apply_unix_mode(&output, entry.unix_mode)?;
+                        staged_files.insert(relative.clone(), (bytes, entry.sha256.clone()));
+                        patched_files += 1;
+                        patched_bytes += patch.bytes;
+                        reused = true;
+                    } else {
+                        let _ = fs::remove_file(&output);
                     }
                 }
             }
@@ -713,6 +822,8 @@ fn try_stage_incremental(
     Ok(Some(IncrementalStats {
         reused_files,
         reused_bytes,
+        patched_files,
+        patched_bytes,
         downloaded_files,
         downloaded_bytes,
     }))
@@ -889,12 +1000,12 @@ pub fn update(
         destination.join(&prev_rel)
     };
     let (mode, incremental_note) =
-        match try_stage_incremental(profile, &old_payload_dir, staging.path(), artifact, progress) {
+        match try_stage_incremental(profile, &prev_version, &old_payload_dir, staging.path(), artifact, progress) {
             Ok(Some(stats)) => (
                 DownloadMode::Single,
                 Some(format!(
-                    "Incremental update reused {} files ({} bytes) locally, downloaded {} files ({} bytes) via HTTP Range.",
-                    stats.reused_files, stats.reused_bytes, stats.downloaded_files, stats.downloaded_bytes
+                    "Incremental update reused {} files ({} bytes) locally, patched {} files ({} bytes), downloaded {} files ({} bytes) via HTTP Range.",
+                    stats.reused_files, stats.reused_bytes, stats.patched_files, stats.patched_bytes, stats.downloaded_files, stats.downloaded_bytes
                 )),
             ),
             Ok(None) | Err(_) => {
@@ -1193,6 +1304,7 @@ mod tests {
             entrypoint: "payload/entry.exe".into(),
             filemap_url: None,
             filemap_sha256: None,
+            patches: Vec::new(),
             runtime_requirements: Vec::new(),
         };
         let err = extract_zip(&path, staging.path(), &candidate).unwrap_err();

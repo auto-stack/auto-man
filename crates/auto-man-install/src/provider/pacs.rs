@@ -1825,4 +1825,251 @@ mod linux_tests {
         assert_eq!(fs::read_to_string(&user_data_file).unwrap(), r#"{"theme":"dark"}"#);
         assert!(service.inventory().unwrap().entries.is_empty());
     }
+
+    fn build_zstpatch_fixture(
+        archives: &Path,
+        id: &str,
+        from_version: &str,
+        old_exe: &[u8],
+        new_version: &str,
+        new_exe: &[u8],
+        asset: &[u8],
+    ) -> serde_json::Value {
+        let mut art = build_zip_with_filemap(archives, id, new_version, new_exe, asset);
+        let dir = archives.join(".patch-tmp");
+        fs::create_dir_all(&dir).unwrap();
+        let old_path = dir.join("old.bin");
+        let new_path = dir.join("new.bin");
+        let patch_name = format!("{id}-{new_version}-from-{from_version}.zstpatch");
+        let patch_path = archives.join(&patch_name);
+        fs::write(&old_path, old_exe).unwrap();
+        fs::write(&new_path, new_exe).unwrap();
+        let status = std::process::Command::new("zstd")
+            .arg(format!("--patch-from={}", old_path.display()))
+            .arg("-19")
+            .arg("--long=27")
+            .arg(&new_path)
+            .arg("-o")
+            .arg(&patch_path)
+            .arg("--force")
+            .arg("--quiet")
+            .status()
+            .expect("zstd CLI required for binary patch test");
+        assert!(status.success(), "zstd --patch-from failed");
+        let _ = fs::remove_dir_all(&dir);
+        let patch_bytes = fs::read(&patch_path).unwrap();
+        art["patches"] = json!([{
+            "from_version": from_version,
+            "from_sha256": hex::encode(digest(&SHA256, old_exe)),
+            "target_path": format!("payload/{id}"),
+            "target_sha256": hex::encode(digest(&SHA256, new_exe)),
+            "target_bytes": new_exe.len() as u64,
+            "url": format!("https://github.com/auto-stack/{id}/releases/download/v{new_version}/{patch_name}"),
+            "bytes": patch_bytes.len() as u64,
+            "sha256": hex::encode(digest(&SHA256, &patch_bytes)),
+        }]);
+        art
+    }
+
+    #[test]
+    fn linux_pacs_zstd_binary_patch_update_drastically_reduces_download() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "patch-demo";
+        let old_exe = make_incompressible_asset(1024 * 1024);
+        let mut new_exe = old_exe.clone();
+        // Mutate ~1% of the 1 MiB incompressible binary.
+        for b in &mut new_exe[400_000..410_000] {
+            *b ^= 0x5a;
+        }
+        let new_exe_sha = hex::encode(digest(&SHA256, &new_exe));
+        let asset = b"shared-static-asset";
+
+        let v1_art = build_zip_with_filemap(&archives, id, "1.0.0", &old_exe, asset);
+        let v2_art = build_zstpatch_fixture(&archives, id, "1.0.0", &old_exe, "1.1.0", &new_exe, asset);
+        let v2_zip_len = v2_art["bytes"].as_u64().unwrap() as usize;
+
+        let (port, bytes_sent, stop, server) = spawn_range_server(archives.clone(), None);
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[101; 32]).unwrap();
+        let write_index = |seq: u64, art: serde_json::Value| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": seq,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [art],
+            }))
+            .unwrap();
+            let env = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": "patch-test",
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap();
+            fs::write(&index_path, env).unwrap();
+        };
+
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "patch-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+                "fixture_base_url": format!("http://127.0.0.1:{port}"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        write_index(1, v1_art);
+        let p1 = service
+            .plan_at(
+                &PlanRequest { op: Op::Install, id: id.into(), scope: Some(Scope::User) },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
+
+        bytes_sent.store(0, Ordering::SeqCst);
+        write_index(2, v2_art);
+        let p2 = service
+            .plan(&PlanRequest { op: Op::Update, id: id.into(), scope: Some(Scope::User) })
+            .unwrap();
+        let r2 = service.submit(&p2.plan_id, None, true).unwrap();
+        assert_eq!(r2.state, Some(TaskState::Succeeded));
+        let sent = bytes_sent.load(Ordering::SeqCst);
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        assert!(
+            sent < v2_zip_len * 15 / 100,
+            "expected zstd patch wire bytes {sent} < 15% of full zip {v2_zip_len}"
+        );
+        let updated_exe = custom_root
+            .join("apps")
+            .join(id)
+            .join("versions")
+            .join("1.1.0")
+            .join(id);
+        assert_eq!(hex::encode(digest(&SHA256, &fs::read(&updated_exe).unwrap())), new_exe_sha);
+        let stdout = service.task(&r2.task_id).unwrap().outcome.unwrap().stdout_tail.unwrap();
+        assert!(stdout.contains("patched 1 files"), "{stdout}");
+    }
+
+    #[test]
+    fn linux_pacs_corrupted_zstd_patch_falls_back_cleanly() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "patch-fallback";
+        let old_exe = make_incompressible_asset(256 * 1024);
+        let mut new_exe = old_exe.clone();
+        for b in &mut new_exe[100_000..104_096] {
+            *b ^= 0xc3;
+        }
+        let new_exe_sha = hex::encode(digest(&SHA256, &new_exe));
+        let asset = b"shared-static-asset";
+
+        let v1_art = build_zip_with_filemap(&archives, id, "1.0.0", &old_exe, asset);
+        let v2_art = build_zstpatch_fixture(&archives, id, "1.0.0", &old_exe, "1.1.0", &new_exe, asset);
+
+        // Corrupt the .zstpatch file on disk after indexing so SHA-256 verification fails.
+        let patch_path = archives.join(format!("{id}-1.1.0-from-1.0.0.zstpatch"));
+        let mut raw_patch = fs::read(&patch_path).unwrap();
+        raw_patch[0] ^= 0xff;
+        fs::write(&patch_path, raw_patch).unwrap();
+
+        let (port, _bytes_sent, stop, server) = spawn_range_server(archives.clone(), None);
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[102; 32]).unwrap();
+        let write_index = |seq: u64, art: serde_json::Value| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": seq,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [art],
+            }))
+            .unwrap();
+            let env = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": "patch-fb-test",
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap();
+            fs::write(&index_path, env).unwrap();
+        };
+
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "patch-fb-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+                "fixture_base_url": format!("http://127.0.0.1:{port}"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        write_index(1, v1_art);
+        let p1 = service
+            .plan_at(
+                &PlanRequest { op: Op::Install, id: id.into(), scope: Some(Scope::User) },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
+
+        write_index(2, v2_art);
+        let p2 = service
+            .plan(&PlanRequest { op: Op::Update, id: id.into(), scope: Some(Scope::User) })
+            .unwrap();
+        let r2 = service.submit(&p2.plan_id, None, true).unwrap();
+        assert_eq!(r2.state, Some(TaskState::Succeeded));
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let updated_exe = custom_root
+            .join("apps")
+            .join(id)
+            .join("versions")
+            .join("1.1.0")
+            .join(id);
+        assert_eq!(hex::encode(digest(&SHA256, &fs::read(&updated_exe).unwrap())), new_exe_sha);
+        let stdout = service.task(&r2.task_id).unwrap().outcome.unwrap().stdout_tail.unwrap();
+        assert!(stdout.contains("patched 0 files"), "{stdout}");
+    }
 }

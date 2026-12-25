@@ -27,6 +27,18 @@ pub struct RuntimeRequirement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryPatch {
+    pub from_version: String,
+    pub from_sha256: String,
+    pub target_path: String,
+    pub target_sha256: String,
+    pub target_bytes: u64,
+    pub url: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Artifact {
     pub id: String,
     pub title: String,
@@ -53,6 +65,8 @@ pub struct Artifact {
     pub filemap_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filemap_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<BinaryPatch>,
     pub runtime_requirements: Vec<RuntimeRequirement>,
 }
 
@@ -449,6 +463,35 @@ fn verify(
                 .filemap_sha256
                 .as_deref()
                 .is_some_and(|sha| !is_hex(sha, 64))
+            || entry.patches.iter().any(|p| {
+                let Ok(purl) = reqwest::Url::parse(&p.url) else {
+                    return true;
+                };
+                let psegs = purl
+                    .path_segments()
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                Version::parse(&p.from_version).is_err()
+                    || !is_hex(&p.from_sha256, 64)
+                    || !valid_path(&p.target_path)
+                    || !p.target_path.starts_with("payload/")
+                    || p.target_path == entry.manifest_path
+                    || !is_hex(&p.target_sha256, 64)
+                    || !(1..=4 * 1024 * 1024 * 1024).contains(&p.target_bytes)
+                    || !(1..=MAX_ARCHIVE_BYTES).contains(&p.bytes)
+                    || !is_hex(&p.sha256, 64)
+                    || purl.scheme() != "https"
+                    || purl.host_str() != Some("github.com")
+                    || !purl.username().is_empty()
+                    || purl.password().is_some()
+                    || purl.port().is_some()
+                    || purl.query().is_some()
+                    || purl.fragment().is_some()
+                    || psegs.len() != 6
+                    || psegs[..5] != segments[..5]
+                    || !psegs[5].ends_with(".zstpatch")
+            })
             || !seen.insert((&entry.id, &entry.version, &entry.os, &entry.arch))
         {
             return Err(invalid(format!(
@@ -516,6 +559,14 @@ pub(super) fn fixture_filemap_path(profile: &Path, artifact: &Artifact) -> Resul
     let Some(fm_url) = artifact.filemap_url.as_deref() else {
         return Ok(None);
     };
+    fixture_sidecar_path(profile, fm_url, "filemap")
+}
+
+pub(super) fn fixture_patch_path(profile: &Path, patch_url: &str) -> Result<Option<PathBuf>> {
+    fixture_sidecar_path(profile, patch_url, "patch")
+}
+
+fn fixture_sidecar_path(profile: &Path, remote_url: &str, kind: &str) -> Result<Option<PathBuf>> {
     if !matches!(Channel::current(), Channel::Stable) {
         return Ok(None);
     }
@@ -531,12 +582,13 @@ pub(super) fn fixture_filemap_path(profile: &Path, artifact: &Artifact) -> Resul
             "AutoPacs fixture_archives path must be absolute",
         ));
     }
-    let url = reqwest::Url::parse(fm_url).map_err(|_| invalid("invalid AutoPacs filemap URL"))?;
+    let url = reqwest::Url::parse(remote_url)
+        .map_err(|_| invalid(format!("invalid AutoPacs {kind} URL")))?;
     let filename = url
         .path_segments()
         .and_then(|mut segments| segments.next_back())
         .filter(|name| valid_path(name) && !name.contains('/'))
-        .ok_or_else(|| invalid("invalid AutoPacs filemap filename"))?;
+        .ok_or_else(|| invalid(format!("invalid AutoPacs {kind} filename")))?;
     Ok(Some(dir.join(filename)))
 }
 
