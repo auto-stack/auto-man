@@ -1,6 +1,6 @@
 # AutoMan：auto-install 跨平台演进路线
 
-**2026-12-24 · 路线规划 r5 · 交付状态见各 Plan。**
+**2026-12-25 · 路线规划 r6 · 交付状态见各 Plan。**
 
 本路线细化 [AutoMan 跨平台统一安装与增量更新底座设计](../design/auto-install-unified-base.md) 的分阶段落地顺序，并与 [AutoMan 安装服务与 Auto Store](../design/auto-install-product.md)和 [Autonix 发行集成路线](../../../auto-os/docs/roadmaps/autonix-software-install.md)对齐。
 
@@ -20,9 +20,9 @@
 |---|---|---|---|---|
 | **M0 现状基线** | `scripts/man-install.py`（Core/Full 源码安装）、`install-manifest.json` 逐文件 SHA-256、staging 校验、`.man-backup-*` 备份、整体搬移；AutoScape PLAN-018 自包含载荷契约 | 已在现有 `auto-man` 与 `auto-scape` 交付并实测，作为后续升级基线，不回退已有保护纪律。 | 既有基线 | 已具备 |
 | **M1 统一载荷与预编译拉取/验签** | 冻结统一制品清单与静态签名索引格式。由 `auto-pacs` 生成签名索引，AutoMan Core 接入 Ed25519 验签、防降级和制品安装。 | 在无 Git/Rust/源码的干净用户目录，经真实 Release 和官方签名索引安装、验证、启动 AutoScape。篡改、过期、倒退或制品损坏可定位，已安装状态仍可读回。 | 对齐 AutoOS **S3** 核心前置 | [AutoPacs 001](../../../auto-pacs/docs/plans/archived/001-official-artifact-index.md) / [002](../../../auto-pacs/docs/plans/archived/002-signed-artifact-cli.md) 已归档。Windows x64 受限 PATH 首装和启动通过，裸机自举待 M3。 |
-| **M2 文件级增量与版本目录原子切换** | 落地 `versions/<ver>/` + `app-state.json`（活动版本/回滚版本）；实现一级文件级增量（按 manifest 仅拉取 SHA-256 变更文件，未变文件遵循无 symlink 纪律安全复用）；实现升级保留旧版与失败/手工回滚（`auto rollback`）；复用 S1 已定义的结构接口接入签名制品适配 | 两版真实应用（如 `auto-scape` 或 `auto-kanban`）升级时仅下载变更文件，未变文件复用可测；运行中旧版本不阻塞后台准备，重启切换新版本且用户数据完整保留；模拟新版启动/健康检查失败可切回旧版并读回用户数据。 | 对齐 AutoOS **S3** 生命周期验收 | 待立项 |
+| **M2 文件级增量与版本目录原子切换** | 拆分为两阶段交付：**M2-A（Stage 1 · v1.1）** 落地 `apps/<id>/versions/<ver>/` + `.auto-app-state.json`、`Op::Update`、失败/手工回滚（`rollback`），保留已有平铺首装布局兼容且运行中旧版进程不阻塞升级；**M2-B（Stage 2 · v1.2）** 复用同一单 ZIP 与可选 `.filemap.json` + HTTP `Range` 实现多文件应用文件级增量更新（本地未变文件按 SHA-256 复核后零 symlink 复制复用，任意 Range/基线失败透明回退全量 ZIP）。 | 两版真实应用升级时运行中旧版本不阻塞后台准备，重启切换新版本且用户数据完整保留；回滚可切回旧版；多文件应用在 M2-B 仅拉取变更条目且实际传输字节显著低于全量 ZIP。 | 对齐 AutoOS **S3** 生命周期验收 | [PLAN-011](../plans/011-versioned-update-and-incremental.md) 已立项（分 Stage 1 / Stage 2 推进） |
 | **M3 跨平台桌面集成与 `auto` 极简首装自举** | 补齐平台桌面适配：Windows 每用户 `.lnk` + `HKCU\...\Uninstall` + Restart Manager 关停协调、Linux `.desktop` 与图标注册；交付极简首装引导包将 `auto`（`auto.exe`）装入用户空间并支持 `auto` 自身版本切换自更新；支持托管副本自动禁用独立自更新 | 干净 Windows x64 与 Linux（Autonix/COSMIC）普通用户仅运行极简引导包即可装好 `auto`，随后 `auto install auto-scape` 生成真实系统菜单/Launcher 入口，卸载后入口与程序目录清零、用户数据逐字节保留；`auto update self` 自我升级与回滚通过。 | 对齐 AutoOS **S3/S4** 跨平台落地 | 待立项 |
-| **M4 纯 Rust 字节级差分与全平台扩展** | 发布端与客户端叠加纯 Rust 二进制差分（`zstd --patch-from` 或 `qbsdiff`），对大体积主程序/动态库按相邻版本生成补丁；还原后强制校验目标 SHA-256，失败自动回退单文件全量拉取；扩展 macOS `.app` 入口与其他 Linux 发行版适配 | 主程序版本更新实测下载体积相对全量包显著下降（记录真实压缩比）；补丁损坏或基线缺失时透明回退全量且不中断升级；Windows / Linux / macOS 均用真实端到端样本验证。 | 对齐 AutoOS **S4** 扩展与正式分发 | 待立项 |
+| **M4 纯 Rust 字节级差分与全平台扩展** | **Stage 3 · v2.0（下一大版本规划）**：发布端与客户端叠加纯 Rust 二进制差分（`zstd --patch-from` 或 `qbsdiff`），对大体积单文件主程序/动态库按相邻版本生成补丁；还原后强制校验目标 SHA-256，失败自动回退单文件全量拉取；扩展 macOS `.app` 入口与其他 Linux 发行版适配 | 主程序版本更新实测下载体积相对全量包显著下降（记录真实压缩比）；补丁损坏或基线缺失时透明回退全量且不中断升级；Windows / Linux / macOS 均用真实端到端样本验证。 | 对齐 AutoOS **S4** 扩展与正式分发 | 待立项（v2.0 规划） |
 
 ---
 
