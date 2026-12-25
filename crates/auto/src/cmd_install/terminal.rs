@@ -297,15 +297,24 @@ impl InstallTerminal {
                     if let Some(path) = &installed.install_path {
                         Self::line(&format!("│ Folder      {}", path.display()));
                         Self::line("│ Downloaded ZIP removed");
-                        #[cfg(windows)]
                         if task.target.provider == auto_man_install::provider::pacs::PROVIDER {
                             let id = &task.target.package_id;
                             if let Some(root) = path.parent().and_then(std::path::Path::parent) {
-                                let launcher = root.join("bin").join(format!("{id}.exe"));
+                                let bin_dir = root.join("bin");
+                                let launcher_name = if cfg!(windows) {
+                                    format!("{id}.exe")
+                                } else {
+                                    id.clone()
+                                };
+                                let launcher = bin_dir.join(launcher_name);
                                 if launcher.is_file() {
                                     Self::line(&format!("│ Launcher    {}", launcher.display()));
                                     if std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none() {
-                                        Self::line(&format!("│ Run         {id} (open a new terminal to refresh PATH)"));
+                                        if cfg!(windows) {
+                                            Self::line(&format!("│ Run         {id} (open a new terminal to refresh PATH)"));
+                                        } else {
+                                            Self::line(&format!("│ Run         {} (or add {} to PATH)", launcher.display(), bin_dir.display()));
+                                        }
                                     }
                                 }
                             }

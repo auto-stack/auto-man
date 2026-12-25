@@ -4,6 +4,8 @@ mod index;
 #[path = "../../launcher/target.rs"]
 mod launcher_target;
 mod layout;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
 
@@ -373,6 +375,8 @@ impl InstallProvider for PacsProvider {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(as_failure(e)),
         }
+        #[cfg(unix)]
+        unix::check_launcher(&bin, &selection.artifact.id)?;
         #[cfg(windows)]
         windows::check_launcher(&bin, &selection.artifact.id)?;
         fs::create_dir_all(&apps).map_err(as_failure)?;
@@ -427,7 +431,11 @@ impl InstallProvider for PacsProvider {
                 format!("{parts} parallel ranges")
             }
         };
-        let launcher = layout.bin().join(format!("{}.exe", artifact.id));
+        let launcher = if cfg!(windows) {
+            layout.bin().join(format!("{}.exe", artifact.id))
+        } else {
+            layout.bin().join(&artifact.id)
+        };
         Ok(ProcessOutcome {
             program: PROVIDER.into(),
             argv: vec![artifact.id.clone()],
@@ -606,6 +614,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use base64::prelude::*;
@@ -725,6 +734,12 @@ mod linux_tests {
             .unwrap();
         let receipt = service.submit(&plan.plan_id, None, true).unwrap();
         assert_eq!(receipt.state, Some(TaskState::Succeeded));
+        assert!(custom_root.join("bin").join(id).is_file());
+        assert!(custom_root
+            .join("apps")
+            .join(id)
+            .join(super::launcher_target::TARGET_FILE)
+            .is_file());
 
         let launched = service.launch(id).unwrap();
         assert_eq!(launched.package_id, id);
@@ -736,5 +751,172 @@ mod linux_tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "ok");
+    }
+
+    #[test]
+    fn v06_linux_custom_root_with_spaces_creates_launcher_and_reuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("Custom Auto Root");
+        let outside = dir.path().join("outside cwd");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let make_zip = |id: &str, version: &str| {
+            let helper_bytes = b"#!/bin/sh\nprintf 'HELPER:%s\\n' \"$1\"\n".to_vec();
+            let helper_sha = hex::encode(digest(&SHA256, &helper_bytes));
+            let exe_bytes =
+                b"#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$DIR/tools/helper\" \"$@\"\n".to_vec();
+            let exe_sha = hex::encode(digest(&SHA256, &exe_bytes));
+            let commit = "0123456789abcdef0123456789abcdef01234567";
+            let manifest = serde_json::to_vec(&json!({
+                "app": id,
+                "version": version,
+                "source_revision": commit,
+                "files": [
+                    {
+                        "path": id,
+                        "bytes": exe_bytes.len() as u64,
+                        "sha256": exe_sha,
+                    },
+                    {
+                        "path": "tools/helper",
+                        "bytes": helper_bytes.len() as u64,
+                        "sha256": helper_sha,
+                    },
+                ],
+            }))
+            .unwrap();
+            let filename = format!("{id}-{version}.zip");
+            let path = archives.join(&filename);
+            let mut writer = ZipWriter::new(fs::File::create(&path).unwrap());
+            let opts_exec = SimpleFileOptions::default().unix_permissions(0o100755);
+            let opts_file = SimpleFileOptions::default().unix_permissions(0o100644);
+            writer.start_file(format!("payload/{id}"), opts_file).unwrap();
+            writer.write_all(&exe_bytes).unwrap();
+            writer
+                .start_file("payload/tools/helper", opts_exec)
+                .unwrap();
+            writer.write_all(&helper_bytes).unwrap();
+            writer
+                .start_file("payload/resources/release-manifest.json", opts_file)
+                .unwrap();
+            writer.write_all(&manifest).unwrap();
+            writer.finish().unwrap();
+            let zip_bytes = fs::read(&path).unwrap();
+            json!({
+                "id": id,
+                "title": id,
+                "summary": "Linux custom root fixture",
+                "version": version,
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "source_commit": commit,
+                "repository_url": "https://github.com/auto-stack/auto-scape",
+                "release_url": format!("https://github.com/auto-stack/auto-scape/releases/tag/v{version}"),
+                "url": format!("https://github.com/auto-stack/auto-scape/releases/download/v{version}/{filename}"),
+                "bytes": zip_bytes.len() as u64,
+                "sha256": hex::encode(digest(&SHA256, &zip_bytes)),
+                "archive": "zip",
+                "manifest_path": "payload/resources/release-manifest.json",
+                "entrypoint": format!("payload/{id}"),
+                "runtime_requirements": [],
+            })
+        };
+
+        let first = make_zip("auto-scape", "0.1.0");
+        let second = make_zip("second-app", "0.2.0");
+        let payload = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index/1",
+            "channel": "stable",
+            "sequence": 1,
+            "expires_at": "2030-01-01T00:00:00Z",
+            "artifacts": [first, second],
+        }))
+        .unwrap();
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[94; 32]).unwrap();
+        let envelope = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index-envelope/1",
+            "key_id": "linux-custom-root-test",
+            "payload_b64": BASE64_STANDARD.encode(&payload),
+            "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+        }))
+        .unwrap();
+        fs::write(&index_path, envelope).unwrap();
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "linux-custom-root-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+        let plan = service
+            .plan_at(
+                &PlanRequest {
+                    op: Op::Install,
+                    id: "auto-scape".into(),
+                    scope: None,
+                },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(
+            plan.install_path.as_deref(),
+            Some(custom_root.join("apps").join("auto-scape").as_path())
+        );
+
+        let receipt = service.submit(&plan.plan_id, None, true).unwrap();
+        assert_eq!(receipt.state, Some(TaskState::Succeeded));
+        assert_eq!(
+            configured_root(&state).unwrap().as_deref(),
+            Some(custom_root.as_path())
+        );
+
+        let launcher = custom_root.join("bin").join("auto-scape");
+        assert!(launcher.is_file());
+        let helper = custom_root
+            .join("apps")
+            .join("auto-scape")
+            .join("tools")
+            .join("helper");
+        assert_ne!(fs::metadata(&helper).unwrap().permissions().mode() & 0o111, 0);
+
+        let output = std::process::Command::new(&launcher)
+            .arg("arg-with-data")
+            .current_dir(&outside)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "launcher failed: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "HELPER:arg-with-data\n"
+        );
+
+        // Subsequent plan without explicit root reuses the saved custom root.
+        let second_plan = service
+            .plan(&PlanRequest {
+                op: Op::Install,
+                id: "second-app".into(),
+                scope: None,
+            })
+            .unwrap();
+        assert_eq!(
+            second_plan.install_path.as_deref(),
+            Some(custom_root.join("apps").join("second-app").as_path())
+        );
     }
 }

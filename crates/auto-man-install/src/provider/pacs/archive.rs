@@ -197,7 +197,8 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
         } else {
             raw
         };
-        let mode = entry.unix_mode().unwrap_or(0) & 0o170000;
+        let raw_mode = entry.unix_mode().unwrap_or(0);
+        let mode = raw_mode & 0o170000;
         if !index::valid_path(path)
             || (path != "payload" && !path.starts_with("payload/"))
             || !(mode == 0 || is_dir && mode == 0o040000 || !is_dir && mode == 0o100000)
@@ -231,8 +232,18 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
         fs::create_dir_all(parent).map_err(|e| io_at(parent, e))?;
         let mut output_file = File::create_new(&output).map_err(|e| io_at(&output, e))?;
         let file = copy_checked(entry, &mut output_file, size).map_err(|e| io_at(&output, e))?;
+        drop(output_file);
         if file.0 != size {
             return Err(failure(format!("truncated ZIP entry {relative}")));
+        }
+        #[cfg(unix)]
+        if (raw_mode & 0o111) != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&output)
+                .map_err(|e| io_at(&output, e))?
+                .permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            fs::set_permissions(&output, perms).map_err(|e| io_at(&output, e))?;
         }
         files.insert(relative, file);
     }
@@ -340,15 +351,15 @@ pub fn install(
         .map_err(|e| io_at(&record_path, e))?;
     drop(file);
     progress(InstallProgress::Activating);
+    let target = payload.join(TARGET_FILE);
+    let mut marker = File::create_new(&target).map_err(|e| io_at(&target, e))?;
+    marker
+        .write_all(receipt.entrypoint.as_bytes())
+        .and_then(|_| marker.sync_all())
+        .map_err(|e| io_at(&target, e))?;
+    drop(marker);
     #[cfg(windows)]
     {
-        let target = payload.join(TARGET_FILE);
-        let mut marker = File::create_new(&target).map_err(|e| io_at(&target, e))?;
-        marker
-            .write_all(receipt.entrypoint.as_bytes())
-            .and_then(|_| marker.sync_all())
-            .map_err(|e| io_at(&target, e))?;
-        drop(marker);
         stop_before_activate_for_test(staging.path())?;
         super::windows::activate(
             layout,
@@ -369,9 +380,14 @@ pub fn install(
                 .permissions();
             perms.set_mode(perms.mode() | 0o755);
             fs::set_permissions(&entry_path, perms).map_err(|e| io_at(&entry_path, e))?;
+            stop_before_activate_for_test(staging.path())?;
+            super::unix::activate(layout, &artifact.id, &payload, &destination)?;
         }
-        stop_before_activate_for_test(staging.path())?;
-        fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
+        #[cfg(not(unix))]
+        {
+            stop_before_activate_for_test(staging.path())?;
+            fs::rename(&payload, &destination).map_err(|e| io_at(&destination, e))?;
+        }
     }
     Ok((destination, mode))
 }
