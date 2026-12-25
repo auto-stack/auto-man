@@ -1,29 +1,40 @@
-# AutoMan 软件安装与图形 App
+# AutoMan 安装服务与 Auto Store
 
-**目标设计 r7 · 2026-12-05**
+**目标设计 r8 · 2026-12-24**
 
-AutoMan 提供跨平台的 **Install · 软件与环境**。用户从 `auto install`、AutoMan 图形 App 或嵌入 Launcher 的 Install FeaturePack 发起操作。首批验收目标为 Windows x64 与 Autonix x86_64。开发套件与更多平台按路线分批验收。 [安装核心设计](auto-install-unified-base.md) · [交付路线](../roadmaps/auto-install-roadmap.md)
+AutoMan 提供跨平台的安装服务。用户使用 `auto install`、独立的 [Auto Store](../../../auto-store/docs/designs/auto-store.md) 或后续嵌入 Launcher 的 Install FeaturePack，看到同一份安装计划、任务和本机状态。首个独立 Store 窗口验证 Windows x64 用户级 Pacs 首装。Autonix、WinGet、Nix 和开发套件沿各自路线验收。[安装核心设计](auto-install-unified-base.md) · [交付路线](../roadmaps/auto-install-roadmap.md)
+
+**交付基线**　AutoPacs 单产品 [M1](../../../auto-pacs/docs/roadmaps/auto-pacs-roadmap.md) 已完成。当前原生提供方只支持 Windows x64 首装与回读。本文中的升级、卸载、回滚和 Store 自身更新属于后续设计。
 
 ## 1. 职责与状态来源
 
 | 所有者 | 职责 |
 |---|---|
-| **AutoOS** | 软件目录、官方索引与信任策略、第三方软件宿主映射、Launcher/设置接入、调用方授权和系统服务策略。 |
+| **AutoOS** | 系统软件基线、官方准入与签发策略、第三方软件宿主映射、Launcher/设置接入、调用方授权和系统服务策略。 |
 | **AutoMan** | 拥有 Auto 生态跨 Windows / Linux / macOS 的统一安装与增量更新底座（`auto` / `auto.exe`），负责公共安装接口、任务与各提供方调用。读取并验签静态索引，按目标平台选择制品，执行文件/字节级增量下载与暂存校验，以版本目录原子切换维护用户安装记录、桌面入口注册、升级、回滚与卸载；跳过引入 Velopack 等外部框架过渡层，直接以纯 Rust 沉淀上述能力。现有源码构建链供发布端复用。 |
+| **AutoPacs** | 产品登记和仓库准入记录、发布工具、签名索引与官网软件目录。AutoOS 持有准入和签发策略。 |
+| **Auto Store** | 独立图形客户端、后续共享的 Install FeaturePack、产品测试和自身制品。沿用 `auto.install/1`。 |
 | **Auto 产品仓** | 维护本产品的构建输入、版本、运行时要求和包内入口。CI 从固定提交构建并测试制品，把公开包上传到本仓的 GitHub Release。 |
 | **宿主包管理器** | 负责第三方包的来源、依赖、权限和本地包状态。AutoOS 通过对应适配读取并展示真实结果。 |
 
 `auto install <app>` 是唯一对用户公开的安装 CLI。AutoMan 根据可信目录的精确身份和目标平台分派。Auto 应用走签名制品，第三方软件交给注册的宿主包管理器适配。两路共用预览、用户确认、任务 ID 和回读接口。App 与 FeaturePack 调用同一服务核心的版本化结构接口。现有 `auto env install <file>` 继续安装 `am.at` 配置文件。Launcher按稳定ID读已激活入口；`apps.manifest`描述产品源码组合，不是用户安装状态。 [桌面启动约定](../../../auto-os/docs/specs/shell/desktop-app-launch.md) · [应用清单约定](../../../auto-os/AGENTS.md#4-伞形清单appsmanifest)
 
-### AutoMan 图形 App 与 Install FeaturePack
+<a id="store-boundary"></a>
+### Auto Store 与 Install FeaturePack
 
 工具在 Windows、Autonix 和后续宿主保持同一套交互。图形 App 从系统菜单或命令打开完整搜索、详情、已安装和任务视图。桌面 Launcher 或设置页可嵌入同版 FeaturePack 搜索/详情组件，带入查询或条目，返回时恢复原宿主焦点。两个入口对同一用户显示相同的计划、任务 ID 与宿主回读结果。这里只把可嵌入的 UI 能力叫 FeaturePack；Rust、Python AI 等可安装组合称为开发套件。
 
-AutoMan 同仓维护可选的 AutoMan App 与 Install FeaturePack。App 和嵌入入口共用同版组件，图形产物可单独交付，Core CLI 保持无 UI 依赖。 AutoOS 负责宿主装配与调用方身份，桌面绑定固定接口版本。嵌入方默认可查询及打开详情；提交变更须核对调用方授权、目标与范围，并由用户确认。版本不兼容或未获授权时在调用包管理器前拒绝。沿用现有按 App 授权和构建时组件约定，具体传输在两个真实入口验证。 [FeaturePack 系统契约](../../../auto-os/docs/specs/communication/featurepack-v0.md) · [下载中心托管先例](../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)
+**分仓决定**　独立产品的 ID 为 `auto-store`。新窗口在 `auto-store` 维护，AutoMan 保留 `auto-man-install`、`auto-man-install-ui` 中的服务、授权、会话与 `auto-install-ui-host`。Core 保持无 GUI 依赖。[旧视图](../../apps/install-ui/src/front/app.at)和 `installfp` 0.1.0 暂留本仓供兼容测试，旧视图只改本地提示。后续由 Store 提取共享组件，验证嵌入者和打包入口后再退役旧路径。[FeaturePack 系统契约](../../../auto-os/docs/specs/communication/featurepack-v0.md) · [下载中心托管先例](../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)
+
+**首期服务合同**　[Man-010](../plans/010-store-install-service.md) 交付可供 [Store-001](../../../auto-store/docs/plans/001-store-first-install.md) 联验的宿主。启动方提供受信地址与调用身份，默认端口保留给旧调用。服务处理完整请求、授权、中文查询，隔离同步索引访问与异步 HTTP 线程。写入按权限和范围校验，经预览与确认提交。回执仅表示已经受理。GUI 按条目来源和动作显示能力，按任务 ID 和盘点核对结果。重试产生需重新确认的新计划。窗口关闭不终止独立宿主的任务。
+
+**Store 自身**　与其他用户级应用共用相同提供方和正式索引。产品已登记，真实远端与制品准入后可由现有 Core 首装。自身更新走[版本切换设计](auto-install-unified-base.md#store-update)，Store 不另设下载或自写安装目录逻辑。
+
+以下是各宿主平台的长期验证目标。
 
 | 平台 | 第一条交付路径 | 平台通过的证据 |
 |---|---|---|
-| Windows x64 | 原生 App 与 AutoOS 宿主内的 FeaturePack，同一 WinGet 用户范围适配 | 普通用户实际装入、运行、升级、卸载样本；另一个入口和重启后的盘点结果一致 |
+| Windows x64 | 首期 Store 通过 Pacs 完成用户级首装。后续与宿主内的 FeaturePack 共享 WinGet 用户范围适配。 | 普通用户实际装入、运行、升级、卸载样本；另一个入口和重启后的盘点结果一致 |
 | Autonix x86_64 | COSMIC 内独立 App、可复用组件及 Nix 用户 profile；ISO 默认软件由发行仓装配 | 原生 App 和嵌入入口指向同一任务；Nix 实际代际、版本与可执行程序匹配 |
 | macOS、其他 Linux 发行版 | 分别评估 Homebrew、对应发行版的包管理器和支持的安装范围 | 按 OS、架构、后端逐项交付原生入口和真实安装生命周期。没有目标映射、原生宿主或包管理器时显示原因，仅开放已验证动作 |
 
@@ -77,7 +88,7 @@ Install 是配置体系的产品入口，用户不必先手写 Nix。底层保�
 
 发行仓的机器可读软件组合及Nix映射同时被Live/target装配和软件清单导出消费，不在文档、模块、Install页面分别手写包列表。S0交付预装清单及只读入口；S1才接用户安装；S2增加套件/项目环境状态。尚未支持的目录项不能显示为可安装或安装成功。
 
-[PLAN-006](../plans/006-install-cli-and-nix-provider.md)负责 CLI 与 Nix 适配，[PLAN-007](../plans/007-install-app-and-featurepack.md)负责图形 App 与 FeaturePack，[PLAN-008](../plans/008-install-windows-winget.md)负责 WinGet 和 Windows 联验。Autonix 的目录和图形入口分别以 [AutoOS PLAN-088](../../../auto-os/docs/plans/088-autonix-software-baseline.md)与 [AutoOS PLAN-062](../../../auto-os/docs/plans/062-linux-native-rqhost-admission.md)为前置。
+[PLAN-006](../plans/archived/006-install-cli-and-nix-provider.md)、[PLAN-007](../plans/archived/007-install-app-and-featurepack.md)、[PLAN-008](../plans/archived/008-install-windows-winget.md) 已归档，分别提供 CLI 与 Nix 适配、旧图形原型与宿主、WinGet 适配。独立 Store 的窗口操作另行验收。Autonix 基线见 [AutoOS PLAN-088](../../../auto-os/docs/plans/archive/088-autonix-software-baseline.md)及 [PLAN-062](../../../auto-os/docs/plans/archive/062-linux-native-rqhost-admission.md)。
 
 ## 2.5 Launcher搜索与轻量管理界面
 
@@ -124,9 +135,11 @@ AutoOS PLAN-088 的清单增加title、summary、keywords/category、item_kind�
 
 ## 3. Auto 原生制品发布
 
+[产品登记表](../../../auto-pacs/catalog/products.json)记录身份与拟交付方式。官网按发布记录与签名索引生成，Store 使用经 AutoMan 验签并与本机状态合并的视图。宿主目录的同名 ID 优先，产品准入时排查冲突。不得从登记表或网页直接拼出可安装项。`auto-input` 的系统安装器不进入 v1 ZIP 索引。
+
 1. **构建。** 产品仓 CI 从固定源码提交和锁定构建输入生成目标平台包。包包含预编译程序、运行所需资源和入口声明。带后端的应用还声明后端入口及健康探测。发布端在对应目标环境验证实际启动。
 2. **上传。** 将完成验证的压缩包上传到与版本绑定的 GitHub Release，记录可下载地址、文件大小和 SHA-256。同一包、版本、目标平台对应固定制品内容。需要替换制品内容时发布新版本。 [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
-3. **签发。** AutoOS 发布流程核对产品身份、源码提交和可下载文件的摘要，通过后签发并发布静态索引。索引包含格式版本、发布序号、有效期，以及各包的稳定 ID、版本、目标系统和架构、运行时兼容条件、制品地址与 SHA-256。首版使用一个稳定发布渠道。
+3. **签发。** AutoPacs 按 AutoOS 准入和签发策略核对产品身份、源码提交和可下载文件的摘要，通过后签发并发布静态索引。索引包含格式版本、发布序号、有效期，以及各包的稳定 ID、版本、目标系统和架构、运行时兼容条件、制品地址与 SHA-256。首版使用一个稳定发布渠道。
 4. **建立信任。** AutoOS 随受信任的安装组件交付官方公钥。AutoMan 验签后才接受索引，记录已接受的索引序号，拒绝过期、签名无效或倒退的索引。官方更新和本地显式回滚各有入口，回滚使用已验证并保留的旧制品。
 
 官方静态站点以完整签名快照提供索引，GitHub Releases 提供文件下载。发布流程在文件可获取且校验通过后切换索引快照。日后增加对象存储或镜像时，下载地址可通过签名索引调整，相同版本的文件摘要保持固定。

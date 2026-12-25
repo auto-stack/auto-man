@@ -1,10 +1,10 @@
 # AutoMan：跨平台统一安装与增量更新底座设计
 
-**目标设计 r3 · 2026-12-05 · 设计阶段，不代表功能已交付。**
+**目标设计 r4 · 2026-12-24 · M1 已交付 Windows x64 首装，M2–M4 为后续设计。**
 
 本文定义 `auto-man`（可执行命令 `auto`，Windows 下为 `auto.exe`）作为整个 Auto 生态跨 **Windows / Linux / macOS** 的统一应用安装与增量更新底座的目标架构。
 
-本设计承接 [AutoMan 统一 Package / Install 策略](../../../auto-lang/docs/design/strategy/unified-package-install-strategy.md)，并与 [AutoMan 软件安装与图形 App](auto-install-product.md) 配套：第三方软件由 `auto` 通过注册的宿主适配调用本机包管理器（WinGet / Nix / Homebrew 等），AutoOS 提供目录与策略；**全部 Auto 生态原生应用与工具链由 `auto-man` 提供统一的预编译分发、增量更新、原子切换与卸载能力**。分期演进见 [AutoMan auto-install 跨平台演进路线](../roadmaps/auto-install-roadmap.md)；现行源码安装实现仍以 [installation.md](../installation.md) 为准。
+本设计承接 [AutoMan 统一 Package / Install 策略](../../../auto-lang/docs/design/strategy/unified-package-install-strategy.md)，并与 [AutoMan 安装服务与 Auto Store](auto-install-product.md) 配套：第三方软件由 `auto` 通过注册的宿主适配调用本机包管理器（WinGet / Nix / Homebrew 等），AutoOS 提供目录与策略；**全部 Auto 生态原生应用与工具链由 `auto-man` 提供统一的预编译分发、增量更新、原子切换与卸载能力**。分期演进见 [AutoMan auto-install 跨平台演进路线](../roadmaps/auto-install-roadmap.md)；现行源码安装实现仍以 [installation.md](../installation.md) 为准。
 
 ---
 
@@ -21,7 +21,7 @@
      auto verify [app]
      ```
    - `auto install <app>` 是应用安装的 CLI。已有的 `auto env install <file>` 保留 `am.at` 配置文件安装行为。应用安装按可信目录中的来源、平台、包 ID 和范围选适配器。来源歧义须先消解，未支持项返回具体原因。CLI 和图形入口使用同一安装预览与任务记录。
-   - 图形 App 与桌面 Install FeaturePack 消费同一版本化结构接口。`auto-man` 同仓维护可选图形产物，Core `auto` 保持无 UI 依赖。图形 App 和 FeaturePack 的组件导出和打包由 [PLAN-007](../plans/007-install-app-and-featurepack.md)实测。
+   - [独立 Auto Store 与 Install FeaturePack](auto-install-product.md#store-boundary) 使用 `auto.install/1`。AutoMan 负责服务和 CLI，Core 不依赖 GUI。保留 [PLAN-007](../plans/archived/007-install-app-and-featurepack.md) 旧视图与宿主兼容路径，后续按消费者迁移情况退役视图。
 
 2. **跳过 Velopack 过渡层，直接沉淀纯 Rust 能力至 `auto-man`**
    - 不在中途引入第三方 Velopack 作为过渡安装框架，避免在构建链额外依赖 .NET `vpk` 工具链及后续二次迁移成本。
@@ -54,9 +54,15 @@
 
 ### 3.1 签名静态索引与预编译制品拉取
 
-- **信任链**：AutoOS 发布端签发静态索引快照（格式版本、单调递增发布序号、有效期、目标平台/架构制品条目、下载地址与 SHA-256），随受信任引导包内置官方 **Ed25519 公钥**。`auto-man` 验签并检查发布序号防降级（拒绝签名无效、过期或序号倒退的索引），不要求目标机具备源码仓或任何编译工具链。
+- **信任链**：AutoPacs 按 AutoOS 策略签发静态索引快照（格式版本、单调递增发布序号、有效期、目标平台/架构制品条目、下载地址与 SHA-256），随受信任引导包内置官方 **Ed25519 公钥**。`auto-man` 验签并检查发布序号防降级（拒绝签名无效、过期或序号倒退的索引），不要求目标机具备源码仓或任何编译工具链。
 - **下载与断点续传**：复用 `auto-get` 下载引擎（或共享 HTTP 断点续传下载组件），支持受控镜像切换（下载地址可变，但版本对应的文件摘要由签名索引锁定）。
 - **兼容域检查**：安装/更新前核对 OS、CPU 架构及声明的系统运行时前置（如 Windows WebView2 Evergreen / VC++ 2015–2022 运行库、Linux libc/图形栈要求），不满足时给出明确前置与可执行恢复步骤，而非盲目激活坏包。
+
+#### 3.1.1 官方索引工程与官网接入
+
+官方签名索引、独立工程、官网子站与发布准入见 [AutoPacs 分发设计](../../../auto-pacs/docs/design/official-artifact-distribution.md#1-官方索引工程与官网接入)。AutoMan 在本仓维护客户端验签、兼容判定和安装事务。
+
+当前使用 profile 中预置的 `pacs-trust.json`。AutoPacs v1 在 Windows x64 将用户级 ZIP 激活到 `<根>/apps/<id>`，创建 `<根>/bin/<id>.exe` 和回执。现行提供方按包和目标选最高版本，只提供首装。多包扩容沿用这一格式，具体制品与系统安装器边界见[发行设计](../../../auto-pacs/docs/design/official-artifact-distribution.md#multi-app)。下文的版本目录和自动更新尚未交付。
 
 ### 3.2 两级跨平台增量更新
 
@@ -87,6 +93,15 @@
 - **自动/手动回滚**：升级默认保留至少一个上一已验证版本目录；新版本首次启动或配套后端健康检查失败时，可由启动壳或 `auto rollback <app>` 一键切回上一版本。
 - **用户数据隔离**：应用配置、历史、数据库与文档严格保存在独立用户数据根（如 `~/.config/autoos/apps/<app-id>` 或平台标准用户数据目录），绝不写入 `versions/` 内部；升级保留用户数据，卸载仅移除安装目录与桌面入口，清数据作为独立显式动作。
 
+<a id="store-update"></a>
+#### Auto Store 自身的更新事务
+
+`auto-store` 已登记为用户级应用，尚未发布。目标是让受信的 AutoMan 在 Store 缺席时仍能独立安装、修复或回退该产品。Store 只提交意图并展示任务，驱动进程及其状态位于 Store 的版本目录之外。`auto` 自身的引导和更新在 M3 单独验证。
+
+1. 基于用户策略检查兼容版本、目录与制品身份，预览绑定目标版本和服务协议。后台准备新目录时旧窗口可继续工作。自动更新策略尚未启用时不自动切换。
+2. 用户延迟重启或文件占用未解除时保留当前版本。确认重启或正常退出后由外部服务切换。新版需能启动并完成与兼容宿主的健康检查，验证后方可标记成功。
+3. 下载、验证、切换或健康检查失败时保持或恢复上一可用版本。重开窗口或使用 CLI 可核实结果。卸载只移除 Store 受管程序与入口，保留共享安装服务、其他应用、任务和用户数据。
+
 ### 3.4 跨平台桌面集成与极简首装自举
 
 - **统一声明、分平台注册**：每个应用在包内清单声明可执行入口、展示名、图标、命令行别名与可选配套后端健康口；`auto install` / `auto uninstall` 激活或撤销版本时，由平台适配器执行原生注册：
@@ -104,6 +119,7 @@
 | 层 | 职责 |
 |---|---|
 | **`auto-man` 统一安装核心** | `auto` CLI、共享服务与持久任务、Auto 签名制品的事务，以及用户级宿主适配调用。 |
-| **图形 App 与 Install FeaturePack** | 同版搜索、详情及安装确认组件，使用共享接口查看任务与实际状态。 |
+| **AutoPacs** | 公共打包、发布记录、签名索引及官网的逐包核对。 |
+| **独立 Auto Store 与 Install FeaturePack** | 同版搜索、详情及安装确认组件，使用共享接口查看任务与实际状态。 |
 | **AutoOS** | 桌面集成、调用方授权、软件目录与宿主映射、官方静态索引签发策略。 |
 | **Auto 产品仓（如 `auto-scape`）** | 自包含预编译载荷与 `release-manifest.json`，保障用户数据跨版本兼容与优雅关停。 |
