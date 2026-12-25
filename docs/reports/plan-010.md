@@ -1,7 +1,7 @@
 # PLAN-010 交付报告 · Auto Store 首装服务与 AutoPacs 联调
 
-- **计划**：[PLAN-010](../plans/archived/010-store-install-service.md)（r2，archived）
-- **复审**：[docs/reviews/plan-010.md](../reviews/plan-010.md)（`review_scope: final`，Linux/ARM64 服务交付范围 **pass**）
+- **计划**：[PLAN-010](../plans/010-store-install-service.md)（r2，executing，待 Windows x64 验收）
+- **复审**：[docs/reviews/plan-010.md](../reviews/plan-010.md)（`review_scope: internal`，Linux/ARM64 服务范围通过；最终复审待 Windows x64）
 - **规范**：[docs/specs/software/install-ui.md](../specs/software/install-ui.md)（SD-01，active）
 - **实现提交**：`132fdde`、`42aa359`（基线 `ebd8e24`）
 - **日期**：2026-12-25（Spark，Linux 11 aarch64）
@@ -35,8 +35,8 @@ plan010 逐例（nextest r02）：V-01 0.069 s、V-02 0.084 s、V-04 signed 0.02
 - **W-03 · V-07**：Windows x64 `plan008_windows_winget`、Core `plan002_pacs_cli` 与 PATH/安装目录无变化核对。
 - **W-04 · Store 001**：按 SD-01 §5 由受信启动方注入地址/凭据，核对 Store 客户端栈请求头、确认前不安装、关窗重连回读。
 
-## 归档与清理
+## 当前状态与清理
 
-- 计划归档：[010-store-install-service.md](../plans/archived/010-store-install-service.md)（8/8 任务，本机服务交付范围）。
-- 路线/设计状态与链接随归档更新。
-- 工作树 `.wt/man-010/auto-man`、分支 `codex/plan-010-store-install-service`、owned scratch `plan-artifacts/plan-010` 清理回执见计划 §9 T-08。
+- 计划保持 [010-store-install-service.md](../plans/010-store-install-service.md)（`executing`，4/8 已勾选）；**未归档**，原因是 AC-02/AC-03/AC-04 的 Windows x64 验收证据尚未取得，且未取得用户明确确认仅接受 Linux/ARM64 范围。
+- 路线/设计链接指向进行中的计划；Windows x64 W-01～W-04 为待办交接项。
+- 工作树 `.wt/man-010/auto-man`、分支 `codex/plan-010-store-install-service`、owned scratch `plan-artifacts/plan-010` 已清理，清理回执见计划 §9 T-08。

@@ -1,13 +1,13 @@
 ---
 plan_id: PLAN-010
-status: archived
+status: executing
 feature_name: Auto Store 首装服务与 AutoPacs 联调
 author: [Codex]
 created_at: 2026-12-24
 updated_at: 2026-12-25
 plan_revision: 2
 depends_on: [PLAN-006, PLAN-007, PLAN-008]
-current_step: 8
+current_step: 4
 total_steps: 8
 supersedes_spec_components: [docs/specs/software/install-ui.md]
 new_spec_components: []
@@ -25,7 +25,7 @@ affects: [auto-man/auto-man-install-ui, auto-man/auto-man-install, auto-store]
 
 - 普通用户从 Store 请求目录时能看到和 CLI 一致的目标、安装能力和版本。中文查询、分段传输、失败与重试都有可判定结果。
 - 用户确认的计划只执行一次。关窗重连后能以同一个任务 ID 查到结果，并与磁盘回执核对。
-- 向 [Auto Store PLAN-001](../../../../auto-store/docs/plans/001-store-first-install.md) 交付可运行宿主、授权配置样例和互操作证据。[AutoPacs 双应用发行](../../../../auto-pacs/docs/reports/006-auto-edit-pilot.md)已独立完成，联调时重新读取当前有效快照。
+- 向 [Auto Store PLAN-001](../../../auto-store/docs/plans/001-store-first-install.md) 交付可运行宿主、授权配置样例和互操作证据。[AutoPacs 双应用发行](../../../auto-pacs/docs/reports/006-auto-edit-pilot.md)已独立完成，联调时重新读取当前有效快照。
 
 范围限于 AutoMan 服务和测试。Store 的界面、今后的 Install FeaturePack、桌面菜单与应用启动由相应产品计划负责。本案保留 `apps/install-ui/` 兼容参考，不迁移界面，不新增更新、卸载、自更新、系统提权或公开发行能力。
 
@@ -41,16 +41,16 @@ Rust、Tokio、Serde、现有 `reqwest::blocking` 索引读取与 AutoGet 下载
 
 ## 4. 需求分析与背景调查
 
-**依据**　2026-12-24 用户确定独立 Auto Store，要求补齐相关设计、路线与首阶段实施计划。见 [产品职责](../../design/auto-install-product.md#store-boundary)、[第一阶段路线](../../roadmaps/auto-install-roadmap.md#store-phase-1)、[宿主契约](../../specs/software/install-ui.md)、[安装提供方契约](../../specs/software/install-provider.md)、[调研报告 §五](../../reports/2026-12-24-auto-pacs-multi-app.md) 和 [AutoPacs PLAN-002](../../../../auto-pacs/docs/plans/archived/002-signed-artifact-cli.md)。
+**依据**　2026-12-24 用户确定独立 Auto Store，要求补齐相关设计、路线与首阶段实施计划。见 [产品职责](../design/auto-install-product.md#store-boundary)、[第一阶段路线](../roadmaps/auto-install-roadmap.md#store-phase-1)、[宿主契约](../specs/software/install-ui.md)、[安装提供方契约](../specs/software/install-provider.md)、[调研报告 §五](../reports/2026-12-24-auto-pacs-multi-app.md) 和 [AutoPacs PLAN-002](../../../auto-pacs/docs/plans/archived/002-signed-artifact-cli.md)。
 
 **现状基线**　AutoMan `master@ab21959`。本仓 006、007、008 与 AutoPacs 002 已归档。下列事实用于确定实施起点，调研实验不计入本案验收。
 
 | 入口 | 已观察到的行为 | 对本案的影响 |
 |---|---|---|
-| [main.rs](../../../crates/auto-man-install-ui/src/main.rs) 和 [http_host.rs](../../../crates/auto-man-install-ui/src/http_host.rs) | 仅监听 127.0.0.1，默认 17851。一次读取 65,536 字节后直接拆分，请求参数未解码。异步任务直接调用同步会话。 | 需验证端口占用、完整请求读取、中文查询和异步边界。[AutoOS](../../../../auto-os/apps.manifest#L358) 已把 17850/17851 分给 Charts。 |
-| [Index::fetch](../../../crates/auto-man-install/src/provider/pacs/index.rs#L470) | 本地 `fixture_index` 走文件，正式地址调用同步客户端。调研中健康和本机清单正常，线上目录请求触发 Tokio 工作线程 panic。临时副本隔离同步调用后目录和计划均成功。 | 文件夹具覆盖不了这一执行路径。需在实际宿主进程上同时覆盖真实网络与可重复的离线案例。 |
-| [会话](../../../crates/auto-man-install-ui/src/lib.rs#L222) 和 [服务](../../../crates/auto-man-install/src/service.rs#L141) | 现有搜索、预览、提交及重试都可能读取索引。后台线程调用 `drive()`。主机目录同名 ID 优先。 | 保留分派、授权、目录修订、一次性计划及幂等约束。验证重连与失败后的可恢复性。 |
-| [已有测试](../../../crates/auto-man-install-ui/tests/plan007_install_ui.rs#L446) 与 [Pacs CLI 夹具](../../../crates/auto/tests/plan002_pacs_cli.rs#L41) | 已有健康检查、版本拒绝和真实 CLI 的独立测试。完整工作区曾因 `a2r-std` 与根锁文件不匹配而无法锁定构建。 | T-01 固定匹配的兄弟源码、锁文件和二进制，再比较宿主与 CLI，不依赖 PATH 中的历史程序。 |
+| [main.rs](../../crates/auto-man-install-ui/src/main.rs) 和 [http_host.rs](../../crates/auto-man-install-ui/src/http_host.rs) | 仅监听 127.0.0.1，默认 17851。一次读取 65,536 字节后直接拆分，请求参数未解码。异步任务直接调用同步会话。 | 需验证端口占用、完整请求读取、中文查询和异步边界。[AutoOS](../../../auto-os/apps.manifest#L358) 已把 17850/17851 分给 Charts。 |
+| [Index::fetch](../../crates/auto-man-install/src/provider/pacs/index.rs#L470) | 本地 `fixture_index` 走文件，正式地址调用同步客户端。调研中健康和本机清单正常，线上目录请求触发 Tokio 工作线程 panic。临时副本隔离同步调用后目录和计划均成功。 | 文件夹具覆盖不了这一执行路径。需在实际宿主进程上同时覆盖真实网络与可重复的离线案例。 |
+| [会话](../../crates/auto-man-install-ui/src/lib.rs#L222) 和 [服务](../../crates/auto-man-install/src/service.rs#L141) | 现有搜索、预览、提交及重试都可能读取索引。后台线程调用 `drive()`。主机目录同名 ID 优先。 | 保留分派、授权、目录修订、一次性计划及幂等约束。验证重连与失败后的可恢复性。 |
+| [已有测试](../../crates/auto-man-install-ui/tests/plan007_install_ui.rs#L446) 与 [Pacs CLI 夹具](../../crates/auto/tests/plan002_pacs_cli.rs#L41) | 已有健康检查、版本拒绝和真实 CLI 的独立测试。完整工作区曾因 `a2r-std` 与根锁文件不匹配而无法锁定构建。 | T-01 固定匹配的兄弟源码、锁文件和二进制，再比较宿主与 CLI，不依赖 PATH 中的历史程序。 |
 
 **权限与分工**　本次授权为建仓、登记和文档立项。未来实施改面限本仓宿主、必要的安装服务适配、依赖锁、测试和契约。跨仓只读固定输入，Store 的客户端验证由 Store 001 接收。本案不使用正式签发权限、不部署、不写真实用户软件环境。
 
@@ -88,7 +88,7 @@ Rust、Tokio、Serde、现有 `reqwest::blocking` 索引读取与 AutoGet 下载
 |---|---|---|---|
 | SD-01 | `docs/specs/software/install-ui.md` §1–3，补回环 HTTP 一节 | 在已有会话和 FeaturePack 合同上明确独立 Store 的启动输入、GET 头与兼容参数、请求解析、同步隔离、错误响应、重试授权和 CLI 共享状态。旧前端保留兼容说明。 | AC-01～AC-04 |
 
-安装核心模型、签名索引、CLI 格式和 Pacs 用户级动作不变。归档时单独更新 [产品设计](../../design/auto-install-product.md#store-boundary) 的实测支持范围和 [路线](../../roadmaps/auto-install-roadmap.md#store-phase-1) 的状态与交接链接。
+安装核心模型、签名索引、CLI 格式和 Pacs 用户级动作不变。归档时单独更新 [产品设计](../design/auto-install-product.md#store-boundary) 的实测支持范围和 [路线](../roadmaps/auto-install-roadmap.md#store-phase-1) 的状态与交接链接。
 
 ## 6. 测试设计
 
@@ -134,20 +134,20 @@ cargo test --locked --offline --manifest-path core/Cargo.toml -p auto --no-defau
 - [x] T-02 `owner_stage: work` 依赖 T-01。在 `http_host.rs`、`lib.rs` 和必要的 `main.rs` 处理完整请求、版本、调用身份、解码及双权限重试。新增 `plan010_store_host.rs`。关联 V-01、V-02 / AC-01。
 - [x] T-03 `owner_stage: work` 依赖 T-02。隔离所有可能阻塞的会话调用并保留业务错误。新增 `scripts/test-store-host.py` 的在线只读方式和网络故障对照。关联 V-03、V-04 / AC-02。
 - [x] T-04 `owner_stage: work` 依赖 T-03。补齐离线测试签名及 ZIP 方式，贯通 `submit_action`、`spawn_background_driver` 与 CLI 同一 profile，针对实测遗漏修复任务驱动。关联 V-05、V-06 / AC-03。
-- [x] T-05 `owner_stage: work` 依赖 T-04。执行 V-01～V-07，冻结候选并交付宿主、调用样例、SD-01 草案与证据清单。关联 AC-01～AC-04。
-- [x] T-06 `owner_stage: review` 依赖 T-05。独立复核冻结版本、任务和交接，缺陷交原树修复。关联 AC-05。
-- [x] T-07 `owner_stage: merge` 依赖 T-06 通过。合入已复审改动，落实 SD-01，更新设计、路线、交接引用及归档记录。关联 AC-06。
-- [x] T-08 `owner_stage: merge` 依赖 T-07。核实实际合入提交与归档路径，按已有守卫规则检查并清理专树，回填最终计数。关联 AC-06。
+- [ ] T-05 `owner_stage: work` 依赖 T-04。执行 V-01～V-07，冻结候选并交付宿主、调用样例、SD-01 草案与证据清单。关联 AC-01～AC-04。
+- [ ] T-06 `owner_stage: review` 依赖 T-05。独立复核冻结版本、任务和交接，缺陷交原树修复。关联 AC-05。
+- [ ] T-07 `owner_stage: merge` 依赖 T-06 通过。合入已复审改动，落实 SD-01，更新设计、路线、交接引用及归档记录。关联 AC-06。
+- [ ] T-08 `owner_stage: merge` 依赖 T-07。核实实际合入提交与归档路径，按已有守卫规则检查并清理专树，回填最终计数。关联 AC-06。
 
 ## 9. 复审记录
 
 2026-12-24 · stage: new · PLAN-010 r1 · outcome: pass · next: work / T-01。语义基线为本次独立 Store 分仓决定、产品设计 `#store-boundary`、路线 `#store-phase-1` 与 AutoMan `ab21959` 的 `auto.install/1`。当前 0/8，实施、独立复审、合入及清理均未开始。
 
-### 2026-12-25 · stage: new · PLAN-010 r2 · outcome: pass（平台分工记录） · next: work
+### 2026-12-25 · stage: new · PLAN-010 r2 · outcome: blocked（平台分工 / 待 Windows x64） · next: work
 
-本机为 Spark（Linux 11 aarch64，`spark-805f`），没有 Windows x64 运行环境。按[路线](../../roadmaps/auto-install-roadmap.md#store-phase-1)的跨机接手说明（Spark 先核对工具链、协议和测试输入，Windows x64 的真实安装与窗口验收仍在对应平台完成），本轮在本仓交付服务、宿主、SD-01、夹具和共享状态实现；V-03 正式在线目录、V-05/V-06 真实 AutoPacs 主机+CLI 安装/重试以及 Windows 002/008 回归列入 §10 交接，未在本机伪造为通过。r1 的语义基线与验收条款不变。
+本机为 Spark（Linux 11 aarch64，`spark-805f`），没有 Windows x64 运行环境。按[路线](../roadmaps/auto-install-roadmap.md#store-phase-1)的跨机接手说明（Spark 先核对工具链、协议和测试输入，Windows x64 的真实安装与窗口验收仍在对应平台完成），本轮在本仓交付服务、宿主、SD-01、夹具和共享状态实现；V-03 正式在线目录、V-05/V-06 真实 AutoPacs 主机+CLI 安装/重试以及 Windows 002/008 回归列入 §10 交接。用户尚未确认将验收范围缩小为 Linux/ARM64 服务交付，AC-02/AC-03/AC-04 的 Windows x64 证据缺失；本计划保持 `executing`，待 Windows x64 验收主机补证后重新复审/归档。r1 的语义基线与验收条款不变。
 
-### 2026-12-25 · stage: work · r2 · outcome: 本机范围 completed · next: review
+### 2026-12-25 · stage: work · r2 · outcome: 本机服务范围已验证，Windows 验收未完成 · next: Windows x64 work / review
 
 **身份。** 工作树 `.wt/man-010/auto-man`，分支 `codex/plan-010-store-install-service`，基线 `ebd8e24`，实现提交 `132fdde`、`42aa359`。依赖工作树：auto-lang `873546c504`、auto-get `0b49579`、auto-ui `5245b313`、auto-web `f5ea253`；AutoPacs 参考检出 `1a84901`（`catalog/stable-trust.json`）。工具链 rustc/cargo `1.100.1`、cargo-nextest `0.9.154`。锁文件 SHA-256：`Cargo.lock 87fa4a1e4337c13d0ed41e531d10de12c1500049b6e85ea846eb6631c144eb5c`、`core/Cargo.lock 3ee9ec8dd26382bd82e34576f0b2c6437ae823787e13836bf785af8032f43f97`。最终 `dev` 二进制 SHA-256：`auto-install-ui-host 0a34cb3e…`、`core/target/debug/auto 572acc2d…`、`fake-host abc1241e…`（证据 `plan-artifacts/plan-010/r02/`）。
 
@@ -162,11 +162,17 @@ cargo test --locked --offline --manifest-path core/Cargo.toml -p auto --no-defau
   - `python3 scripts/test-store-host.py --host target/debug/auto-install-ui-host --mode fixture`：**exit 0，11 项检查全过**；`--mode stable-readonly`/`network-fault` 在本机 exit 1 并明确要求 Windows x64（交接 W-01/W-02）。
   - SD-01 已在 `docs/specs/software/install-ui.md` §1–§5 落实：§4 回环 HTTP 合同、§5 去凭据启动/成功/拒绝响应样例；离线签名样例不替代 V-03。
   - 交接：W-01 V-03、W-02 V-05/V-06 真实 AutoPacs 主机+CLI、W-03 V-07 Windows 002/008 回归与 PATH/安装目录、W-04 Store 001 客户端栈/窗口，见 §10。
-- **T-06 · stage: review**　独立复审（general-purpose 独立上下文，两轮：`132fdde` 终审与 `42aa359` 聚焦复审）确认 Linux/ARM64 服务交付范围无未闭阻塞代码缺陷；所有可修复发现（死锁/交错确定性、陈旧 UI 缓存、状态令牌/计划过期覆盖、签名夹具平台映射、plan008 Linux 回归、交接样例）已关闭。正式复审记录见 [docs/reviews/plan-010.md](../../reviews/plan-010.md)：`review_scope: final`（Linux/ARM64 服务交付范围）`pass`；Windows x64 V-03/V-05/V-06/V-07 项保留为交接，不声称全平台通过。
-- **T-07 · stage: merge**　实现提交 `132fdde`、`42aa359` 线性合入默认分支；SD-01 与 §5 样例按复审交付内容核对；报告、复审、路线与设计链接随本归档提交发布；归档路径 `docs/plans/archived/010-store-install-service.md`。
-- **T-08 · stage: merge**　2026-12-25 清理回执：实现/归档提交 `132fdde`、`42aa359`、`dbc9bb9` 已在默认分支祖先链（清理时 `master=dbc9bb9`，随后本收口文档提交）；`git worktree list` 仅剩主检出；已移除组内 `.wt/man-010/auto-{man,lang,ui,web,get}` 五棵树与已合入分支 `codex/plan-010-store-install-service`，移除 owned scratch `plan-artifacts/plan-010`（原始日志/哈希与命令结果已折叠在 §9、复审与报告）；清理前 `find -type l` 无链接/联接，无未知文件残留；保留主检出与外部 auto-pacs 参考检出。任务计数 **8/8**（本机服务交付范围）。
+- **T-06 · stage: review（未 Final）**　独立复审（general-purpose 独立上下文，两轮：`132fdde` 与 `42aa359` 聚焦复审）确认 Linux/ARM64 服务交付范围无未闭阻塞代码缺陷；可修复发现（交错确定性、陈旧 UI 缓存、状态令牌/计划过期覆盖、签名夹具平台映射、plan008 Linux 回归、交接样例）已关闭。正式复审记录见 [docs/reviews/plan-010.md](../reviews/plan-010.md)：`review_scope: internal`（Linux/ARM64 服务范围）通过；Windows x64 V-03/V-05/V-06/V-07 未完成，最终复审/归档尚未通过。
+- **T-07 · stage: merge（未归档）**　实现提交 `132fdde`、`42aa359` 与文档提交 `dbc9bb9` 已在线性默认分支；SD-01 与 §5 样例已发布。因 Windows x64 验收缺口与用户范围确认未取得，计划不进入 `archived`，保留在 `docs/plans/010-store-install-service.md`（`executing`），路线/设计链接指向进行中的计划与交接项。
+- **T-08 · stage: merge（清理已完成，最终归档待 Windows）**　2026-12-25 清理回执：实现/文档提交 `132fdde`、`42aa359`、`dbc9bb9`、`d12488a` 已在默认分支祖先链；`git worktree list` 仅剩主检出；已移除组内 `.wt/man-010/auto-{man,lang,ui,web,get}` 五棵树与分支 `codex/plan-010-store-install-service`，移除 owned scratch `plan-artifacts/plan-010`（原始日志/哈希与命令结果已折叠在 §9、复审与报告）；清理前 `find -type l` 无链接/联接，无未知文件残留；保留主检出与外部 auto-pacs 参考检出。任务计数 **4/8 已勾选**；T-05～T-08 待 Windows x64 验收补齐后重新复核归档。
+
+### 2026-12-25 · stage: merge · outcome: blocked（未归档纠偏） · next: Windows x64 W-01～W-04 / review
+
+完成审计确认 AC-02/AC-03/AC-04 的 Windows x64 证据（V-03、V-05/V-06 真实 AutoPacs 主机+CLI、V-07 Windows 002/008 与 PATH/安装目录）尚未取得，且用户未明确确认把验收范围限定为 Linux/ARM64 服务交付。此前将计划标为 `archived`/8/8 为过早结论，已恢复为 `executing`/4/8 并保留在 `docs/plans/010-store-install-service.md`；实现与文档提交仍保留在默认分支，专树与 scratch 清理已完成。待 Windows x64 验收主机补齐 W-01～W-04 证据后重新最终复审、归档。
 
 ## 10. 待澄清事项 / Windows x64 交接
+
+**当前状态（2026-12-25）**：本机 Linux/ARM64 服务交付与清理已完成并保留在默认分支；Windows x64 验收项 W-01～W-04 尚未执行，用户尚未明确确认仅接受 Linux/ARM64 范围，计划保持 `executing`。
 
 - **W-01 · V-03 正式目录只读（Windows x64）**　受信 profile 仅复制 `auto-pacs/catalog/stable-trust.json` 为 `pacs-trust.json`（无预览/本地索引），在 Windows x64 运行 `python scripts/test-store-host.py --host <host> --auto <auto> --mode stable-readonly`；核对 host 与 Core CLI 同一快照、HTTP 200、无 panic、未提交。若快照变更按脚本重试逻辑核对同一修订。
 - **W-02 · V-05/V-06 真实 AutoPacs 主机+CLI（Windows x64）**　隔离 `AUTO_INSTALL_STATE_DIR`/`LOCALAPPDATA`/策略，复用 PLAN-002 测试签名和独立 ZIP 资源两个 ID；先 CLI 安装其一，再经宿主预览/提交另一项；断线重连比较 HTTP、`auto install task <id>`、`auto install inventory` 的任务 ID/版本/来源/安装根/回执/文件/启动器，验证关闭客户端后完成、并发交错与真实可重试失败重试。
