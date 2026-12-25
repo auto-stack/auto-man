@@ -42,7 +42,7 @@
 | 顺序 | 责任和依赖 | 完成条件 |
 |---|---|---|
 | A · 双应用发行已交付 | [AutoPacs 004–006](../../../auto-pacs/docs/roadmaps/auto-pacs-roadmap.md#phase-1) 已于 2026-12-25 完成多包官网、公共打包工具和 AutoEdit 试点。 | [006 交付报告](../../../auto-pacs/docs/reports/006-auto-edit-pilot.md)记录正式索引序号 2，AutoScape 0.1.0 和 AutoEdit 0.5.1 的同根安装、启动、失败隔离和网页对账均已通过。 |
-| 并行 B · 服务 | [本仓 PLAN-010](../plans/010-store-install-service.md) · executing（2026-12-25，r2；Linux/ARM64 服务范围完成，待 Windows x64 验收）。对齐工具链和锁文件，验证可信地址与授权头，修复同步查询影响 HTTP 宿主的问题，再验证提交和任务恢复。 | Linux/ARM64 服务、宿主、SD-01、夹具与共享状态验证完成（[报告](../reports/plan-010.md)）；Windows x64 正式目录在线只读、真实 AutoPacs 主机+CLI 双 ID 安装/重试与 Windows 002/008 回归按计划 §10 W-01～W-04 待验收，补齐证据后重新复审/归档；Store 窗口由 Store 001 验收。 |
+| 并行 B · 服务 | [本仓 PLAN-010](../plans/archived/010-store-install-service.md) · 已归档（2026-12-25，r3，8/8）。对齐工具链和锁文件，验证可信地址与授权头，修复同步查询影响 HTTP 宿主的问题，再验证提交和任务恢复。 | Linux/ARM64 与 Windows x64 验收通过（[报告](../reports/plan-010.md)）：正式目录在线只读（Server Core 下取可用官方 `auto-edit`）、真实 AutoPacs 主机+CLI 双 ID 安装/重试、网络故障恢复、Windows plan007/008/010 与 Core plan002 回归及 PATH/安装目录不变；W-04 Store 客户端/窗口由 Store 001 接收。 |
 | 并行 B · 窗口 | [Auto Store PLAN-001](../../../auto-store/docs/plans/001-store-first-install.md) 先与 010 交换连接样例、开发窗口和测试，真实联验接收 010 的宿主。 | 用户确认前无安装，重开可回读相同任务、版本和路径。旧 `apps/install-ui` 与 `installfp` 的消费者继续可用。 |
 
 **跨机接手**　AutoMan 010 与 Store 001 均从 T-01 开始。Spark 可先核对工具链、协议和测试输入，Windows x64 的真实安装与窗口验收仍在对应平台完成。[AutoExplorer 发行](../../../auto-pacs/docs/roadmaps/auto-pacs-roadmap.md#explorer-release)由 AutoPacs 007 单独推进。

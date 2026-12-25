@@ -26,7 +26,7 @@ AutoMan 提供跨平台的安装服务。用户使用 `auto install`、独立的
 
 **分仓决定**　独立产品的 ID 为 `auto-store`。新窗口在 `auto-store` 维护，AutoMan 保留 `auto-man-install`、`auto-man-install-ui` 中的服务、授权、会话与 `auto-install-ui-host`。Core 保持无 GUI 依赖。[旧视图](../../apps/install-ui/src/front/app.at)和 `installfp` 0.1.0 暂留本仓供兼容测试，旧视图只改本地提示。后续由 Store 提取共享组件，验证嵌入者和打包入口后再退役旧路径。[FeaturePack 系统契约](../../../auto-os/docs/specs/communication/featurepack-v0.md) · [下载中心托管先例](../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)
 
-**首期服务合同**　[Man-010](../plans/010-store-install-service.md) 已交付可供 [Store-001](../../../auto-store/docs/plans/001-store-first-install.md) 联验的宿主，以及 [SD-01 §4 回环 HTTP 合同与 §5 去凭据联调样例](../specs/software/install-ui.md)；本机服务范围验证见 [交付报告](../reports/plan-010.md)，当前计划保持 `executing` 待 Windows x64 验收。启动方提供受信地址与调用身份，默认端口保留给旧调用。服务处理完整请求、授权、中文查询，隔离同步索引访问与异步 HTTP 线程。写入按权限和范围校验，经预览与确认提交。回执仅表示已经受理。GUI 按条目来源和动作显示能力，按任务 ID 和盘点核对结果。重试产生需重新确认的新计划。窗口关闭不终止独立宿主的任务。Windows x64 正式目录/真实安装联调按计划 §10 W-01～W-04 交接。
+**首期服务合同**　[Man-010](../plans/archived/010-store-install-service.md) 已交付可供 [Store-001](../../../auto-store/docs/plans/001-store-first-install.md) 联验的宿主，以及 [SD-01 §4 回环 HTTP 合同与 §5 去凭据联调样例](../specs/software/install-ui.md)；本机及 Windows x64 验证见 [交付报告](../reports/plan-010.md)；计划已归档（8/8，Windows x64 W-01/W-02/V-04/W-03 通过，W-04 客户端/窗口由 Store 001 接收）。启动方提供受信地址与调用身份，默认端口保留给旧调用。服务处理完整请求、授权、中文查询，隔离同步索引访问与异步 HTTP 线程。写入按权限和范围校验，经预览与确认提交。回执仅表示已经受理。GUI 按条目来源和动作显示能力，按任务 ID 和盘点核对结果。重试产生需重新确认的新计划。窗口关闭不终止独立宿主的任务。Windows x64 正式目录/真实安装联调按计划 §10 W-01～W-04 交接。
 
 **Store 自身**　与其他用户级应用共用相同提供方和正式索引。产品已登记，真实远端与制品准入后可由现有 Core 首装。自身更新走[版本切换设计](auto-install-unified-base.md#store-update)，Store 不另设下载或自写安装目录逻辑。
 
