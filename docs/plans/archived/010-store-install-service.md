@@ -164,7 +164,7 @@ cargo test --locked --offline --manifest-path core/Cargo.toml -p auto --no-defau
   - 交接：W-01 V-03、W-02 V-05/V-06 真实 AutoPacs 主机+CLI、W-03 V-07 Windows 002/008 回归与 PATH/安装目录、W-04 Store 001 客户端栈/窗口，见 §10。
 - **T-06 · stage: review**　独立复审（general-purpose 独立上下文，两轮：`132fdde` 终审与 `42aa359` 聚焦复审）确认 Linux/ARM64 服务交付范围无未闭阻塞代码缺陷；所有可修复发现（死锁/交错确定性、陈旧 UI 缓存、状态令牌/计划过期覆盖、签名夹具平台映射、plan008 Linux 回归、交接样例）已关闭。正式复审记录见 [docs/reviews/plan-010.md](../../reviews/plan-010.md)：`review_scope: final`（Linux/ARM64 服务交付范围）`pass`；Windows x64 V-03/V-05/V-06/V-07 项保留为交接，不声称全平台通过。
 - **T-07 · stage: merge**　实现提交 `132fdde`、`42aa359` 线性合入默认分支；SD-01 与 §5 样例按复审交付内容核对；报告、复审、路线与设计链接随本归档提交发布；归档路径 `docs/plans/archived/010-store-install-service.md`。
-- **T-08 · stage: merge**　本机专树与分支、owned scratch 清理：见最终清理回执（工作树 `.wt/man-010`、分支 `codex/plan-010-store-install-service`、`plan-artifacts/plan-010` 删除后回填）。任务计数 **8/8**（本机服务交付范围）。
+- **T-08 · stage: merge**　2026-12-25 清理回执：实现/归档提交 `132fdde`、`42aa359`、`dbc9bb9` 已在默认分支祖先链（清理时 `master=dbc9bb9`，随后本收口文档提交）；`git worktree list` 仅剩主检出；已移除组内 `.wt/man-010/auto-{man,lang,ui,web,get}` 五棵树与已合入分支 `codex/plan-010-store-install-service`，移除 owned scratch `plan-artifacts/plan-010`（原始日志/哈希与命令结果已折叠在 §9、复审与报告）；清理前 `find -type l` 无链接/联接，无未知文件残留；保留主检出与外部 auto-pacs 参考检出。任务计数 **8/8**（本机服务交付范围）。
 
 ## 10. 待澄清事项 / Windows x64 交接
 
