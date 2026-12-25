@@ -49,6 +49,10 @@ pub struct Artifact {
     pub archive: String,
     pub manifest_path: String,
     pub entrypoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filemap_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filemap_sha256: Option<String>,
     pub runtime_requirements: Vec<RuntimeRequirement>,
 }
 
@@ -83,6 +87,8 @@ struct Key {
     fixture_index: Option<PathBuf>,
     #[serde(default)]
     fixture_archives: Option<PathBuf>,
+    #[serde(default)]
+    fixture_base_url: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +120,7 @@ impl Channel {
                 public_key_b64: PREVIEW_KEY.into(),
                 fixture_index: None,
                 fixture_archives: None,
+                fixture_base_url: None,
             }),
             Self::Stable => read_json(&profile.join("pacs-trust.json"))?.ok_or_else(|| {
                 InstallError::new(
@@ -275,6 +282,22 @@ pub(super) fn download_client() -> Result<reqwest::Client> {
     client.build().map_err(network)
 }
 
+pub(super) fn range_client(allow_loopback_http: bool) -> Result<Client> {
+    let mut builder = Client::builder()
+        .https_only(!allow_loopback_http)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60));
+    if allow_loopback_http {
+        builder = builder.redirect(reqwest::redirect::Policy::none()).no_proxy();
+    } else {
+        builder = builder.redirect(redirect_policy());
+        if let Some(proxy) = request_proxy()? {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().map_err(network)
+}
+
 pub fn network(e: reqwest::Error) -> InstallError {
     let host = e
         .url()
@@ -417,6 +440,15 @@ fn verify(
             || segments[2..4] != ["releases", "download"]
             || segments[4].is_empty()
             || !segments[5].ends_with(".zip")
+            || entry.filemap_url.is_some() != entry.filemap_sha256.is_some()
+            || entry
+                .filemap_url
+                .as_deref()
+                .is_some_and(|fm| fm != format!("{}.filemap.json", entry.url))
+            || entry
+                .filemap_sha256
+                .as_deref()
+                .is_some_and(|sha| !is_hex(sha, 64))
             || !seen.insert((&entry.id, &entry.version, &entry.os, &entry.arch))
         {
             return Err(invalid(format!(
@@ -478,6 +510,79 @@ pub(super) fn fixture_archive_path(profile: &Path, artifact: &Artifact) -> Resul
         .filter(|name| valid_path(name) && !name.contains('/'))
         .ok_or_else(|| invalid("invalid AutoPacs artifact filename"))?;
     Ok(Some(dir.join(filename)))
+}
+
+pub(super) fn fixture_filemap_path(profile: &Path, artifact: &Artifact) -> Result<Option<PathBuf>> {
+    let Some(fm_url) = artifact.filemap_url.as_deref() else {
+        return Ok(None);
+    };
+    if !matches!(Channel::current(), Channel::Stable) {
+        return Ok(None);
+    }
+    let Some(key) = read_json::<Key>(&profile.join("pacs-trust.json"))? else {
+        return Ok(None);
+    };
+    let Some(dir) = key.fixture_archives else {
+        return Ok(None);
+    };
+    if !dir.is_absolute() {
+        return Err(InstallError::new(
+            Code::InvalidArgument,
+            "AutoPacs fixture_archives path must be absolute",
+        ));
+    }
+    let url = reqwest::Url::parse(fm_url).map_err(|_| invalid("invalid AutoPacs filemap URL"))?;
+    let filename = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .filter(|name| valid_path(name) && !name.contains('/'))
+        .ok_or_else(|| invalid("invalid AutoPacs filemap filename"))?;
+    Ok(Some(dir.join(filename)))
+}
+
+pub(super) fn fixture_range_url(profile: &Path, remote_url: &str) -> Result<Option<String>> {
+    if !matches!(Channel::current(), Channel::Stable) {
+        return Ok(None);
+    }
+    let Some(key) = read_json::<Key>(&profile.join("pacs-trust.json"))? else {
+        return Ok(None);
+    };
+    let Some(base) = key.fixture_base_url else {
+        return Ok(None);
+    };
+    let trimmed = base.trim().trim_end_matches('/');
+    let rest = trimmed.strip_prefix("http://127.0.0.1:").ok_or_else(|| {
+        InstallError::new(
+            Code::InvalidArgument,
+            "AutoPacs fixture_base_url must be http://127.0.0.1:<port>",
+        )
+    })?;
+    if rest.is_empty() || rest.len() > 5 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(InstallError::new(
+            Code::InvalidArgument,
+            "AutoPacs fixture_base_url must specify a valid loopback port",
+        ));
+    }
+    let port: u16 = rest.parse().map_err(|_| {
+        InstallError::new(
+            Code::InvalidArgument,
+            "AutoPacs fixture_base_url port is out of range",
+        )
+    })?;
+    if port == 0 {
+        return Err(InstallError::new(
+            Code::InvalidArgument,
+            "AutoPacs fixture_base_url port must be non-zero",
+        ));
+    }
+    let url = reqwest::Url::parse(remote_url)
+        .map_err(|_| invalid("invalid AutoPacs remote URL"))?;
+    let filename = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .filter(|name| valid_path(name) && !name.contains('/'))
+        .ok_or_else(|| invalid("invalid AutoPacs remote filename"))?;
+    Ok(Some(format!("http://127.0.0.1:{port}/{filename}")))
 }
 
 impl Index {
@@ -660,6 +765,7 @@ mod tests {
             public_key_b64: BASE64_STANDARD.encode(signer.public_key().as_ref()),
             fixture_index: None,
             fixture_archives: None,
+            fixture_base_url: None,
         };
         let payload = br#"{"schema":"auto-pacs-index/1","channel":"stable","sequence":1,"expires_at":"2026-12-24T06:16:08Z","artifacts":[]}"#;
         let mut envelope = serde_json::json!({
@@ -718,6 +824,7 @@ mod tests {
             public_key_b64: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
             fixture_index: None,
             fixture_archives: None,
+            fixture_base_url: None,
         };
         let now = OffsetDateTime::parse("2026-12-23T00:00:00Z", &Rfc3339).unwrap();
         let (payload, sha256) = verify(snapshot, Channel::Stable, &key, now).unwrap();
@@ -739,6 +846,7 @@ mod tests {
             public_key_b64: BASE64_STANDARD.encode(signer.public_key().as_ref()),
             fixture_index: None,
             fixture_archives: None,
+            fixture_base_url: None,
         };
         let make_env = |icon: &str| {
             let payload = serde_json::to_vec(&serde_json::json!({

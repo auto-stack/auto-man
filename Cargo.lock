@@ -862,6 +862,8 @@ version = "0.1.0"
 dependencies = [
  "auto-get-download",
  "base64 0.22.1",
+ "crc32fast",
+ "flate2",
  "hex",
  "reqwest",
  "ring",

@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use auto_get_download::publish::ExpectedChecksum;
 use auto_get_download::{download_file, DownloadEvent, DownloadMode, DownloadRequest, Source};
+use flate2::read::DeflateDecoder;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,38 @@ pub const APP_STATE: &str = ".auto-app-state.json";
 const VERSIONS_DIR: &str = "versions";
 const MAX_UNPACKED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_RANGE_GAP_BYTES: u64 = 4 * 1024;
+const MAX_COALESCED_RANGE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct FileMap {
+    schema: String,
+    #[allow(dead_code)]
+    zip_name: String,
+    zip_bytes: u64,
+    zip_sha256: String,
+    entries: Vec<FileMapEntry>,
+}
+
+#[derive(Deserialize)]
+struct FileMapEntry {
+    path: String,
+    data_offset: u64,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    method: u16,
+    crc32: u32,
+    sha256: String,
+    #[serde(default)]
+    unix_mode: Option<u32>,
+}
+
+struct IncrementalStats {
+    reused_files: usize,
+    reused_bytes: u64,
+    downloaded_files: usize,
+    downloaded_bytes: u64,
+}
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -287,6 +320,14 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
         files.insert(relative, file);
     }
 
+    verify_staged_manifest(staging, artifact, &mut files)
+}
+
+fn verify_staged_manifest(
+    staging: &Path,
+    artifact: &Artifact,
+    files: &mut BTreeMap<String, (u64, String)>,
+) -> Result<()> {
     let manifest_relative = artifact
         .manifest_path
         .strip_prefix("payload/")
@@ -333,6 +374,348 @@ fn extract_zip(zip_path: &Path, staging: &Path, artifact: &Artifact) -> Result<(
         ));
     }
     Ok(())
+}
+
+fn fetch_filemap_bytes(profile: &Path, artifact: &Artifact) -> Result<Option<Vec<u8>>> {
+    let Some(fm_url) = artifact.filemap_url.as_deref() else {
+        return Ok(None);
+    };
+    let Some(expected_sha) = artifact.filemap_sha256.as_deref() else {
+        return Ok(None);
+    };
+    let raw = if let Some(loopback_url) = index::fixture_range_url(profile, fm_url)? {
+        let client = index::range_client(true)?;
+        let resp = client
+            .get(&loopback_url)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(index::network)?;
+        let mut buf = Vec::new();
+        resp.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| failure(format!("cannot read fixture filemap: {e}")))?;
+        buf
+    } else if let Some(fm_path) = index::fixture_filemap_path(profile, artifact)? {
+        let file = File::open(&fm_path).map_err(|e| io_at(&fm_path, e))?;
+        let mut buf = Vec::new();
+        file.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| io_at(&fm_path, e))?;
+        buf
+    } else {
+        let client = index::range_client(false)?;
+        let resp = client
+            .get(fm_url)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(index::network)?;
+        let mut buf = Vec::new();
+        resp.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| failure(format!("cannot read remote filemap: {e}")))?;
+        buf
+    };
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(failure("AutoPacs filemap exceeds size limit"));
+    }
+    let actual_sha = hex::encode(ring::digest::digest(&SHA256, &raw));
+    if actual_sha != expected_sha {
+        return Err(failure("AutoPacs filemap SHA-256 mismatch"));
+    }
+    Ok(Some(raw))
+}
+
+fn fetch_zip_range(
+    profile: &Path,
+    artifact: &Artifact,
+    start: u64,
+    len: u64,
+) -> Result<Vec<u8>> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let end = start
+        .checked_add(len)
+        .and_then(|v| v.checked_sub(1))
+        .filter(|e| *e < artifact.bytes)
+        .ok_or_else(|| failure("filemap range out of bounds"))?;
+    if let Some(loopback_url) = index::fixture_range_url(profile, &artifact.url)? {
+        let client = index::range_client(true)?;
+        let resp = client
+            .get(&loopback_url)
+            .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+            .send()
+            .map_err(index::network)?;
+        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(failure(format!(
+                "range server returned HTTP {} instead of 206",
+                resp.status().as_u16()
+            )));
+        }
+        let mut buf = Vec::with_capacity(len as usize);
+        resp.take(len + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| failure(format!("range read failed: {e}")))?;
+        if buf.len() as u64 != len {
+            return Err(failure("range response length mismatch"));
+        }
+        return Ok(buf);
+    }
+    if let Some(fixture_zip) = index::fixture_archive_path(profile, artifact)? {
+        let mut file = File::open(&fixture_zip).map_err(|e| io_at(&fixture_zip, e))?;
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| io_at(&fixture_zip, e))?;
+        let mut buf = vec![0u8; len as usize];
+        file.read_exact(&mut buf)
+            .map_err(|e| io_at(&fixture_zip, e))?;
+        return Ok(buf);
+    }
+    let client = index::range_client(false)?;
+    let resp = client
+        .get(&artifact.url)
+        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+        .send()
+        .map_err(index::network)?;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(failure(format!(
+            "remote server returned HTTP {} instead of 206",
+            resp.status().as_u16()
+        )));
+    }
+    let mut buf = Vec::with_capacity(len as usize);
+    resp.take(len + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| failure(format!("remote range read failed: {e}")))?;
+    if buf.len() as u64 != len {
+        return Err(failure("remote range response length mismatch"));
+    }
+    Ok(buf)
+}
+
+#[cfg(unix)]
+fn apply_unix_mode(path: &Path, unix_mode: Option<u32>) -> Result<()> {
+    if let Some(raw_mode) = unix_mode {
+        if (raw_mode & 0o111) != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(path)
+                .map_err(|e| io_at(path, e))?
+                .permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            fs::set_permissions(path, perms).map_err(|e| io_at(path, e))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn apply_unix_mode(_path: &Path, _unix_mode: Option<u32>) -> Result<()> {
+    Ok(())
+}
+
+fn try_stage_incremental(
+    profile: &Path,
+    old_payload_dir: &Path,
+    staging: &Path,
+    artifact: &Artifact,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<Option<IncrementalStats>> {
+    if artifact.filemap_url.is_none() || artifact.filemap_sha256.is_none() {
+        return Ok(None);
+    }
+    let manifest_rel = artifact
+        .manifest_path
+        .strip_prefix("payload/")
+        .expect("validated manifest path");
+    let old_manifest_path = old_payload_dir.join(manifest_rel);
+    if !old_manifest_path.is_file() {
+        return Ok(None);
+    }
+    let old_manifest_bytes = match fs::read(&old_manifest_path) {
+        Ok(b) => b,
+        Err(_) => return Ok(None),
+    };
+    let old_manifest: Manifest = match serde_json::from_slice(&old_manifest_bytes) {
+        Ok(m) => m,
+        Err(_) => return Ok(None),
+    };
+    let mut old_by_hash = BTreeMap::<(u64, String), String>::new();
+    for f in old_manifest.files {
+        if index::valid_path(&f.path) {
+            old_by_hash.entry((f.bytes, f.sha256)).or_insert(f.path);
+        }
+    }
+
+    let Some(fm_bytes) = fetch_filemap_bytes(profile, artifact)? else {
+        return Ok(None);
+    };
+    let filemap: FileMap = serde_json::from_slice(&fm_bytes)
+        .map_err(|e| failure(format!("invalid filemap JSON: {e}")))?;
+    if filemap.schema != "auto-pacs-filemap/1"
+        || filemap.zip_bytes != artifact.bytes
+        || filemap.zip_sha256 != artifact.sha256
+        || filemap.entries.len() > 10_000
+    {
+        return Err(failure("filemap identity does not match signed artifact"));
+    }
+
+    progress(InstallProgress::Extracting);
+    let mut seen = BTreeSet::new();
+    let mut staged_files = BTreeMap::new();
+    let mut unpacked = 0u64;
+    let mut to_download = Vec::<&FileMapEntry>::new();
+    let mut reused_files = 0usize;
+    let mut reused_bytes = 0u64;
+
+    for entry in &filemap.entries {
+        if !index::valid_path(&entry.path)
+            || !entry.path.starts_with("payload/")
+            || !seen.insert(entry.path.to_lowercase())
+        {
+            return Err(failure(format!("unsafe or duplicate filemap path: {}", entry.path)));
+        }
+        if entry.path == "payload"
+            || [RECEIPT, TARGET_FILE, APP_STATE]
+                .iter()
+                .any(|name| entry.path.eq_ignore_ascii_case(&format!("payload/{name}")))
+        {
+            return Err(failure(format!("reserved filemap path: {}", entry.path)));
+        }
+        if !matches!(entry.method, 0 | 8)
+            || !index::is_hex(&entry.sha256, 64)
+            || entry
+                .data_offset
+                .checked_add(entry.compressed_size)
+                .is_none_or(|end| end > artifact.bytes)
+        {
+            return Err(failure(format!("invalid filemap entry: {}", entry.path)));
+        }
+        unpacked = unpacked
+            .checked_add(entry.uncompressed_size)
+            .filter(|total| *total <= MAX_UNPACKED_BYTES)
+            .ok_or_else(|| failure("filemap exceeds expanded size limit"))?;
+
+        let relative = entry
+            .path
+            .strip_prefix("payload/")
+            .expect("verified prefix")
+            .to_owned();
+        let output = staging.join(&entry.path);
+        let parent = output.parent().expect("output has parent");
+        fs::create_dir_all(parent).map_err(|e| io_at(parent, e))?;
+
+        let mut reused = false;
+        if entry.path != artifact.manifest_path {
+            if let Some(old_rel) = old_by_hash.get(&(entry.uncompressed_size, entry.sha256.clone()))
+            {
+                let old_file_path = old_payload_dir.join(old_rel);
+                if old_file_path.is_file() {
+                    if let Ok(input) = File::open(&old_file_path) {
+                        let mut out_file =
+                            File::create_new(&output).map_err(|e| io_at(&output, e))?;
+                        let copy_res =
+                            copy_checked(input, &mut out_file, entry.uncompressed_size);
+                        drop(out_file);
+                        if let Ok((bytes, sha)) = copy_res {
+                            if bytes == entry.uncompressed_size && sha == entry.sha256 {
+                                apply_unix_mode(&output, entry.unix_mode)?;
+                                staged_files.insert(relative.clone(), (bytes, sha));
+                                reused_files += 1;
+                                reused_bytes += bytes;
+                                reused = true;
+                            } else {
+                                let _ = fs::remove_file(&output);
+                            }
+                        } else {
+                            let _ = fs::remove_file(&output);
+                        }
+                    }
+                }
+            }
+        }
+        if !reused {
+            to_download.push(entry);
+        }
+    }
+
+    to_download.sort_by_key(|e| e.data_offset);
+    let mut batches = Vec::<(u64, u64, Vec<&FileMapEntry>)>::new();
+    for entry in to_download {
+        let entry_end = entry.data_offset + entry.compressed_size;
+        if let Some((b_start, b_end, list)) = batches.last_mut() {
+            let new_end = (*b_end).max(entry_end);
+            let gap = entry.data_offset.saturating_sub(*b_end);
+            if gap <= MAX_RANGE_GAP_BYTES && new_end - *b_start <= MAX_COALESCED_RANGE_BYTES {
+                *b_end = new_end;
+                list.push(entry);
+                continue;
+            }
+        }
+        batches.push((entry.data_offset, entry_end, vec![entry]));
+    }
+
+    let mut downloaded_files = 0usize;
+    let mut downloaded_bytes = 0u64;
+    let total_download_bytes: u64 = batches.iter().map(|(s, e, _)| e - s).sum();
+    progress(InstallProgress::Connecting {
+        total: total_download_bytes,
+    });
+    for (b_start, b_end, entries) in batches {
+        let span = b_end - b_start;
+        let chunk = fetch_zip_range(profile, artifact, b_start, span)?;
+        downloaded_bytes += chunk.len() as u64;
+        progress(InstallProgress::Downloading {
+            bytes: downloaded_bytes,
+            total: total_download_bytes,
+        });
+        for entry in entries {
+            let rel_start = (entry.data_offset - b_start) as usize;
+            let rel_end = rel_start + entry.compressed_size as usize;
+            let compressed = &chunk[rel_start..rel_end];
+            let output = staging.join(&entry.path);
+            let mut out_file = File::create_new(&output).map_err(|e| io_at(&output, e))?;
+            let (bytes, sha) = if entry.method == 8 {
+                let decoder = DeflateDecoder::new(compressed);
+                copy_checked(decoder, &mut out_file, entry.uncompressed_size)
+                    .map_err(|e| io_at(&output, e))?
+            } else {
+                copy_checked(compressed, &mut out_file, entry.uncompressed_size)
+                    .map_err(|e| io_at(&output, e))?
+            };
+            drop(out_file);
+            if bytes != entry.uncompressed_size || sha != entry.sha256 {
+                let _ = fs::remove_file(&output);
+                return Err(failure(format!(
+                    "incremental entry checksum mismatch: {}",
+                    entry.path
+                )));
+            }
+            let written = fs::read(&output).map_err(|e| io_at(&output, e))?;
+            if crc32fast::hash(&written) != entry.crc32 {
+                let _ = fs::remove_file(&output);
+                return Err(failure(format!(
+                    "incremental entry CRC-32 mismatch: {}",
+                    entry.path
+                )));
+            }
+            apply_unix_mode(&output, entry.unix_mode)?;
+            let relative = entry
+                .path
+                .strip_prefix("payload/")
+                .expect("verified prefix")
+                .to_owned();
+            staged_files.insert(relative, (bytes, sha));
+            downloaded_files += 1;
+        }
+    }
+
+    progress(InstallProgress::Verifying);
+    verify_staged_manifest(staging, artifact, &mut staged_files)?;
+    Ok(Some(IncrementalStats {
+        reused_files,
+        reused_bytes,
+        downloaded_files,
+        downloaded_bytes,
+    }))
 }
 
 /// Stage under the destination volume so publishing the verified directory
@@ -500,11 +883,31 @@ pub fn update(
         .prefix(".auto-stage-")
         .tempdir_in(&versions_dir)
         .map_err(|e| io_at(&versions_dir, e))?;
-    let zip = staging.path().join("download.zip");
-    let mode = download_zip(profile, &zip, artifact, progress)?;
-    progress(InstallProgress::Extracting);
-    extract_zip(&zip, staging.path(), artifact)?;
-    fs::remove_file(&zip).map_err(|e| io_at(&zip, e))?;
+    let old_payload_dir = if prev_rel.is_empty() {
+        destination.clone()
+    } else {
+        destination.join(&prev_rel)
+    };
+    let (mode, incremental_note) =
+        match try_stage_incremental(profile, &old_payload_dir, staging.path(), artifact, progress) {
+            Ok(Some(stats)) => (
+                DownloadMode::Single,
+                Some(format!(
+                    "Incremental update reused {} files ({} bytes) locally, downloaded {} files ({} bytes) via HTTP Range.",
+                    stats.reused_files, stats.reused_bytes, stats.downloaded_files, stats.downloaded_bytes
+                )),
+            ),
+            Ok(None) | Err(_) => {
+                let _ = fs::remove_dir_all(staging.path().join("payload"));
+                let zip = staging.path().join("download.zip");
+                let _ = fs::remove_file(&zip);
+                let mode = download_zip(profile, &zip, artifact, progress)?;
+                progress(InstallProgress::Extracting);
+                extract_zip(&zip, staging.path(), artifact)?;
+                fs::remove_file(&zip).map_err(|e| io_at(&zip, e))?;
+                (mode, None)
+            }
+        };
 
     let raw_entrypoint = artifact
         .entrypoint
@@ -596,7 +999,7 @@ pub fn update(
     replace_file_atomic(&destination.join(RECEIPT), &root_record)?;
 
     cleanup_old_versions(&versions_dir, &artifact.version, Some(&prev_version), Some(&prev_rel));
-    Ok((destination, mode, None))
+    Ok((destination, mode, incremental_note))
 }
 
 /// Atomically switch an updated AutoPacs app back to its recorded `previous_version`.
@@ -757,6 +1160,8 @@ mod tests {
             archive: "zip".into(),
             manifest_path: "payload/manifest.json".into(),
             entrypoint: "payload/entry.exe".into(),
+            filemap_url: None,
+            filemap_sha256: None,
             runtime_requirements: Vec::new(),
         };
         let err = extract_zip(&path, staging.path(), &candidate).unwrap_err();

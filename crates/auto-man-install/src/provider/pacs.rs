@@ -1174,4 +1174,503 @@ mod linux_tests {
         let out3 = std::process::Command::new(&launcher).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "1.1.0");
     }
+
+    fn build_zip_with_filemap(
+        archives: &Path,
+        id: &str,
+        version: &str,
+        exe_bytes: &[u8],
+        asset_bytes: &[u8],
+    ) -> serde_json::Value {
+        use std::io::Read as _;
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let exe_sha = hex::encode(digest(&SHA256, exe_bytes));
+        let asset_sha = hex::encode(digest(&SHA256, asset_bytes));
+        let manifest = serde_json::to_vec(&json!({
+            "app": id,
+            "version": version,
+            "source_revision": commit,
+            "files": [
+                { "path": "assets/big.bin", "bytes": asset_bytes.len() as u64, "sha256": asset_sha },
+                { "path": id, "bytes": exe_bytes.len() as u64, "sha256": exe_sha },
+            ],
+        }))
+        .unwrap();
+        let manifest_sha = hex::encode(digest(&SHA256, &manifest));
+
+        let filename = format!("{id}-{version}.zip");
+        let zip_path = archives.join(&filename);
+        let mut writer = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        let opts_exec = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o100755);
+        let opts_file = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o100644);
+        writer
+            .start_file("payload/assets/big.bin", opts_file)
+            .unwrap();
+        writer.write_all(asset_bytes).unwrap();
+        writer.start_file(format!("payload/{id}"), opts_exec).unwrap();
+        writer.write_all(exe_bytes).unwrap();
+        writer
+            .start_file("payload/resources/release-manifest.json", opts_file)
+            .unwrap();
+        writer.write_all(&manifest).unwrap();
+        writer.finish().unwrap();
+
+        let zip_bytes = fs::read(&zip_path).unwrap();
+        let zip_sha = hex::encode(digest(&SHA256, &zip_bytes));
+
+        let mut reader = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        let mut fm_entries = Vec::new();
+        for i in 0..reader.len() {
+            let mut e = reader.by_index(i).unwrap();
+            let name = e.name().to_owned();
+            let data_offset = e.data_start();
+            let compressed_size = e.compressed_size();
+            let uncompressed_size = e.size();
+            let crc = e.crc32();
+            let unix_mode = e.unix_mode();
+            let mut raw = Vec::new();
+            e.read_to_end(&mut raw).unwrap();
+            let sha = if name.ends_with("release-manifest.json") {
+                manifest_sha.clone()
+            } else if name.ends_with("big.bin") {
+                asset_sha.clone()
+            } else {
+                exe_sha.clone()
+            };
+            let _ = raw;
+            fm_entries.push(json!({
+                "path": name,
+                "data_offset": data_offset,
+                "compressed_size": compressed_size,
+                "uncompressed_size": uncompressed_size,
+                "method": 8,
+                "crc32": crc,
+                "sha256": sha,
+                "unix_mode": unix_mode.unwrap_or(0o100644),
+            }));
+        }
+        let fm_bytes = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-filemap/1",
+            "zip_name": filename,
+            "zip_bytes": zip_bytes.len() as u64,
+            "zip_sha256": zip_sha,
+            "entries": fm_entries,
+        }))
+        .unwrap();
+        let fm_name = format!("{filename}.filemap.json");
+        fs::write(archives.join(&fm_name), &fm_bytes).unwrap();
+        let fm_sha = hex::encode(digest(&SHA256, &fm_bytes));
+        let url = format!("https://github.com/auto-stack/{id}/releases/download/v{version}/{filename}");
+        json!({
+            "id": id,
+            "title": "Incremental Demo",
+            "summary": "Range incremental update fixture",
+            "version": version,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "source_commit": commit,
+            "url": url,
+            "bytes": zip_bytes.len() as u64,
+            "sha256": zip_sha,
+            "archive": "zip",
+            "manifest_path": "payload/resources/release-manifest.json",
+            "entrypoint": format!("payload/{id}"),
+            "filemap_url": format!("{url}.filemap.json"),
+            "filemap_sha256": fm_sha,
+            "runtime_requirements": [],
+        })
+    }
+
+    fn spawn_range_server(
+        archives: PathBuf,
+        fail_range_status: Option<u16>,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::Read as _;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bytes_sent = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let bs = Arc::clone(&bytes_sent);
+        let st = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf) else {
+                    continue;
+                };
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let target = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .trim_start_matches('/');
+                let range_hdr = req.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("range") {
+                        Some(v.trim().to_string())
+                    } else {
+                        None
+                    }
+                });
+                let path = archives.join(target);
+                let Ok(data) = fs::read(&path) else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                };
+                if let Some(range) = range_hdr {
+                    if let Some(code) = fail_range_status {
+                        let resp = format!("HTTP/1.1 {code} Range Disabled\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = stream.write_all(resp.as_bytes());
+                        continue;
+                    }
+                    let spec = range.strip_prefix("bytes=").unwrap_or("");
+                    let (s, e) = spec.split_once('-').unwrap();
+                    let start: usize = s.parse().unwrap();
+                    let end: usize = e.parse().unwrap();
+                    let slice = &data[start..=end];
+                    bs.fetch_add(slice.len(), Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len(),
+                        slice.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(slice);
+                } else {
+                    bs.fetch_add(data.len(), Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&data);
+                }
+            }
+        });
+        (port, bytes_sent, stop, handle)
+    }
+
+    fn make_incompressible_asset(len: usize) -> Vec<u8> {
+        // Simple deterministic xorshift32 so deflate cannot shrink the asset artificially.
+        let mut x: u32 = 0x1234_5678;
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            out.push((x & 0xff) as u8);
+        }
+        out
+    }
+
+    #[test]
+    fn linux_pacs_incremental_range_update_reuses_unchanged_assets() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "inc-demo";
+        let asset = make_incompressible_asset(256 * 1024);
+        let asset_sha = hex::encode(digest(&SHA256, &asset));
+        let v1_art = build_zip_with_filemap(&archives, id, "1.0.0", b"#!/bin/sh\necho v1.0.0\n", &asset);
+        let v2_art = build_zip_with_filemap(&archives, id, "1.1.0", b"#!/bin/sh\necho v1.1.0\n", &asset);
+        let v2_zip_len = v2_art["bytes"].as_u64().unwrap() as usize;
+
+        let (port, bytes_sent, stop, server) = spawn_range_server(archives.clone(), None);
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[96; 32]).unwrap();
+        let write_index = |seq: u64, art: serde_json::Value| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": seq,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [art],
+            }))
+            .unwrap();
+            let env = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": "inc-test",
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap();
+            fs::write(&index_path, env).unwrap();
+        };
+
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "inc-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+                "fixture_base_url": format!("http://127.0.0.1:{port}"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        write_index(1, v1_art);
+        let p1 = service
+            .plan_at(
+                &PlanRequest { op: Op::Install, id: id.into(), scope: Some(Scope::User) },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
+
+        // Reset wire counter before v1.1.0 incremental update.
+        bytes_sent.store(0, Ordering::SeqCst);
+        write_index(2, v2_art);
+        let p2 = service
+            .plan(&PlanRequest { op: Op::Update, id: id.into(), scope: Some(Scope::User) })
+            .unwrap();
+        let r2 = service.submit(&p2.plan_id, None, true).unwrap();
+        assert_eq!(r2.state, Some(TaskState::Succeeded));
+        let sent = bytes_sent.load(Ordering::SeqCst);
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        assert!(
+            sent < v2_zip_len / 4,
+            "expected incremental bytes {sent} < 25% of full zip {v2_zip_len}"
+        );
+        let new_asset = custom_root
+            .join("apps")
+            .join(id)
+            .join("versions")
+            .join("1.1.0")
+            .join("assets")
+            .join("big.bin");
+        assert!(!fs::symlink_metadata(&new_asset).unwrap().file_type().is_symlink());
+        assert_eq!(hex::encode(digest(&SHA256, &fs::read(&new_asset).unwrap())), asset_sha);
+
+        let task = service.task(&r2.task_id).unwrap();
+        let stdout = task.outcome.unwrap().stdout_tail.unwrap();
+        assert!(stdout.contains("Incremental update reused 1 files"), "{stdout}");
+
+        let out = std::process::Command::new(custom_root.join("bin").join(id))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "v1.1.0");
+    }
+
+    #[test]
+    fn linux_pacs_incremental_update_re_fetches_corrupted_local_file() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "inc-corrupt";
+        let asset = make_incompressible_asset(128 * 1024);
+        let asset_sha = hex::encode(digest(&SHA256, &asset));
+        let v1_art = build_zip_with_filemap(&archives, id, "1.0.0", b"#!/bin/sh\necho v1.0.0\n", &asset);
+        let v2_art = build_zip_with_filemap(&archives, id, "1.1.0", b"#!/bin/sh\necho v1.1.0\n", &asset);
+
+        let (port, _bytes_sent, stop, server) = spawn_range_server(archives.clone(), None);
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[97; 32]).unwrap();
+        let write_index = |seq: u64, art: serde_json::Value| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": seq,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [art],
+            }))
+            .unwrap();
+            let env = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": "inc-corrupt-test",
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap();
+            fs::write(&index_path, env).unwrap();
+        };
+
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "inc-corrupt-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+                "fixture_base_url": format!("http://127.0.0.1:{port}"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        write_index(1, v1_art);
+        let p1 = service
+            .plan_at(
+                &PlanRequest { op: Op::Install, id: id.into(), scope: Some(Scope::User) },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
+
+        // Corrupt local v1.0.0 asset before update.
+        fs::write(custom_root.join("apps").join(id).join("assets").join("big.bin"), b"corrupted!").unwrap();
+
+        write_index(2, v2_art);
+        let p2 = service
+            .plan(&PlanRequest { op: Op::Update, id: id.into(), scope: Some(Scope::User) })
+            .unwrap();
+        let r2 = service.submit(&p2.plan_id, None, true).unwrap();
+        assert_eq!(r2.state, Some(TaskState::Succeeded));
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let new_asset = custom_root
+            .join("apps")
+            .join(id)
+            .join("versions")
+            .join("1.1.0")
+            .join("assets")
+            .join("big.bin");
+        assert_eq!(hex::encode(digest(&SHA256, &fs::read(&new_asset).unwrap())), asset_sha);
+        let task = service.task(&r2.task_id).unwrap();
+        let stdout = task.outcome.unwrap().stdout_tail.unwrap();
+        assert!(stdout.contains("reused 0 files"), "{stdout}");
+    }
+
+    #[test]
+    fn linux_pacs_incremental_update_falls_back_to_full_zip_when_range_fails() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "inc-fallback";
+        let asset = make_incompressible_asset(64 * 1024);
+        let asset_sha = hex::encode(digest(&SHA256, &asset));
+        let v1_art = build_zip_with_filemap(&archives, id, "1.0.0", b"#!/bin/sh\necho v1.0.0\n", &asset);
+        let v2_art = build_zip_with_filemap(&archives, id, "1.1.0", b"#!/bin/sh\necho v1.1.0\n", &asset);
+
+        // Return HTTP 500 on every Range request to force transparent full-ZIP fallback.
+        let (port, _bytes_sent, stop, server) = spawn_range_server(archives.clone(), Some(500));
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[98; 32]).unwrap();
+        let write_index = |seq: u64, art: serde_json::Value| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": seq,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [art],
+            }))
+            .unwrap();
+            let env = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": "inc-fallback-test",
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap();
+            fs::write(&index_path, env).unwrap();
+        };
+
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "inc-fallback-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+                "fixture_base_url": format!("http://127.0.0.1:{port}"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        write_index(1, v1_art);
+        let p1 = service
+            .plan_at(
+                &PlanRequest { op: Op::Install, id: id.into(), scope: Some(Scope::User) },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
+
+        write_index(2, v2_art);
+        let p2 = service
+            .plan(&PlanRequest { op: Op::Update, id: id.into(), scope: Some(Scope::User) })
+            .unwrap();
+        let r2 = service.submit(&p2.plan_id, None, true).unwrap();
+        assert_eq!(r2.state, Some(TaskState::Succeeded));
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        let new_asset = custom_root
+            .join("apps")
+            .join(id)
+            .join("versions")
+            .join("1.1.0")
+            .join("assets")
+            .join("big.bin");
+        assert_eq!(hex::encode(digest(&SHA256, &fs::read(&new_asset).unwrap())), asset_sha);
+        let task = service.task(&r2.task_id).unwrap();
+        let stdout = task.outcome.unwrap().stdout_tail.unwrap();
+        assert!(stdout.contains("Downloaded ZIP removed"), "{stdout}");
+    }
 }
