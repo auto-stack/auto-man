@@ -197,6 +197,7 @@ impl NixProvider {
                     },
                     catalog_id: None,
                     version: v.get("version").and_then(Value::as_str).map(str::to_string),
+                    previous_version: None,
                     display_name: None,
                     install_path: None,
                     ownership: Ownership::System,

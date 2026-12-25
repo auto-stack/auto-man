@@ -161,6 +161,7 @@ pub fn managed_entry(
         },
         catalog_id: None,
         version,
+        previous_version: None,
         display_name,
         install_path: None,
         ownership: Ownership::Managed,

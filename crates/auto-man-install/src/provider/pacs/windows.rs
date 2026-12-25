@@ -57,6 +57,35 @@ pub fn check_launcher(bin: &Path, id: &str) -> Result<bool> {
     ))
 }
 
+pub(super) fn ensure_launcher(
+    layout: &Layout,
+    id: &str,
+    register_user_path: bool,
+) -> Result<()> {
+    let bin = layout.bin();
+    fs::create_dir_all(&bin).map_err(|e| launcher_error(&bin, e))?;
+    let path = bin.join(format!("{id}.exe"));
+    if check_launcher(&bin, id)? {
+        if register_user_path {
+            user_path::register_bin(&bin)?;
+        }
+        return Ok(());
+    }
+    if register_user_path {
+        user_path::register_bin(&bin)?;
+    }
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(&bin).map_err(|e| launcher_error(&path, e))?;
+    temporary
+        .write_all(LAUNCHER)
+        .and_then(|_| temporary.as_file().sync_all())
+        .map_err(|e| launcher_error(&path, e))?;
+    temporary
+        .persist_noclobber(&path)
+        .map_err(|e| launcher_error(&path, e.error))?;
+    Ok(())
+}
+
 pub(super) fn activate(
     layout: &Layout,
     id: &str,

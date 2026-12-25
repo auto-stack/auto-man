@@ -334,6 +334,8 @@ pub struct InstalledEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_path: Option<std::path::PathBuf>,
@@ -477,6 +479,19 @@ pub struct LaunchReceipt {
     pub install_path: std::path::PathBuf,
     pub entrypoint: String,
     pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackReceipt {
+    pub schema_version: u32,
+    pub interface: Interface,
+    pub id: ItemId,
+    pub package_id: String,
+    pub provider: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub install_path: std::path::PathBuf,
+    pub entrypoint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

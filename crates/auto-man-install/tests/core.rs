@@ -48,6 +48,7 @@ fn entry(package_id: &str, version: &str, ownership: Ownership) -> InstalledEntr
         },
         catalog_id: None,
         version: Some(version.to_string()),
+        previous_version: None,
         display_name: None,
         install_path: None,
         ownership,

@@ -337,6 +337,25 @@ impl InstallService {
         })
     }
 
+    fn mapping_has_update(inst: &InstalledEntry, mapping: &Mapping) -> bool {
+        let Some(target) = mapping.version.as_deref() else {
+            return true;
+        };
+        let Some(current) = inst.version.as_deref() else {
+            return true;
+        };
+        if current == target {
+            return false;
+        }
+        match (
+            semver::Version::parse(current),
+            semver::Version::parse(target),
+        ) {
+            (Ok(cur), Ok(tgt)) => tgt > cur,
+            _ => true,
+        }
+    }
+
     fn catalog_entry(&self, item: &CatalogItem, inventory: Option<&Inventory>) -> Result<CatalogEntry> {
         let mut entry = CatalogEntry {
             id: item.id.clone(),
@@ -377,7 +396,15 @@ impl InstallService {
         entry.availability = Availability::Supported;
         match &entry.installed {
             Some(inst) if inst.ownership == Ownership::Managed => {
-                entry.actions = mapping.support.actions().into_iter().filter(|op| *op != Op::Install).collect();
+                entry.actions = mapping
+                    .support
+                    .actions()
+                    .into_iter()
+                    .filter(|op| {
+                        *op != Op::Install
+                            && (*op != Op::Update || Self::mapping_has_update(inst, mapping))
+                    })
+                    .collect();
                 if entry.actions.is_empty() {
                     entry.reason = Some(Code::UnsupportedAction);
                 }
@@ -981,5 +1008,29 @@ impl InstallService {
             entrypoint,
             pid: child.id(),
         })
+    }
+
+    /// Roll back a managed AutoPacs application to its recorded previous version.
+    pub fn rollback(&self, id: &str) -> Result<RollbackReceipt> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(InstallError::new(
+                Code::InvalidArgument,
+                "application ID must not be empty",
+            ));
+        }
+        let _lock = ProfileLock::acquire(&self.store.lock_path(), self.lock_timeout)?;
+        let inv = self.inventory()?;
+        let Some(entry) = inv.entries.into_iter().find(|e| {
+            e.package.provider == provider::pacs::PROVIDER
+                && e.ownership == Ownership::Managed
+                && (e.catalog_id.as_deref() == Some(trimmed) || e.package.package_id == trimmed)
+        }) else {
+            return Err(InstallError::new(
+                Code::UnknownId,
+                format!("managed AutoPacs app `{trimmed}` is not installed"),
+            ));
+        };
+        provider::pacs::rollback(&self.store.dir, &entry.package.package_id)
     }
 }

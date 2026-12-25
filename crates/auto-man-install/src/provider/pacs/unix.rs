@@ -54,6 +54,33 @@ pub fn check_launcher(bin: &Path, id: &str) -> Result<bool> {
     ))
 }
 
+pub(super) fn ensure_launcher(layout: &Layout, id: &str) -> Result<()> {
+    let bin = layout.bin();
+    fs::create_dir_all(&bin).map_err(|e| launcher_error(&bin, e))?;
+    let path = bin.join(id);
+    if check_launcher(&bin, id)? {
+        return Ok(());
+    }
+    let script = launcher_script(id);
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(&bin).map_err(|e| launcher_error(&path, e))?;
+    temporary
+        .write_all(&script)
+        .and_then(|_| temporary.as_file().sync_all())
+        .map_err(|e| launcher_error(&path, e))?;
+    let mut perms = temporary
+        .as_file()
+        .metadata()
+        .map_err(|e| launcher_error(&path, e))?
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(temporary.path(), perms).map_err(|e| launcher_error(&path, e))?;
+    temporary
+        .persist_noclobber(&path)
+        .map_err(|e| launcher_error(&path, e.error))?;
+    Ok(())
+}
+
 pub(super) fn activate(
     layout: &Layout,
     id: &str,

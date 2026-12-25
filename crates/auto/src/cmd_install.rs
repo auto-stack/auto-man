@@ -70,7 +70,12 @@ pub enum InstallAction {
     /// List tasks
     Tasks,
     /// Drive queued tasks (the background worker entry)
-    Run
+    Run,
+    /// Roll back a managed AutoPacs application to its previous version
+    Rollback {
+        /// Catalog item id
+        id: String,
+    },
 }
 
 fn parse_op(s: &str) -> std::result::Result<Op, String> {
@@ -249,6 +254,13 @@ pub fn run(action: InstallAction, format: Option<crate::OutputFormat>) -> i32 {
                 Err(e) => fail(e),
             }
         }
+        InstallAction::Rollback { id } => match service().rollback(&id) {
+            Ok(receipt) => {
+                emit(&receipt, format);
+                EXIT_OK
+            }
+            Err(e) => fail(e),
+        },
     }
 }
 
@@ -417,6 +429,10 @@ mod tests {
         assert!(matches!(parse(&["auto", "install", "task", "job_1"]), InstallAction::Task { task_id } if task_id == "job_1"));
         assert!(matches!(parse(&["auto", "install", "tasks"]), InstallAction::Tasks));
         assert!(matches!(parse(&["auto", "install", "run"]), InstallAction::Run));
+        assert!(matches!(
+            parse(&["auto", "install", "rollback", "auto-scape"]),
+            InstallAction::Rollback { id } if id == "auto-scape"
+        ));
         let (app, op, yes, key) = shorthand(&["auto", "install", "helix", "--op", "update", "--yes"]);
         assert_eq!((app.as_deref(), op.as_str(), yes, key), (Some("helix"), "update", true, None));
         let (app, _, _, _) = shorthand(&["auto", "install"]);

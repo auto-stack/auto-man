@@ -569,7 +569,7 @@ impl Index {
                 }),
                 support: Support {
                     install: true,
-                    update: false,
+                    update: true,
                     uninstall: false,
                 },
                 version: Some(artifact.version.clone()),

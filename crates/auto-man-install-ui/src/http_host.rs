@@ -532,6 +532,25 @@ async fn dispatch(
                 .await
             }
         },
+        ("POST", "/api/rollback") => match serde_json::from_str::<LaunchBody>(&req.body) {
+            Ok(b) => {
+                let auth = CallerAuth {
+                    interface_version: b.interface_version,
+                    cred: b.cred,
+                };
+                let sess = Arc::clone(&session);
+                let result =
+                    run_blocking("rollback", move || sess.rollback_action(&auth, &b.id)).await;
+                reply_result(stream, result).await
+            }
+            Err(e) => {
+                write_err(
+                    stream,
+                    InstallError::new(Code::InvalidArgument, e.to_string()),
+                )
+                .await
+            }
+        },
         _ => write_json(stream, 404, json!({"error": "not found"})).await,
     }
 }

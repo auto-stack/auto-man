@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 
 use auto_man_install::contract::{
     CatalogView, Code, InstallError, Inventory, LaunchReceipt, Op, Plan, PlanRequest, Result,
-    Scope, SubmitReceipt, Task, TaskList, INTERFACE,
+    RollbackReceipt, Scope, SubmitReceipt, Task, TaskList, INTERFACE,
 };
 use auto_man_install::service::InstallService;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,7 @@ impl PolicyConfig {
             "task",
             "retry",
             "launch",
+            "rollback",
         ]
             .into_iter()
             .map(str::to_owned)
@@ -487,5 +488,12 @@ impl InstallUiSession {
         self.policy.authorize(auth, "launch")?;
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
         self.service.launch(id)
+    }
+
+    /// Roll back a managed AutoPacs application to its previous version through the `rollback` policy gate.
+    pub fn rollback_action(&self, auth: &CallerAuth, id: &str) -> Result<RollbackReceipt> {
+        self.policy.authorize(auth, "rollback")?;
+        self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        self.service.rollback(id)
     }
 }

@@ -138,6 +138,7 @@ impl MockProvider {
             },
             catalog_id: Some(mapping.package_id.clone()),
             version,
+            previous_version: None,
             display_name: Some(mapping.package_id.clone()),
             install_path: Some(self.root.join(&mapping.package_id)),
             ownership: Ownership::Managed,

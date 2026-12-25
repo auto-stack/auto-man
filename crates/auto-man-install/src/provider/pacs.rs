@@ -181,6 +181,7 @@ impl PacsProvider {
             Vec::new(),
         );
         entry.catalog_id = Some(id.to_owned());
+        entry.previous_version = receipt.previous_version;
         entry.install_path = Some(location);
         Ok(Some(entry))
     }
@@ -293,13 +294,13 @@ impl InstallProvider for PacsProvider {
         &self,
         op: Op,
         mapping: &Mapping,
-        _observed: &Observation,
+        observed: &Observation,
         root: Option<&Path>,
     ) -> Result<Resolution> {
-        if op != Op::Install {
+        if !matches!(op, Op::Install | Op::Update) {
             return Err(InstallError::new(
                 Code::UnsupportedAction,
-                "AutoPacs currently supports installation only",
+                "AutoPacs currently supports installation and updates only",
             ));
         }
         let index = Index::fetch(&self.profile)?;
@@ -313,6 +314,25 @@ impl InstallProvider for PacsProvider {
             .version
             .as_deref()
             .ok_or_else(|| InstallError::new(Code::InvalidSchema, "missing AutoPacs version"))?;
+        if op == Op::Update {
+            if let Some(current) = observed.installed.as_ref().and_then(|e| e.version.as_deref()) {
+                let same_or_older = match (
+                    semver::Version::parse(current),
+                    semver::Version::parse(version),
+                ) {
+                    (Ok(cur), Ok(tgt)) => tgt <= cur,
+                    _ => current == version,
+                };
+                if same_or_older {
+                    return Err(InstallError::new(
+                        Code::UnsupportedAction,
+                        format!(
+                            "already at version {current}; AutoPacs offers {version}"
+                        ),
+                    ));
+                }
+            }
+        }
         let artifact = index.select(&mapping.package_id, version)?.clone();
         #[cfg(windows)]
         windows::verify_runtime(&artifact.runtime_requirements)?;
@@ -400,7 +420,7 @@ impl InstallProvider for PacsProvider {
         let artifact = &selection.artifact;
         progress(InstallProgress::CheckingIndex);
         let index = Index::fetch(&self.profile)?;
-        if task.op != Op::Install
+        if !matches!(task.op, Op::Install | Op::Update)
             || task.target.package_id != artifact.id
             || task.target_version.as_deref() != Some(&artifact.version)
             || index.source != selection.source
@@ -417,14 +437,33 @@ impl InstallProvider for PacsProvider {
         let layout = Layout::new(selection.root);
         let register_user_path = std::env::var_os("AUTO_INSTALL_STATE_DIR").is_none()
             && self.profile == crate::service::default_state_dir();
-        let (path, download) = archive::install(
-            &self.profile,
-            &layout,
-            artifact,
-            &selection.source,
-            register_user_path,
-            progress,
-        )?;
+        let (path, download, extra_note) = match task.op {
+            Op::Install => {
+                let (path, download) = archive::install(
+                    &self.profile,
+                    &layout,
+                    artifact,
+                    &selection.source,
+                    register_user_path,
+                    progress,
+                )?;
+                (path, download, None)
+            }
+            Op::Update => archive::update(
+                &self.profile,
+                &layout,
+                artifact,
+                &selection.source,
+                register_user_path,
+                progress,
+            )?,
+            Op::Uninstall => {
+                return Err(InstallError::new(
+                    Code::UnsupportedAction,
+                    "AutoPacs does not support uninstall yet",
+                ));
+            }
+        };
         let download = match download {
             auto_get_download::DownloadMode::Single => "one stream".to_owned(),
             auto_get_download::DownloadMode::Parallel { parts } => {
@@ -436,15 +475,28 @@ impl InstallProvider for PacsProvider {
         } else {
             layout.bin().join(&artifact.id)
         };
+        let stdout_tail = match (task.op, extra_note) {
+            (Op::Update, Some(note)) => format!(
+                "Updated to {} (previous version preserved for running processes and rollback). {note} AutoGet used {download}. Launcher: {}",
+                path.display(),
+                launcher.display()
+            ),
+            (Op::Update, None) => format!(
+                "Updated to {} (previous version preserved for running processes and rollback). AutoGet used {download}. Downloaded ZIP removed. Launcher: {}",
+                path.display(),
+                launcher.display()
+            ),
+            _ => format!(
+                "Installed to {}. AutoGet used {download}. Downloaded ZIP removed. Launcher: {}",
+                path.display(),
+                launcher.display()
+            ),
+        };
         Ok(ProcessOutcome {
             program: PROVIDER.into(),
             argv: vec![artifact.id.clone()],
             exit_code: Some(0),
-            stdout_tail: Some(format!(
-                "Installed to {}. AutoGet used {download}. Downloaded ZIP removed. Launcher: {}",
-                path.display(),
-                launcher.display()
-            )),
+            stdout_tail: Some(stdout_tail),
             stderr_tail: None,
         })
     }
@@ -455,13 +507,18 @@ impl InstallProvider for PacsProvider {
     }
 
     fn desired_met(&self, task: &Task, observed: &Observation) -> bool {
-        task.op == Op::Install
+        matches!(task.op, Op::Install | Op::Update)
             && observed.installed.as_ref().is_some_and(|entry| {
                 entry.package.package_id == task.target.package_id
                     && entry.package.source == task.target.source
                     && entry.version == task.target_version
             })
     }
+}
+
+pub fn rollback(profile: &Path, id: &str) -> Result<RollbackReceipt> {
+    let layout = Layout::read(profile)?.map_or_else(|| default_root().map(Layout::new), Ok)?;
+    archive::rollback(&layout, id)
 }
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
@@ -918,5 +975,203 @@ mod linux_tests {
             second_plan.install_path.as_deref(),
             Some(custom_root.join("apps").join("second-app").as_path())
         );
+    }
+
+    #[test]
+    fn linux_pacs_versioned_update_preserves_running_old_version_and_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+
+        let id = "update-demo";
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[95; 32]).unwrap();
+
+        let make_release = |version: &str| {
+            let script = format!("#!/bin/sh\necho {version}\n");
+            let exe_bytes = script.into_bytes();
+            let exe_sha = hex::encode(digest(&SHA256, &exe_bytes));
+            let manifest = serde_json::to_vec(&json!({
+                "app": id,
+                "version": version,
+                "source_revision": commit,
+                "files": [{
+                    "path": id,
+                    "bytes": exe_bytes.len() as u64,
+                    "sha256": exe_sha,
+                }],
+            }))
+            .unwrap();
+            let filename = format!("{id}-{version}.zip");
+            let zip_path = archives.join(&filename);
+            let mut writer = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            let opts = SimpleFileOptions::default().unix_permissions(0o100755);
+            writer.start_file(format!("payload/{id}"), opts).unwrap();
+            writer.write_all(&exe_bytes).unwrap();
+            writer
+                .start_file("payload/resources/release-manifest.json", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&manifest).unwrap();
+            writer.finish().unwrap();
+            let zip_bytes = fs::read(&zip_path).unwrap();
+            json!({
+                "id": id,
+                "title": "Update Demo",
+                "summary": "Versioned update fixture",
+                "version": version,
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "source_commit": commit,
+                "url": format!("https://github.com/auto-stack/{id}/releases/download/v{version}/{filename}"),
+                "bytes": zip_bytes.len() as u64,
+                "sha256": hex::encode(digest(&SHA256, &zip_bytes)),
+                "archive": "zip",
+                "manifest_path": "payload/resources/release-manifest.json",
+                "entrypoint": format!("payload/{id}"),
+                "runtime_requirements": [],
+            })
+        };
+
+        let write_index = |sequence: u64, artifact: serde_json::Value| {
+            let payload = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index/1",
+                "channel": "stable",
+                "sequence": sequence,
+                "expires_at": "2030-01-01T00:00:00Z",
+                "artifacts": [artifact],
+            }))
+            .unwrap();
+            let envelope = serde_json::to_vec(&json!({
+                "schema": "auto-pacs-index-envelope/1",
+                "key_id": "update-test",
+                "payload_b64": BASE64_STANDARD.encode(&payload),
+                "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+            }))
+            .unwrap();
+            fs::write(&index_path, envelope).unwrap();
+        };
+
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "update-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+
+        // 1. Install v1.0.0
+        let v1 = make_release("1.0.0");
+        write_index(1, v1);
+        let plan1 = service
+            .plan_at(
+                &PlanRequest {
+                    op: Op::Install,
+                    id: id.into(),
+                    scope: Some(Scope::User),
+                },
+                Some(&custom_root),
+            )
+            .unwrap();
+        let rec1 = service.submit(&plan1.plan_id, None, true).unwrap();
+        assert_eq!(rec1.state, Some(TaskState::Succeeded));
+
+        let launcher = custom_root.join("bin").join(id);
+        let out1 = std::process::Command::new(&launcher).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "1.0.0");
+
+        // Same-version catalog_view must NOT expose Op::Update.
+        let cat1 = service.catalog_view("").unwrap();
+        assert!(cat1.entries[0].actions.is_empty(), "{:?}", cat1.entries[0].actions);
+
+        // Same-version update plan must be refused.
+        assert_eq!(
+            service
+                .plan(&PlanRequest {
+                    op: Op::Update,
+                    id: id.into(),
+                    scope: Some(Scope::User),
+                })
+                .unwrap_err()
+                .code,
+            Code::UnsupportedAction
+        );
+
+        // Keep an open handle to the old flat binary (simulates running v1.0.0).
+        let old_exe_path = custom_root.join("apps").join(id).join(id);
+        let old_bytes_before = fs::read(&old_exe_path).unwrap();
+
+        // 2. Advance signed index to v1.1.0
+        let v2 = make_release("1.1.0");
+        write_index(2, v2);
+        let cat2 = service.catalog_view("").unwrap();
+        assert_eq!(cat2.entries[0].actions, vec![Op::Update]);
+
+        let plan2 = service
+            .plan(&PlanRequest {
+                op: Op::Update,
+                id: id.into(),
+                scope: Some(Scope::User),
+            })
+            .unwrap();
+        assert_eq!(plan2.op, Op::Update);
+        assert_eq!(plan2.current_version.as_deref(), Some("1.0.0"));
+        assert_eq!(plan2.target_version.as_deref(), Some("1.1.0"));
+        let rec2 = service.submit(&plan2.plan_id, None, true).unwrap();
+        assert_eq!(rec2.state, Some(TaskState::Succeeded));
+
+        // Old v1.0.0 file must remain untouched and intact.
+        assert_eq!(fs::read(&old_exe_path).unwrap(), old_bytes_before);
+
+        // Launcher now runs v1.1.0.
+        let out2 = std::process::Command::new(&launcher).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "1.1.0");
+
+        let inv2 = service.inventory().unwrap();
+        assert_eq!(inv2.entries[0].version.as_deref(), Some("1.1.0"));
+        assert_eq!(inv2.entries[0].previous_version.as_deref(), Some("1.0.0"));
+
+        // Catalog must stop advertising update once at v1.1.0.
+        let cat3 = service.catalog_view("").unwrap();
+        assert!(cat3.entries[0].actions.is_empty(), "{:?}", cat3.entries[0].actions);
+
+        // 3. Roll back to v1.0.0
+        let rb = service.rollback(id).unwrap();
+        assert_eq!(rb.from_version, "1.1.0");
+        assert_eq!(rb.to_version, "1.0.0");
+        let out_rb = std::process::Command::new(&launcher).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out_rb.stdout).trim(), "1.0.0");
+        let inv_rb = service.inventory().unwrap();
+        assert_eq!(inv_rb.entries[0].version.as_deref(), Some("1.0.0"));
+        assert_eq!(inv_rb.entries[0].previous_version.as_deref(), Some("1.1.0"));
+
+        // 4. Re-update 1.0.0 -> 1.1.0 (verifies existing versions/1.1.0 handling)
+        let cat4 = service.catalog_view("").unwrap();
+        assert_eq!(cat4.entries[0].actions, vec![Op::Update]);
+        let plan3 = service
+            .plan(&PlanRequest {
+                op: Op::Update,
+                id: id.into(),
+                scope: Some(Scope::User),
+            })
+            .unwrap();
+        let rec3 = service.submit(&plan3.plan_id, None, true).unwrap();
+        assert_eq!(rec3.state, Some(TaskState::Succeeded));
+        let out3 = std::process::Command::new(&launcher).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "1.1.0");
     }
 }
