@@ -190,7 +190,7 @@ cargo test --locked --offline --manifest-path core/Cargo.toml -p auto --no-defau
 
 - 线性合入 `132fdde`、`42aa359`、`c766b08`、`647d8e2` 及本归档文档提交；SD-01（§1–§5）与设计/路线链接核对。
 - 计划归档路径 `docs/plans/archived/010-store-install-service.md`；报告 [docs/reports/plan-010.md](../../reports/plan-010.md)，最终复审 [docs/reviews/plan-010.md](../../reviews/plan-010.md)。
-- T-08 清理：移除 `.wt/man-010/auto-{man,lang,ui,web,get}` 工作树组、分支 `codex/plan-010-store-install-service`、VM 专树 `plan-artifacts/plan-010/win-acceptance`（ISO/磁盘/临时 runner 约 15GB 字节与全部 owned scratch；结果摘要与哈希已折叠在本节/报告/复审）；`git worktree list` 仅主检出；任务计数 **8/8**。
+- T-08 清理（归档后最终回执 2026-12-25）：归档提交 `fc40f88` 已合入 `master`（`git log` 线性链）；已核实 QEMU/QEMU 进程停止、`git worktree list` 仅 `/home/zpm/autostack/auto-man`、`.wt` 为空；已移除 `.wt/man-010/auto-{man,lang,ui,web,get}` 工作树组/分支 `codex/plan-010-store-install-service` 与 VM 专树 `plan-artifacts/plan-010/win-acceptance`（Windows ISO/4.7G、data ISO、9G 磁盘与临时 runner 等全部 owned scratch；结果摘要与哈希已折叠在本节/报告/复审）；无未知残留；任务计数 **8/8**。
 
 ## 10. 待澄清事项 / Windows x64 交接
 
