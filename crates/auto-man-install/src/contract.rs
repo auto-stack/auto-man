@@ -523,6 +523,15 @@ pub struct TaskEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskProgress {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub schema_version: u32,
     pub interface: Interface,
@@ -548,6 +557,8 @@ pub struct Task {
     pub after: Option<InstalledEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ProcessOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
     /// True when the result was established by reconciling actual state after

@@ -37,7 +37,8 @@ struct Selection {
     #[serde(default)]
     unified_root: bool,
     source: String,
-    artifact: Artifact,
+    #[serde(default)]
+    artifact: Option<Artifact>,
 }
 
 pub fn default_root() -> Result<PathBuf> {
@@ -299,10 +300,46 @@ impl InstallProvider for PacsProvider {
         observed: &Observation,
         root: Option<&Path>,
     ) -> Result<Resolution> {
+        if op == Op::Uninstall {
+            let installed = observed.installed.as_ref().ok_or_else(|| {
+                InstallError::new(
+                    Code::UnsupportedAction,
+                    format!("`{}` is not installed", mapping.package_id),
+                )
+            })?;
+            let root = root
+                .map(Path::to_owned)
+                .or_else(|| {
+                    installed
+                        .install_path
+                        .as_deref()
+                        .and_then(Path::parent)
+                        .and_then(Path::parent)
+                        .map(Path::to_owned)
+                })
+                .map_or_else(|| self.root(), Ok)?;
+            validate_root(&root)?;
+            let install_path = root.join("apps").join(&mapping.package_id);
+            let selection = Selection {
+                root,
+                unified_root: true,
+                source: mapping.source.clone().unwrap_or_default(),
+                artifact: None,
+            };
+            let detail = serde_json::to_value(selection)
+                .map_err(|e| InstallError::new(Code::InvalidSchema, e.to_string()))?;
+            return Ok(Resolution {
+                target_version: None,
+                estimated_download_bytes: Some(0),
+                requires_elevation: false,
+                install_path: Some(install_path),
+                detail,
+            });
+        }
         if !matches!(op, Op::Install | Op::Update) {
             return Err(InstallError::new(
                 Code::UnsupportedAction,
-                "AutoPacs currently supports installation and updates only",
+                "AutoPacs supports install, update, and uninstall only",
             ));
         }
         let index = Index::fetch(&self.profile)?;
@@ -346,7 +383,7 @@ impl InstallProvider for PacsProvider {
             root,
             unified_root: true,
             source: index.source,
-            artifact,
+            artifact: Some(artifact),
         };
         let detail = serde_json::to_value(selection)
             .map_err(|e| InstallError::new(Code::InvalidSchema, e.to_string()))?;
@@ -383,7 +420,13 @@ impl InstallProvider for PacsProvider {
                 ),
             )
         };
-        let destination = apps.join(&selection.artifact.id);
+        let artifact = selection.artifact.as_ref().ok_or_else(|| {
+            InstallError::new(
+                Code::CorruptState,
+                "AutoPacs install selection is missing artifact metadata",
+            )
+        })?;
+        let destination = apps.join(&artifact.id);
         match fs::symlink_metadata(&destination) {
             Ok(_) => {
                 return Err(InstallError::new(
@@ -398,9 +441,9 @@ impl InstallProvider for PacsProvider {
             Err(e) => return Err(as_failure(e)),
         }
         #[cfg(unix)]
-        unix::check_launcher(&bin, &selection.artifact.id)?;
+        unix::check_launcher(&bin, &artifact.id)?;
         #[cfg(windows)]
-        windows::check_launcher(&bin, &selection.artifact.id)?;
+        windows::check_launcher(&bin, &artifact.id)?;
         fs::create_dir_all(&apps).map_err(as_failure)?;
         fs::create_dir_all(&bin).map_err(as_failure)?;
         tempfile::tempfile_in(&apps).map_err(as_failure)?;
@@ -419,7 +462,33 @@ impl InstallProvider for PacsProvider {
         progress: &mut dyn FnMut(InstallProgress),
     ) -> Result<ProcessOutcome> {
         let selection = Self::selection(resolution)?;
-        let artifact = &selection.artifact;
+        if task.op == Op::Uninstall {
+            if self.root()? != selection.root {
+                return Err(InstallError::new(
+                    Code::StateChanged,
+                    "AutoPacs install location changed; run plan again",
+                ));
+            }
+            progress(InstallProgress::Activating);
+            let layout = Layout::new(selection.root);
+            let removed = archive::uninstall(&layout, &task.target.package_id)?;
+            return Ok(ProcessOutcome {
+                program: PROVIDER.into(),
+                argv: vec![task.target.package_id.clone()],
+                exit_code: Some(0),
+                stdout_tail: Some(format!(
+                    "Uninstalled {}. User data outside the managed app directory was preserved.",
+                    removed.display()
+                )),
+                stderr_tail: None,
+            });
+        }
+        let artifact = selection.artifact.as_ref().ok_or_else(|| {
+            InstallError::new(
+                Code::CorruptState,
+                "AutoPacs task selection is missing artifact metadata",
+            )
+        })?;
         progress(InstallProgress::CheckingIndex);
         let index = Index::fetch(&self.profile)?;
         if !matches!(task.op, Op::Install | Op::Update)
@@ -509,12 +578,14 @@ impl InstallProvider for PacsProvider {
     }
 
     fn desired_met(&self, task: &Task, observed: &Observation) -> bool {
-        matches!(task.op, Op::Install | Op::Update)
-            && observed.installed.as_ref().is_some_and(|entry| {
+        match task.op {
+            Op::Install | Op::Update => observed.installed.as_ref().is_some_and(|entry| {
                 entry.package.package_id == task.target.package_id
                     && entry.package.source == task.target.source
                     && entry.version == task.target_version
-            })
+            }),
+            Op::Uninstall => observed.installed.is_none(),
+        }
     }
 }
 
@@ -1096,9 +1167,9 @@ mod linux_tests {
         let out1 = std::process::Command::new(&launcher).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "1.0.0");
 
-        // Same-version catalog_view must NOT expose Op::Update.
+        // Same-version catalog_view must NOT expose Op::Update (only Op::Uninstall).
         let cat1 = service.catalog_view("").unwrap();
-        assert!(cat1.entries[0].actions.is_empty(), "{:?}", cat1.entries[0].actions);
+        assert_eq!(cat1.entries[0].actions, vec![Op::Uninstall]);
 
         // Same-version update plan must be refused.
         assert_eq!(
@@ -1121,7 +1192,7 @@ mod linux_tests {
         let v2 = make_release("1.1.0");
         write_index(2, v2);
         let cat2 = service.catalog_view("").unwrap();
-        assert_eq!(cat2.entries[0].actions, vec![Op::Update]);
+        assert_eq!(cat2.entries[0].actions, vec![Op::Update, Op::Uninstall]);
 
         let plan2 = service
             .plan(&PlanRequest {
@@ -1147,9 +1218,9 @@ mod linux_tests {
         assert_eq!(inv2.entries[0].version.as_deref(), Some("1.1.0"));
         assert_eq!(inv2.entries[0].previous_version.as_deref(), Some("1.0.0"));
 
-        // Catalog must stop advertising update once at v1.1.0.
+        // Catalog must stop advertising update once at v1.1.0 (only Op::Uninstall remains).
         let cat3 = service.catalog_view("").unwrap();
-        assert!(cat3.entries[0].actions.is_empty(), "{:?}", cat3.entries[0].actions);
+        assert_eq!(cat3.entries[0].actions, vec![Op::Uninstall]);
 
         // 3. Roll back to v1.0.0
         let rb = service.rollback(id).unwrap();
@@ -1163,7 +1234,7 @@ mod linux_tests {
 
         // 4. Re-update 1.0.0 -> 1.1.0 (verifies existing versions/1.1.0 handling)
         let cat4 = service.catalog_view("").unwrap();
-        assert_eq!(cat4.entries[0].actions, vec![Op::Update]);
+        assert_eq!(cat4.entries[0].actions, vec![Op::Update, Op::Uninstall]);
         let plan3 = service
             .plan(&PlanRequest {
                 op: Op::Update,
@@ -1674,5 +1745,84 @@ mod linux_tests {
         let task = service.task(&r2.task_id).unwrap();
         let stdout = task.outcome.unwrap().stdout_tail.unwrap();
         assert!(stdout.contains("Downloaded ZIP removed"), "{stdout}");
+    }
+
+    #[test]
+    fn linux_pacs_uninstall_removes_app_and_launcher_while_preserving_user_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let archives = dir.path().join("archives");
+        let index_path = dir.path().join("index.json");
+        let custom_root = dir.path().join("auto-root");
+        let user_data_file = dir.path().join("user-config").join("prefs.json");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&archives).unwrap();
+        fs::create_dir_all(user_data_file.parent().unwrap()).unwrap();
+        fs::write(&user_data_file, r#"{"theme":"dark"}"#).unwrap();
+
+        let id = "uninstall-demo";
+        let art = build_zip_with_filemap(
+            &archives,
+            id,
+            "1.0.0",
+            b"#!/bin/sh\necho ok\n",
+            b"asset-data",
+        );
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[99; 32]).unwrap();
+        let payload = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index/1",
+            "channel": "stable",
+            "sequence": 1,
+            "expires_at": "2030-01-01T00:00:00Z",
+            "artifacts": [art],
+        }))
+        .unwrap();
+        let env = serde_json::to_vec(&json!({
+            "schema": "auto-pacs-index-envelope/1",
+            "key_id": "uninstall-test",
+            "payload_b64": BASE64_STANDARD.encode(&payload),
+            "signature_b64": BASE64_STANDARD.encode(signer.sign(&payload).as_ref()),
+        }))
+        .unwrap();
+        fs::write(&index_path, env).unwrap();
+        fs::write(
+            state.join("pacs-trust.json"),
+            serde_json::to_vec(&json!({
+                "key_id": "uninstall-test",
+                "public_key_b64": BASE64_STANDARD.encode(signer.public_key().as_ref()),
+                "fixture_index": index_path,
+                "fixture_archives": archives,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let service = InstallService::with_providers(
+            &state,
+            state.join("catalog.json"),
+            vec![Box::new(PacsProvider::default())],
+        )
+        .unwrap();
+        let p1 = service
+            .plan_at(
+                &PlanRequest { op: Op::Install, id: id.into(), scope: Some(Scope::User) },
+                Some(&custom_root),
+            )
+            .unwrap();
+        assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
+        assert!(custom_root.join("apps").join(id).is_dir());
+        assert!(custom_root.join("bin").join(id).is_file());
+
+        let p_un = service
+            .plan(&PlanRequest { op: Op::Uninstall, id: id.into(), scope: Some(Scope::User) })
+            .unwrap();
+        assert_eq!(p_un.op, Op::Uninstall);
+        let r_un = service.submit(&p_un.plan_id, None, true).unwrap();
+        assert_eq!(r_un.state, Some(TaskState::Succeeded));
+
+        assert!(!custom_root.join("apps").join(id).exists());
+        assert!(!custom_root.join("bin").join(id).exists());
+        assert_eq!(fs::read_to_string(&user_data_file).unwrap(), r#"{"theme":"dark"}"#);
+        assert!(service.inventory().unwrap().entries.is_empty());
     }
 }

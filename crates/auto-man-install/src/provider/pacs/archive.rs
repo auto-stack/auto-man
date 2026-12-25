@@ -1002,6 +1002,37 @@ pub fn update(
     Ok((destination, mode, incremental_note))
 }
 
+/// Remove only the managed app directory (`apps/<id>`) and our launcher shim.
+/// User configuration, history, and documents stored outside `apps/<id>` are preserved.
+pub fn uninstall(layout: &Layout, id: &str) -> Result<PathBuf> {
+    if !index::is_id(id) {
+        return Err(InstallError::new(
+            Code::InvalidArgument,
+            "invalid AutoPacs package ID",
+        ));
+    }
+    let _lock = ProfileLock::acquire(&layout.root.join(".auto-pacs.lock"), LOCK_TIMEOUT)?;
+    let destination = layout.apps().join(id);
+    let receipt: Receipt = index::read_json(&destination.join(RECEIPT))?.ok_or_else(|| {
+        InstallError::new(
+            Code::CorruptState,
+            format!("missing AutoPacs receipt at {}", destination.display()),
+        )
+    })?;
+    if receipt.id != id {
+        return Err(InstallError::new(
+            Code::CorruptState,
+            format!("mismatched AutoPacs receipt at {}", destination.display()),
+        ));
+    }
+    #[cfg(unix)]
+    super::unix::remove_launcher(layout, id)?;
+    #[cfg(windows)]
+    super::windows::remove_launcher(layout, id)?;
+    fs::remove_dir_all(&destination).map_err(|e| io_at(&destination, e))?;
+    Ok(destination)
+}
+
 /// Atomically switch an updated AutoPacs app back to its recorded `previous_version`.
 pub fn rollback(layout: &Layout, id: &str) -> Result<RollbackReceipt> {
     if !index::is_id(id) {

@@ -7,7 +7,7 @@
 
 pub mod http_host;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,8 +15,9 @@ use std::thread::JoinHandle;
 
 use auto_man_install::contract::{
     CatalogView, Code, InstallError, Inventory, LaunchReceipt, Op, Plan, PlanRequest, Result,
-    RollbackReceipt, Scope, SubmitReceipt, Task, TaskList, INTERFACE,
+    RollbackReceipt, Scope, SubmitReceipt, Task, TaskList, TaskProgress, INTERFACE,
 };
+use auto_man_install::provider::InstallProgress;
 use auto_man_install::service::InstallService;
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +180,47 @@ struct DriverGate {
     pending: bool,
 }
 
+pub fn to_task_progress(event: InstallProgress) -> TaskProgress {
+    match event {
+        InstallProgress::CheckingIndex => TaskProgress {
+            stage: "checking_index".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: Some(5),
+        },
+        InstallProgress::Connecting { total } => TaskProgress {
+            stage: "connecting".into(),
+            downloaded_bytes: 0,
+            total_bytes: total,
+            percent: Some(10),
+        },
+        InstallProgress::Downloading { bytes, total } => TaskProgress {
+            stage: "downloading".into(),
+            downloaded_bytes: bytes,
+            total_bytes: total,
+            percent: (total > 0).then(|| ((bytes.min(total) * 100) / total) as u8),
+        },
+        InstallProgress::Verifying => TaskProgress {
+            stage: "verifying".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: Some(92),
+        },
+        InstallProgress::Extracting => TaskProgress {
+            stage: "extracting".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: Some(95),
+        },
+        InstallProgress::Activating => TaskProgress {
+            stage: "activating".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: Some(98),
+        },
+    }
+}
+
 /// Shared UI session wrapping a real `InstallService`, policy gate, and
 /// background worker thread.
 pub struct InstallUiSession {
@@ -187,6 +229,7 @@ pub struct InstallUiSession {
     state: Mutex<InstallUiState>,
     backend_calls: AtomicUsize,
     driver: Arc<Mutex<DriverGate>>,
+    live_progress: Arc<Mutex<BTreeMap<String, TaskProgress>>>,
     worker_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -198,6 +241,7 @@ impl InstallUiSession {
             state: Mutex::new(InstallUiState::default()),
             backend_calls: AtomicUsize::new(0),
             driver: Arc::new(Mutex::new(DriverGate::default())),
+            live_progress: Arc::new(Mutex::new(BTreeMap::new())),
             worker_handle: Mutex::new(None),
         }
     }
@@ -294,13 +338,25 @@ impl InstallUiSession {
     pub fn tasks(&self, auth: &CallerAuth) -> Result<TaskList> {
         self.policy.authorize(auth, "task")?;
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
-        self.service.tasks()
+        let mut list = self.service.tasks()?;
+        let live = self.live_progress.lock().unwrap_or_else(|e| e.into_inner());
+        for t in &mut list.tasks {
+            if t.state.is_active() {
+                t.progress = live.get(&t.task_id).cloned();
+            }
+        }
+        Ok(list)
     }
 
     pub fn task(&self, auth: &CallerAuth, task_id: &str) -> Result<Task> {
         self.policy.authorize(auth, "task")?;
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
-        self.service.task(task_id)
+        let mut t = self.service.task(task_id)?;
+        if t.state.is_active() {
+            let live = self.live_progress.lock().unwrap_or_else(|e| e.into_inner());
+            t.progress = live.get(&t.task_id).cloned();
+        }
+        Ok(t)
     }
 
     /// Preview a concrete operation after enforcing policy and catalog freshness.
@@ -384,6 +440,7 @@ impl InstallUiSession {
         }
         let svc = Arc::clone(&self.service);
         let driver = Arc::clone(&self.driver);
+        let live_progress = Arc::clone(&self.live_progress);
         let handle = std::thread::spawn(move || {
             // Clear pending before the drive pass: a submit that stores its
             // task while this pass runs sets it again and earns one more pass.
@@ -391,9 +448,24 @@ impl InstallUiSession {
             gate.pending = false;
             drop(gate);
             loop {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svc.drive()));
+                let lp = Arc::clone(&live_progress);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    svc.drive_observed(&mut |task, event| {
+                        let mut map = lp.lock().unwrap_or_else(|e| e.into_inner());
+                        map.insert(task.task_id.clone(), to_task_progress(event));
+                    })
+                }));
                 match result {
-                    Ok(Ok(_)) => {}
+                    Ok(Ok(list)) => {
+                        let active_ids: BTreeSet<String> = list
+                            .tasks
+                            .into_iter()
+                            .filter(|t| t.state.is_active())
+                            .map(|t| t.task_id)
+                            .collect();
+                        let mut map = live_progress.lock().unwrap_or_else(|e| e.into_inner());
+                        map.retain(|k, _| active_ids.contains(k));
+                    }
                     Ok(Err(error)) => eprintln!(
                         "[auto-install-ui] background driver stopped with {}: {}; queued tasks stay stored for the next drive",
                         error.code, error.message
@@ -495,5 +567,45 @@ impl InstallUiSession {
         self.policy.authorize(auth, "rollback")?;
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
         self.service.rollback(id)
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn maps_install_progress_to_task_progress() {
+        let dl = to_task_progress(InstallProgress::Downloading {
+            bytes: 45,
+            total: 100,
+        });
+        assert_eq!(dl.stage, "downloading");
+        assert_eq!(dl.downloaded_bytes, 45);
+        assert_eq!(dl.total_bytes, 100);
+        assert_eq!(dl.percent, Some(45));
+
+        let unknown = to_task_progress(InstallProgress::Downloading {
+            bytes: 10,
+            total: 0,
+        });
+        assert_eq!(unknown.percent, None);
+
+        assert_eq!(
+            to_task_progress(InstallProgress::CheckingIndex).stage,
+            "checking_index"
+        );
+        assert_eq!(
+            to_task_progress(InstallProgress::Verifying).percent,
+            Some(92)
+        );
+        assert_eq!(
+            to_task_progress(InstallProgress::Extracting).percent,
+            Some(95)
+        );
+        assert_eq!(
+            to_task_progress(InstallProgress::Activating).percent,
+            Some(98)
+        );
     }
 }

@@ -675,7 +675,7 @@ impl Index {
                 support: Support {
                     install: true,
                     update: true,
-                    uninstall: false,
+                    uninstall: true,
                 },
                 version: Some(artifact.version.clone()),
             });

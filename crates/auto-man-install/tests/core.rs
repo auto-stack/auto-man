@@ -430,6 +430,7 @@ fn seed_in_flight(f: &Fixture, op: Op, package_id: &str, state: TaskState) -> St
         before: None,
         after: None,
         outcome: None,
+        progress: None,
         failure: None,
         recovered: false,
         events: Vec::new(),

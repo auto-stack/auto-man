@@ -1372,6 +1372,7 @@ fn v05_offline_signed_zip_fixture_installs_and_reads_back() {
         before: None,
         after: None,
         outcome: None,
+        progress: None,
         failure: None,
         recovered: false,
         events: Vec::new(),

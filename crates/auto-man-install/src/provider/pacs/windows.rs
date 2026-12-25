@@ -86,6 +86,21 @@ pub(super) fn ensure_launcher(
     Ok(())
 }
 
+pub(super) fn remove_launcher(layout: &Layout, id: &str) -> Result<()> {
+    let bin = layout.bin();
+    match check_launcher(&bin, id) {
+        Ok(true) => {
+            let path = bin.join(format!("{id}.exe"));
+            fs::remove_file(&path).map_err(|e| launcher_error(&path, e))?;
+            Ok(())
+        }
+        Ok(false) => Ok(()),
+        // Never remove a third-party binary that replaced our launcher.
+        Err(err) if err.code == Code::StateChanged => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 pub(super) fn activate(
     layout: &Layout,
     id: &str,

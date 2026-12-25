@@ -642,6 +642,7 @@ impl InstallService {
                     before: None,
                     after: None,
                     outcome: None,
+                    progress: None,
                     failure: None,
                     recovered: false,
                     events: vec![TaskEvent { at_ms: now, state: TaskState::Queued, note: None }],
@@ -703,7 +704,7 @@ impl InstallService {
         self.drive_observed(&mut |_, _| {})
     }
 
-    fn drive_observed(&self, progress: &mut dyn FnMut(&Task, InstallProgress)) -> Result<TaskList> {
+    pub fn drive_observed(&self, progress: &mut dyn FnMut(&Task, InstallProgress)) -> Result<TaskList> {
         let _lock = ProfileLock::acquire(&self.store.lock_path(), self.lock_timeout)?;
         let mut file = self.store.load()?;
         self.recover(&mut file)?;
