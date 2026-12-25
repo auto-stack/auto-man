@@ -18,11 +18,18 @@ Modes:
                  local CONNECT proxy: a stalled catalog request must not block
                  health, the failure is a structured error, and the same host
                  recovers once the proxy tunnels again.
+  real-install   W-02 / V-05+V-06 on Windows x64: real host + Core CLI over a
+                 signed local fixture index and independent ZIPs, two shared
+                 IDs, duplicate/conflict/stale revision/interleaved/retry
+                 tasks, launcher/file/inventory comparison, and PATH/real-root
+                 unchanged snapshots.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -34,6 +41,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 INTERFACE = "auto.install/1"
@@ -301,6 +309,197 @@ def find_trust(explicit: str | None, anchors: list[Path]) -> Path:
                 if candidate.is_file():
                     return candidate
     raise RuntimeError(f"AutoPacs stable-trust.json not found (checked {checked[:6]}); pass AUTO_PACS_TRUST or --trust")
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Ed25519 signing for offline AutoPacs fixture indexes (RFC 8032).
+# No third-party package is needed on the Windows acceptance host.
+# ---------------------------------------------------------------------------
+
+_ED_P = 2**255 - 19
+_ED_L = 2**252 + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, _ED_P - 2, _ED_P)) % _ED_P
+_ED_I = pow(2, (_ED_P - 1) // 4, _ED_P)
+
+
+def _ed_xrecover(y: int) -> int:
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_P - 2, _ED_P) % _ED_P
+    x = pow(xx, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - xx) % _ED_P != 0:
+        x = (x * _ED_I) % _ED_P
+    if x % 2 != 0:
+        x = _ED_P - x
+    return x
+
+
+_ED_BY = 4 * pow(5, _ED_P - 2, _ED_P) % _ED_P
+_ED_B = (_ed_xrecover(_ED_BY) % _ED_P, _ED_BY)
+
+
+def _ed_add(p1: tuple[int, int], p2: tuple[int, int]) -> tuple[int, int]:
+    x1, y1 = p1
+    x2, y2 = p2
+    denom_x = (1 + _ED_D * x1 * x2 * y1 * y2) % _ED_P
+    denom_y = (1 - _ED_D * x1 * x2 * y1 * y2) % _ED_P
+    x3 = (x1 * y2 + x2 * y1) * pow(denom_x, _ED_P - 2, _ED_P) % _ED_P
+    y3 = (y1 * y2 + x1 * x2) * pow(denom_y, _ED_P - 2, _ED_P) % _ED_P
+    return (x3, y3)
+
+
+def _ed_mul(point: tuple[int, int], scalar: int) -> tuple[int, int]:
+    if scalar == 0:
+        return (0, 1)
+    half = _ed_mul(point, scalar // 2)
+    out = _ed_add(half, half)
+    if scalar & 1:
+        out = _ed_add(out, point)
+    return out
+
+
+def _ed_encode(point: tuple[int, int]) -> bytes:
+    x, y = point
+    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
+
+
+def _ed_secret_expand(seed: bytes) -> tuple[int, bytes]:
+    digest = hashlib.sha512(seed).digest()
+    scalar = int.from_bytes(digest[:32], "little")
+    scalar &= (1 << 254) - 8
+    scalar |= 1 << 254
+    return scalar, digest[32:]
+
+
+def ed25519_public_key(seed: bytes) -> bytes:
+    scalar, _ = _ed_secret_expand(seed)
+    return _ed_encode(_ed_mul(_ED_B, scalar))
+
+
+def ed25519_sign(seed: bytes, message: bytes) -> bytes:
+    scalar, prefix = _ed_secret_expand(seed)
+    nonce = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _ED_L
+    point = _ed_mul(_ED_B, nonce)
+    challenge = int.from_bytes(
+        hashlib.sha512(_ed_encode(point) + ed25519_public_key(seed) + message).digest(),
+        "little",
+    ) % _ED_L
+    signature = (nonce + challenge * scalar) % _ED_L
+    return _ed_encode(point) + int.to_bytes(signature, 32, "little")
+
+
+_FIXTURE_KEY_ID = "plan010-real-install-key"
+_FIXTURE_SEED = bytes([77] * 32)
+_TEST_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _zip_bytes(filename: str, data: bytes) -> None:
+    path = Path(filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as archive:
+        for relative, body in data:
+            info = zipfile.ZipInfo(relative)
+            info.create_system = 0
+            info.external_attr = 0
+            archive.writestr(info, body)
+
+
+def build_fixture_artifact(archives: Path, exe_bytes: bytes, artifact_id: str, version: str, *, bad_manifest: bool = False) -> dict:
+    exe_sha = hashlib.sha256(exe_bytes).hexdigest()
+    manifest = {
+        "app": artifact_id,
+        "version": version,
+        "source_revision": _TEST_COMMIT,
+        "files": [
+            {
+                "path": f"{artifact_id}.exe",
+                "bytes": len(exe_bytes),
+                "sha256": "0" * 64 if bad_manifest else exe_sha,
+            }
+        ],
+    }
+    manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
+    filename = f"{artifact_id}-{version}.zip"
+    zip_path = archives / filename
+    _zip_bytes(
+        str(zip_path),
+        [
+            (f"payload/{artifact_id}.exe", exe_bytes),
+            ("payload/resources/release-manifest.json", manifest_bytes),
+        ],
+    )
+    zip_bytes = zip_path.read_bytes()
+    return {
+        "id": artifact_id,
+        "title": artifact_id,
+        "summary": f"PLAN-010 {artifact_id} fixture",
+        "version": version,
+        "os": "windows",
+        "arch": "x86_64",
+        "source_commit": _TEST_COMMIT,
+        "url": f"https://github.com/auto-stack/{artifact_id}/releases/download/v{version}/{filename}",
+        "bytes": len(zip_bytes),
+        "sha256": hashlib.sha256(zip_bytes).hexdigest(),
+        "archive": "zip",
+        "manifest_path": "payload/resources/release-manifest.json",
+        "entrypoint": f"payload/{artifact_id}.exe",
+        "runtime_requirements": [],
+    }
+
+
+def write_fixture_index(index_path: Path, sequence: int, artifacts: list[dict]) -> None:
+    payload = json.dumps(
+        {
+            "schema": "auto-pacs-index/1",
+            "channel": "stable",
+            "sequence": sequence,
+            "expires_at": "2030-01-01T00:00:00Z",
+            "artifacts": artifacts,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    envelope = {
+        "schema": "auto-pacs-index-envelope/1",
+        "key_id": _FIXTURE_KEY_ID,
+        "payload_b64": base64.b64encode(payload).decode("ascii"),
+        "signature_b64": base64.b64encode(ed25519_sign(_FIXTURE_SEED, payload)).decode("ascii"),
+    }
+    index_path.write_text(json.dumps(envelope, separators=(",", ":")), encoding="utf-8")
+
+
+def _app_tree(app_dir: Path) -> dict[str, str]:
+    if not app_dir.is_dir():
+        return {}
+    out = {}
+    for path in sorted(app_dir.rglob("*")):
+        if path.is_file():
+            out[str(path.relative_to(app_dir)).replace("\\", "/")] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
+
+
+def _path_snapshot() -> dict:
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+            value, _kind = winreg.QueryValueEx(key, "Path")
+        return {"available": True, "path": value}
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
+
+
+def _dir_snapshot(root: Path, max_depth: int = 2) -> list:
+    if not root.exists():
+        return []
+    root_depth = len(root.parts)
+    out = []
+    for path in sorted(root.rglob("*")):
+        if len(path.parts) - root_depth > max_depth:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        out.append([str(path.relative_to(root)), path.is_dir(), stat.st_size, stat.st_mtime_ns])
+    return out
 
 
 def mode_fixture(args: argparse.Namespace) -> dict:
@@ -828,11 +1027,243 @@ def mode_network_fault(args: argparse.Namespace) -> dict:
             proxy.close()
 
 
+def mode_real_install(args: argparse.Namespace) -> dict:
+    """W-02 (Windows x64): real host + Core CLI with signed fixture ZIPs."""
+    _require_windows("real-install")
+    host = Path(args.host).resolve()
+    auto = Path(args.auto).resolve()
+    safe_assert(host.is_file() and auto.is_file(), "host/auto binaries must exist")
+    whoami = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe"
+    safe_assert(whoami.is_file(), "System32\\whoami.exe is required for the fixture entrypoint")
+    exe_bytes = whoami.read_bytes()
+    real_localappdata = Path(os.environ.get("LOCALAPPDATA", ""))
+    real_auto_root = real_localappdata / "auto"
+    path_before = _path_snapshot()
+    real_root_before = _dir_snapshot(real_auto_root)
+    tokens = {"owner": secrets.token_hex(16), "readonly": secrets.token_hex(16), "retry_only": secrets.token_hex(16), "plan_only": secrets.token_hex(16)}
+    checked: list[str] = []
+    proc = None
+    with tempfile.TemporaryDirectory(prefix="plan010-real-") as tmp:
+        root = Path(tmp)
+        state = root / "state"
+        state.mkdir()
+        localappdata = root / "localappdata"
+        localappdata.mkdir()
+        root_env = localappdata / "auto"
+        archives = root / "archives"
+        archives.mkdir()
+        index_path = root / "index.json"
+        artifacts = [
+            build_fixture_artifact(archives, exe_bytes, "auto-scape", "0.1.0"),
+            build_fixture_artifact(archives, exe_bytes, "auto-edit", "0.5.1"),
+            build_fixture_artifact(archives, exe_bytes, "p010-dup", "1.0.0"),
+            build_fixture_artifact(archives, exe_bytes, "p010-new", "1.0.0"),
+            build_fixture_artifact(archives, exe_bytes, "p010-retry", "0.1.0", bad_manifest=True),
+        ]
+        write_fixture_index(index_path, 1, artifacts)
+        (state / "pacs-trust.json").write_text(
+            json.dumps(
+                {
+                    "key_id": _FIXTURE_KEY_ID,
+                    "public_key_b64": base64.b64encode(ed25519_public_key(_FIXTURE_SEED)).decode("ascii"),
+                    "fixture_index": str(index_path),
+                    "fixture_archives": str(archives),
+                }
+            ),
+            encoding="utf-8",
+        )
+        write_policy(state, tokens)
+        port = free_port()
+        while port == DEFAULT_PORT:
+            port = free_port()
+        log_path = root / "host.log"
+        proc = start_host(host, state, port, log_path, catalog=None, provider=None, extra_env={"LOCALAPPDATA": str(localappdata)})
+        try:
+            wait_health(port, proc, log_path)
+            auth = {"Authorization": f"Bearer {tokens['owner']}"}
+            post = lambda path, body: http_call(port, "POST", path, headers=auth, body=body)  # noqa: E731
+            get = lambda path: http_call(port, "GET", path, headers=auth)  # noqa: E731
+            cli_env = {
+                "LOCALAPPDATA": str(localappdata),
+                "AUTO_INSTALL_POLICY": str(state / "policy.json"),
+            }
+
+            def host_task(task_id: str, terminal: set[str] | None = None, timeout: float = 12.0) -> dict:
+                terminal = terminal or {"succeeded", "failed", "interrupted"}
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    status, task, _ = get(f"/api/tasks/{task_id}?interface_version=auto.install%2F1")
+                    safe_assert(status == 200, f"host task read failed: {status}")
+                    if task.get("state") in terminal:
+                        return task
+                    time.sleep(0.05)
+                raise TimeoutError(f"host task {task_id} did not settle; log: {host_log_text(log_path)}")
+
+            def submit_plan(plan: dict, key: str | None) -> tuple[int, dict]:
+                body = {
+                    "interface_version": INTERFACE,
+                    "cred": tokens["owner"],
+                    "plan_id": plan["plan_id"],
+                }
+                if key is not None:
+                    body["idempotency_key"] = key
+                status, parsed, _ = post("/api/submit", body)
+                return status, parsed
+
+            def plan_item(item_id: str) -> dict:
+                status, plan, _ = post(
+                    "/api/plan",
+                    {"interface_version": INTERFACE, "cred": tokens["owner"], "id": item_id, "op": "install", "scope": "user"},
+                )
+                safe_assert(status == 200, f"plan {item_id} failed: {status} {plan.get('code')}")
+                return plan
+
+            # V-05: CLI installs auto-scape, host previews/submits auto-edit.
+            cli_scap = run_auto(auto, state, ["install", "auto-scape", "--yes"], env_extra=cli_env)
+            safe_assert(cli_scap.get("state") == "succeeded", f"CLI install auto-scape failed: {cli_scap.get('state')}")
+            scap_task = cli_scap["task_id"]
+            safe_assert(cli_scap["after"]["version"] == "0.1.0", "auto-scape version")
+            scap_app = root_env / "apps" / "auto-scape"
+            safe_assert((scap_app / "auto-scape.exe").is_file(), "auto-scape payload missing")
+            safe_assert((scap_app / ".auto-install.json").is_file(), "auto-scape receipt missing")
+            scap_launcher = root_env / "bin" / "auto-scape.exe"
+            safe_assert(scap_launcher.is_file(), "auto-scape launcher missing")
+            scap_tree_before = _app_tree(scap_app)
+
+            edit_plan = plan_item("auto-edit")
+            safe_assert(edit_plan["target"]["provider"] == "auto-pacs", "auto-edit provider")
+            status, edit_receipt = submit_plan(edit_plan, "host-edit-1")
+            safe_assert(status == 200 and edit_receipt.get("status") == "created", "host submit auto-edit")
+            edit_task_id = edit_receipt["task_id"]
+            # The HTTP connection closes here; reconnect and read the same task.
+            host_edit = host_task(edit_task_id)
+            safe_assert(host_edit.get("state") == "succeeded", f"host auto-edit task failed: {host_edit.get('failure')}")
+            cli_edit = run_auto(auto, state, ["install", "task", edit_task_id], env_extra=cli_env)
+            safe_assert(cli_edit.get("state") == "succeeded", "CLI task readback")
+            for field in ("task_id", "id", "op", "state", "target", "after"):
+                safe_assert(cli_edit.get(field) == host_edit.get(field), f"host/CLI task field mismatch: {field}")
+            edit_app = root_env / "apps" / "auto-edit"
+            safe_assert((edit_app / "auto-edit.exe").is_file(), "auto-edit payload missing")
+            safe_assert((edit_app / ".auto-install.json").is_file(), "auto-edit receipt missing")
+            safe_assert((root_env / "bin" / "auto-edit.exe").is_file(), "auto-edit launcher missing")
+            launcher_result = subprocess.run([str(scap_launcher)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            safe_assert(launcher_result.returncode == 0 and bool(launcher_result.stdout), "installed launcher did not forward execution")
+
+            status, host_inv, _ = get("/api/inventory?interface_version=auto.install%2F1")
+            safe_assert(status == 200, "host inventory")
+            cli_inv = run_auto(auto, state, ["install", "inventory"], env_extra=cli_env)
+            host_entries = {entry["package_id"]: entry for entry in host_inv.get("entries", [])}
+            cli_entries = {entry["package_id"]: entry for entry in cli_inv.get("entries", [])}
+            for item in ("auto-scape", "auto-edit"):
+                safe_assert(item in host_entries and item in cli_entries, f"inventory missing {item}")
+                safe_assert(host_entries[item] == cli_entries[item], f"host/CLI inventory mismatch for {item}")
+                safe_assert(host_entries[item].get("ownership") == "managed", f"{item} ownership")
+            scap_tree_after = _app_tree(scap_app)
+            safe_assert(scap_tree_before == scap_tree_after, "CLI-installed app changed after host install")
+            checked.append("V-05 CLI + host share task, inventory, root, files and launcher")
+
+            # V-06: repeated plan/key, conflict, stale revision, interleave, retry.
+            dup_plan = plan_item("p010-dup")
+            status, dup_first = submit_plan(dup_plan, "dup-key")
+            safe_assert(status == 200 and dup_first.get("status") == "created", "first dup submit")
+            status, dup_second = submit_plan(dup_plan, "dup-key")
+            safe_assert(status == 200 and dup_second.get("task_id") == dup_first.get("task_id"), "same plan/key must reuse task")
+            safe_assert(dup_second.get("status") == "existing", "same plan/key status existing")
+            host_task(dup_first["task_id"])
+            checked.append("V-06 repeated plan/key yields one task")
+
+            new_plan = plan_item("p010-new")
+            status, conflict = submit_plan(new_plan, "dup-key")
+            safe_assert(status == 409 and conflict.get("code") == "idempotency_conflict", f"idempotency conflict: {conflict}")
+            safe_assert(not (root_env / "apps" / "p010-new").exists(), "conflict activated p010-new")
+            checked.append("V-06 idempotency conflict leaves target inactive")
+
+            seq2_artifacts = list(artifacts) + [build_fixture_artifact(archives, exe_bytes, "p010-extra", "1.0.0")]
+            write_fixture_index(index_path, 2, seq2_artifacts)
+            status, stale = submit_plan(new_plan, "stale-key")
+            safe_assert(status == 409 and stale.get("code") == "state_changed", f"stale plan: {stale}")
+            safe_assert(not (root_env / "apps" / "p010-new").exists(), "stale plan activated p010-new")
+            checked.append("V-06 changed catalog revision rejects the old plan")
+
+            new_plan2 = plan_item("p010-new")
+            extra_plan = plan_item("p010-extra")
+            status, new_receipt = submit_plan(new_plan2, "interleave-a")
+            safe_assert(status == 200, f"interleave submit a: {new_receipt}")
+            status, extra_receipt = submit_plan(extra_plan, "interleave-b")
+            safe_assert(status == 200, f"interleave submit b: {extra_receipt}")
+            safe_assert(host_task(new_receipt["task_id"]).get("state") == "succeeded", "interleave task a")
+            safe_assert(host_task(extra_receipt["task_id"]).get("state") == "succeeded", "interleave task b")
+            safe_assert((root_env / "apps" / "p010-new" / "p010-new.exe").is_file(), "interleave app a")
+            safe_assert((root_env / "apps" / "p010-extra" / "p010-extra.exe").is_file(), "interleave app b")
+            checked.append("V-06 two independent background tasks both complete")
+
+            retry_plan = plan_item("p010-retry")
+            safe_assert(retry_plan.get("target_version") == "0.1.0", "retry initial version")
+            status, retry_fail_receipt = submit_plan(retry_plan, "retry-fail")
+            safe_assert(status == 200, "retry fail submit")
+            failed = host_task(retry_fail_receipt["task_id"])
+            safe_assert(failed.get("state") == "failed", f"bad manifest task should fail: {failed.get('state')}")
+            safe_assert(failed.get("failure", {}).get("retryable") is True, "failed task must be retryable")
+            safe_assert(not (root_env / "apps" / "p010-retry").exists(), "failed install created a payload")
+            tasks_before_retry = get("/api/tasks?interface_version=auto.install%2F1")[1].get("tasks", [])
+            retry_ok_artifact = build_fixture_artifact(archives, exe_bytes, "p010-retry", "0.2.0")
+            write_fixture_index(index_path, 3, [a for a in seq2_artifacts if a["id"] != "p010-retry"] + [retry_ok_artifact])
+            status, retry_plan, _ = post(
+                "/api/retry",
+                {"interface_version": INTERFACE, "cred": tokens["owner"], "task_id": retry_fail_receipt["task_id"]},
+            )
+            safe_assert(status == 200 and retry_plan.get("target_version") == "0.2.0", f"host retry preview: {status} {retry_plan.get('code')}")
+            tasks_after_preview = get("/api/tasks?interface_version=auto.install%2F1")[1].get("tasks", [])
+            safe_assert(len(tasks_after_preview) == len(tasks_before_retry), "retry preview must not submit a task")
+            status, retry_receipt = submit_plan(retry_plan, "retry-ok")
+            safe_assert(status == 200, "retry submit")
+            retry_done = host_task(retry_receipt["task_id"])
+            safe_assert(retry_done.get("state") == "succeeded", f"retry task failed: {retry_done.get('failure')}")
+            safe_assert((root_env / "apps" / "p010-retry" / "p010-retry.exe").is_file(), "retry payload missing")
+            safe_assert(_app_tree(scap_app) == scap_tree_before, "existing auto-scape tree changed after retry")
+            safe_assert((root_env / "apps" / "auto-edit" / "auto-edit.exe").is_file(), "existing auto-edit changed")
+            status, rejected, _ = post(
+                "/api/retry",
+                {"interface_version": INTERFACE, "cred": tokens["owner"], "task_id": scap_task},
+            )
+            safe_assert(status == 403 and rejected.get("code") == "unsupported_action", "succeeded task retry must be refused")
+            checked.append("V-06 retryable failure previews, confirms, succeeds and preserves existing apps")
+
+            status, final_tasks, _ = get("/api/tasks?interface_version=auto.install%2F1")
+            safe_assert(status == 200, "final host tasks")
+            cli_tasks = run_auto(auto, state, ["install", "tasks"], env_extra=cli_env)
+            safe_assert(
+                {t["task_id"] for t in final_tasks.get("tasks", [])}
+                == {t["task_id"] for t in cli_tasks.get("tasks", [])},
+                "host/CLI task lists diverged",
+            )
+            safe_assert(proc.poll() is None, f"host exited during real install: {host_log_text(log_path)}")
+            checked.append("V-06 host remains alive and CLI sees the same task set")
+
+            path_after = _path_snapshot()
+            real_root_after = _dir_snapshot(real_auto_root)
+            safe_assert(path_before == path_after, "user PATH changed during isolated profile run")
+            safe_assert(real_root_before == real_root_after, "real user install directory changed")
+            checked.append("V-07 user PATH and real install directory remain unchanged")
+
+            return {
+                "mode": "real-install",
+                "host": str(host),
+                "auto": str(auto),
+                "profile_root": str(root_env),
+                "tasks": final_tasks.get("tasks", []),
+                "inventory": host_inv.get("entries", []),
+                "checks": checked,
+            }
+        finally:
+            stop_host(proc)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="PLAN-010 Auto Store host acceptance")
     parser.add_argument("--host", required=True, help="absolute path to auto-install-ui-host")
     parser.add_argument("--auto", default="", help="absolute path to Core auto (required for online modes)")
-    parser.add_argument("--mode", required=True, choices=("fixture", "stable-readonly", "network-fault"))
+    parser.add_argument("--mode", required=True, choices=("fixture", "stable-readonly", "network-fault", "real-install"))
     parser.add_argument("--trust", default=None, help="optional path to AutoPacs catalog/stable-trust.json")
     args = parser.parse_args()
     if args.mode != "fixture":
@@ -842,6 +1273,8 @@ def main() -> int:
             result = mode_fixture(args)
         elif args.mode == "stable-readonly":
             result = mode_stable_readonly(args)
+        elif args.mode == "real-install":
+            result = mode_real_install(args)
         else:
             result = mode_network_fault(args)
         result["ok"] = True

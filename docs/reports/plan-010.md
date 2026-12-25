@@ -31,7 +31,7 @@ plan010 逐例（nextest r02）：V-01 0.069 s、V-02 0.084 s、V-04 signed 0.02
 本案在 Spark 完成服务/宿主/规范/夹具与共享状态交付；以下 Windows x64 项未在本机执行，按计划 §10 交接，**不声称全平台验收通过**：
 
 - **W-01 · V-03**：Windows x64 隔离 profile（仅 `pacs-trust.json`）运行 `test-store-host.py --mode stable-readonly`，host+Core CLI 同快照查询/预览 auto-scape，HTTP 200 无任务。
-- **W-02 · V-05/V-06**：Windows x64 真实 AutoPacs 双 ID（测试签名与独立 ZIP），先 CLI 安装一项，再经宿主预览/提交另一项；断线重连回读任务/清单/文件/启动器，验证真实并发与重试。
+- **W-02 · V-05/V-06**：Windows x64 运行 `python scripts/test-store-host.py --host <host> --auto <auto> --mode real-install`（内置离线 Ed25519 签名索引与独立 ZIP），先 CLI 安装 `auto-scape`，再经宿主预览/提交 `auto-edit`；断线重连回读任务/清单/文件/启动器，并验证重复/冲突/修订/交错/可重试失败重试及 PATH/真实安装根快照。
 - **W-03 · V-07**：Windows x64 `plan008_windows_winget`、Core `plan002_pacs_cli` 与 PATH/安装目录无变化核对。
 - **W-04 · Store 001**：按 SD-01 §5 由受信启动方注入地址/凭据，核对 Store 客户端栈请求头、确认前不安装、关窗重连回读。
 
