@@ -694,22 +694,53 @@ def _require_windows(mode: str) -> None:
         )
 
 
-def compare_online_snapshot(args: argparse.Namespace, port: int, state: Path, tokens: dict, host_proc: subprocess.Popen, host_log: Path, auto: Path) -> tuple[dict, dict]:
+def compare_online_snapshot(args: argparse.Namespace, port: int, state: Path, tokens: dict, host_proc: subprocess.Popen, host_log: Path, auto: Path) -> tuple[dict, dict, str, list[str]]:
     auth = {"Authorization": f"Bearer {tokens['owner']}"}
     last_error = None
+    skipped: list[str] = []
     for attempt in range(1, 4):
-        cli_catalog = run_auto(auto, state, ["install", "catalog", "auto-scape"])
-        cli_plan = run_auto(auto, state, ["install", "plan", "--op", "install", "--id", "auto-scape", "--scope", "user"])
-        status, host_catalog, _ = http_call(
-            port,
-            "GET",
-            "/api/catalog?interface_version=auto.install%2F1&q=auto-scape",
-            headers=auth,
-        )
-        safe_assert(status == 200, f"host catalog returned {status}")
-        plan_body = {"interface_version": INTERFACE, "cred": tokens["owner"], "id": "auto-scape", "op": "install", "scope": "user"}
-        status, host_plan, _ = http_call(port, "POST", "/api/plan", headers=auth, body=plan_body)
-        safe_assert(status == 200, f"host plan returned {status}")
+        chosen = None
+        cli_catalog = cli_plan = host_catalog = host_plan = None
+        # Prefer AutoScape; fall back to another available official ID when the
+        # isolated profile lacks a declared runtime (e.g. WebView2 on Server Core).
+        for item_id in ("auto-scape", "auto-edit"):
+            try:
+                candidate_catalog = run_auto(auto, state, ["install", "catalog", item_id])
+                candidate_plan = run_auto(
+                    auto, state, ["install", "plan", "--op", "install", "--id", item_id, "--scope", "user"]
+                )
+            except RuntimeError as exc:
+                if "provider_unavailable" in str(exc) and "required runtime unavailable" in str(exc):
+                    skipped.append(item_id)
+                    continue
+                raise
+            status, candidate_host_catalog, _ = http_call(
+                port,
+                "GET",
+                f"/api/catalog?interface_version=auto.install%2F1&q={item_id}",
+                headers=auth,
+            )
+            safe_assert(status == 200, f"host catalog returned {status}")
+            plan_body = {"interface_version": INTERFACE, "cred": tokens["owner"], "id": item_id, "op": "install", "scope": "user"}
+            status, candidate_host_plan, _ = http_call(port, "POST", "/api/plan", headers=auth, body=plan_body)
+            if status != 200:
+                if (
+                    status == 500
+                    and candidate_host_plan.get("code") == "provider_unavailable"
+                    and "required runtime unavailable" in str(candidate_host_plan.get("message"))
+                ):
+                    skipped.append(item_id)
+                    continue
+                raise AssertionError(f"host plan {item_id} returned {status}: {candidate_host_plan}")
+            chosen = item_id
+            cli_catalog, cli_plan, host_catalog, host_plan = (
+                candidate_catalog,
+                candidate_plan,
+                candidate_host_catalog,
+                candidate_host_plan,
+            )
+            break
+        safe_assert(chosen is not None, f"no previewable available official ID; skipped={skipped}")
         if (
             cli_catalog.get("catalog_revision") != host_catalog.get("catalog_revision")
             or cli_plan.get("catalog_revision") != cli_catalog.get("catalog_revision")
@@ -721,10 +752,10 @@ def compare_online_snapshot(args: argparse.Namespace, port: int, state: Path, to
 
         host_entries = {entry.get("id"): entry for entry in host_catalog.get("entries", [])}
         cli_entries = {entry.get("id"): entry for entry in cli_catalog.get("entries", [])}
-        safe_assert("auto-scape" in host_entries and "auto-scape" in cli_entries, "auto-scape missing from catalog")
+        safe_assert(chosen in host_entries and chosen in cli_entries, f"{chosen} missing from catalog")
         for field in ("title", "summary", "item_kind", "availability", "mapping", "installed", "actions", "reason"):
             safe_assert(
-                host_entries["auto-scape"].get(field) == cli_entries["auto-scape"].get(field),
+                host_entries[chosen].get(field) == cli_entries[chosen].get(field),
                 f"catalog entry field mismatch: {field}",
             )
         for field in (
@@ -747,16 +778,15 @@ def compare_online_snapshot(args: argparse.Namespace, port: int, state: Path, to
             )
         safe_assert(host_plan.get("plan_id") != cli_plan.get("plan_id"), "each preview must be unique")
         safe_assert(host_plan["target"]["provider"] == "auto-pacs", "unexpected provider")
-        safe_assert("install" in host_entries["auto-scape"]["actions"], "install action missing")
-        safe_assert(host_entries["auto-scape"].get("installed") is None, "preview must not install")
+        safe_assert("install" in host_entries[chosen]["actions"], "install action missing")
+        safe_assert(host_entries[chosen].get("installed") is None, "preview must not install")
 
         status, host_tasks, _ = http_call(port, "GET", "/api/tasks?interface_version=auto.install%2F1", headers=auth)
         safe_assert(status == 200 and host_tasks.get("tasks") == [], "online read-only check created a task")
         cli_tasks = run_auto(auto, state, ["install", "tasks"])
         safe_assert(cli_tasks.get("tasks") == [], "CLI online read-only check created a task")
-        return host_catalog, host_plan
+        return host_catalog, host_plan, chosen, skipped
     raise RuntimeError(f"official snapshot did not stay stable across three attempts: {last_error}")
-
 
 def mode_stable_readonly(args: argparse.Namespace) -> dict:
     _require_windows("stable-readonly")
@@ -780,9 +810,11 @@ def mode_stable_readonly(args: argparse.Namespace) -> dict:
         proc = start_host(host, state, port, log_path, catalog=None, provider=None)
         try:
             wait_health(port, proc, log_path)
-            host_catalog, host_plan = compare_online_snapshot(args, port, state, tokens, proc, log_path, auto)
+            host_catalog, host_plan, chosen_id, skipped = compare_online_snapshot(
+                args, port, state, tokens, proc, log_path, auto
+            )
             checked.append("V-03 host and CLI query the official stable catalog")
-            checked.append("V-03 host and CLI preview the same auto-scape snapshot without submitting")
+            checked.append(f"V-03 host and CLI preview the same {chosen_id} snapshot without submitting")
             return {
                 "mode": "stable-readonly",
                 "host": str(host),
@@ -790,6 +822,8 @@ def mode_stable_readonly(args: argparse.Namespace) -> dict:
                 "trust_source": str(trust_source),
                 "catalog_revision": host_catalog.get("catalog_revision"),
                 "snapshot_sequence": host_catalog.get("catalog_revision"),
+                "chosen_id": chosen_id,
+                "skipped_candidates": skipped,
                 "plan": {
                     "id": host_plan.get("id"),
                     "target": host_plan.get("target"),

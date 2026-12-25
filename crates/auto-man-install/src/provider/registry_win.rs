@@ -109,9 +109,11 @@ impl Key {
 
 /// Read the three uninstall views.
 pub fn read_registry() -> crate::contract::Result<Arp> {
+    // A fresh per-user profile may not have created its Uninstall key yet;
+    // that is an empty user list, not a failed registry read.
     let user = Key::open(HKEY_CURRENT_USER, UNINSTALL)
         .map(|k| k.entries())
-        .ok_or_else(|| crate::contract::InstallError::new(crate::contract::Code::ReadFailed, "cannot open HKCU Uninstall"))?;
+        .unwrap_or_default();
     let machine = Key::open(HKEY_LOCAL_MACHINE, UNINSTALL)
         .map(|k| k.entries())
         .ok_or_else(|| crate::contract::InstallError::new(crate::contract::Code::ReadFailed, "cannot open HKLM Uninstall"))?;
