@@ -20,17 +20,31 @@ use tokio::net::{TcpListener, TcpStream};
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn resolve_fake_host() -> PathBuf {
+    if let Some(path) = std::env::var_os("AUTO_INSTALL_TEST_FAKE_HOST") {
+        return PathBuf::from(path);
+    }
     let exe = std::env::current_exe().expect("current_exe");
     let deps_dir = exe.parent().expect("deps dir");
     let target_dir = deps_dir.parent().expect("target dir");
     let name = if cfg!(windows) { "fake-host.exe" } else { "fake-host" };
-    let candidate = target_dir.join(name);
-    assert!(
-        candidate.is_file(),
-        "fake-host binary not found at {}; run `cargo test -p auto-man-install -p auto-man-install-ui`",
-        candidate.display()
-    );
-    candidate
+    let repo_target = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("target/debug")
+        .join(name);
+    let candidates = [
+        target_dir.join(name),
+        deps_dir.join(name),
+        repo_target,
+    ];
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "fake-host binary not found at {}; run `cargo test -p auto-man-install -p auto-man-install-ui`",
+                target_dir.join(name).display()
+            )
+        })
 }
 
 fn clear_env() {

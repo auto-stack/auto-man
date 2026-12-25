@@ -9,13 +9,13 @@ pub mod http_host;
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use auto_man_install::contract::{
-    CatalogView, Code, InstallError, Interface, Inventory, Op, Plan, PlanRequest, Result, Scope,
-    SubmitReceipt, Task, TaskList, INTERFACE, SCHEMA_VERSION,
+    CatalogView, Code, InstallError, Inventory, Op, Plan, PlanRequest, Result, Scope,
+    SubmitReceipt, Task, TaskList, INTERFACE,
 };
 use auto_man_install::service::InstallService;
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,15 @@ impl Default for InstallUiState {
     }
 }
 
+/// Why a background driver is still needed: `pending` is set by every submit
+/// and cleared by the worker before each drive pass, so a task enqueued while
+/// the previous drive is finishing can never be left behind.
+#[derive(Default)]
+struct DriverGate {
+    running: bool,
+    pending: bool,
+}
+
 /// Shared UI session wrapping a real `InstallService`, policy gate, and
 /// background worker thread.
 pub struct InstallUiSession {
@@ -168,7 +177,7 @@ pub struct InstallUiSession {
     policy: Arc<PolicyConfig>,
     state: Mutex<InstallUiState>,
     backend_calls: AtomicUsize,
-    worker_running: Arc<AtomicBool>,
+    driver: Arc<Mutex<DriverGate>>,
     worker_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -179,7 +188,7 @@ impl InstallUiSession {
             policy,
             state: Mutex::new(InstallUiState::default()),
             backend_calls: AtomicUsize::new(0),
-            worker_running: Arc::new(AtomicBool::new(false)),
+            driver: Arc::new(Mutex::new(DriverGate::default())),
             worker_handle: Mutex::new(None),
         }
     }
@@ -295,12 +304,17 @@ impl InstallUiSession {
     ) -> Result<Plan> {
         self.policy.authorize(auth, "plan")?;
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
+        self.preview_plan(id, op, scope)
+    }
+
+    /// Service-facing preview used after an operation's policy gate passed.
+    fn preview_plan(&self, id: &str, op: Op, scope: Option<Scope>) -> Result<Plan> {
         let plan = self.service.plan(&PlanRequest {
             op,
             id: id.to_owned(),
             scope,
         })?;
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.pending_plan = Some(CachedPlan {
             plan_id: plan.plan_id.clone(),
             item_id: plan.id.clone(),
@@ -343,27 +357,57 @@ impl InstallUiSession {
     }
 
     fn spawn_background_driver(&self) {
-        if self.worker_running.swap(true, Ordering::SeqCst) {
+        let spawn_worker = {
+            let mut gate = self.driver.lock().unwrap_or_else(|e| e.into_inner());
+            gate.pending = true;
+            if gate.running {
+                false
+            } else {
+                gate.running = true;
+                true
+            }
+        };
+        if !spawn_worker {
             return;
         }
         let svc = Arc::clone(&self.service);
-        let flag = Arc::clone(&self.worker_running);
+        let driver = Arc::clone(&self.driver);
         let handle = std::thread::spawn(move || {
-            let _ = svc.drive();
-            flag.store(false, Ordering::SeqCst);
+            // Clear pending before the drive pass: a submit that stores its
+            // task while this pass runs sets it again and earns one more pass.
+            let mut gate = driver.lock().unwrap_or_else(|e| e.into_inner());
+            gate.pending = false;
+            drop(gate);
+            loop {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svc.drive()));
+                if result.is_err() {
+                    eprintln!(
+                        "[auto-install-ui] background driver panicked; queued tasks stay stored for the next drive"
+                    );
+                }
+                let mut gate = driver.lock().unwrap_or_else(|e| e.into_inner());
+                if gate.pending {
+                    gate.pending = false;
+                    drop(gate);
+                    continue;
+                }
+                gate.running = false;
+                break;
+            }
         });
-        *self.worker_handle.lock().unwrap() = Some(handle);
+        *self.worker_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
     pub fn wait_for_background_worker(&self) {
-        let handle = self.worker_handle.lock().unwrap().take();
+        let handle = self.worker_handle.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = handle {
             let _ = h.join();
         }
     }
 
     pub fn has_active_tasks(&self) -> bool {
-        if self.worker_running.load(Ordering::SeqCst) || self.service.is_driving() {
+        let running = self.driver.lock().unwrap_or_else(|e| e.into_inner()).running;
+        if running || self.service.is_driving() {
             return true;
         }
         self.service
@@ -412,11 +456,13 @@ impl InstallUiSession {
         Ok((tasks, inv))
     }
 
-    /// Re-plan from a failed or interrupted task.
+    /// Re-plan from a failed or interrupted retryable task. Retry needs both
+    /// the `retry` and `plan` permissions; both are checked before any read.
     pub fn retry_task(&self, auth: &CallerAuth, task_id: &str) -> Result<Plan> {
         self.policy.authorize(auth, "retry")?;
+        self.policy.authorize(auth, "plan")?;
         self.backend_calls.fetch_add(1, Ordering::SeqCst);
         let req = self.service.retry_request(task_id)?;
-        self.plan_action(auth, &req.id, req.op, req.scope)
+        self.preview_plan(&req.id, req.op, req.scope)
     }
 }

@@ -903,9 +903,24 @@ impl InstallService {
     }
 
     /// The request a retry must be planned from: the same intent, a fresh
-    /// preview. An old operation is never replayed blindly.
+    /// preview. An old operation is never replayed blindly. Only a failed or
+    /// interrupted task whose failure is marked retryable can be re-planned.
     pub fn retry_request(&self, task_id: &str) -> Result<PlanRequest> {
         let task = self.task(task_id)?;
+        let retryable = matches!(task.state, TaskState::Failed | TaskState::Interrupted)
+            && task.failure.as_ref().is_some_and(|failure| failure.retryable);
+        if !retryable {
+            let state = serde_json::to_value(task.state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{:?}", task.state));
+            return Err(InstallError::new(
+                Code::UnsupportedAction,
+                format!(
+                    "task `{task_id}` in state `{state}` is not retryable; create a new plan instead"
+                ),
+            ));
+        }
         Ok(PlanRequest { op: task.op, id: task.id, scope: Some(task.target.scope) })
     }
 }
