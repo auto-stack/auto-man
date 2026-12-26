@@ -50,6 +50,7 @@ struct FileMapEntry {
 }
 
 struct IncrementalStats {
+    filemap_bytes: u64,
     reused_files: usize,
     reused_bytes: u64,
     patched_files: usize,
@@ -820,6 +821,7 @@ fn try_stage_incremental(
     progress(InstallProgress::Verifying);
     verify_staged_manifest(staging, artifact, &mut staged_files)?;
     Ok(Some(IncrementalStats {
+        filemap_bytes: fm_bytes.len() as u64,
         reused_files,
         reused_bytes,
         patched_files,
@@ -916,6 +918,16 @@ pub fn install(
             fs::set_permissions(&entry_path, perms).map_err(|e| io_at(&entry_path, e))?;
             stop_before_activate_for_test(staging.path())?;
             super::unix::activate(layout, &artifact.id, &payload, &destination)?;
+            super::unix::write_desktop_entry(
+                layout,
+                &artifact.id,
+                &artifact.title,
+                artifact.title_zh.as_deref(),
+                &artifact.summary,
+                artifact.icon.as_deref(),
+                artifact.category.as_deref(),
+                &artifact.version,
+            )?;
         }
         #[cfg(not(unix))]
         {
@@ -1001,13 +1013,29 @@ pub fn update(
     };
     let (mode, incremental_note) =
         match try_stage_incremental(profile, &prev_version, &old_payload_dir, staging.path(), artifact, progress) {
-            Ok(Some(stats)) => (
-                DownloadMode::Single,
-                Some(format!(
-                    "Incremental update reused {} files ({} bytes) locally, patched {} files ({} bytes), downloaded {} files ({} bytes) via HTTP Range.",
-                    stats.reused_files, stats.reused_bytes, stats.patched_files, stats.patched_bytes, stats.downloaded_files, stats.downloaded_bytes
-                )),
-            ),
+            Ok(Some(stats)) => {
+                let wire_bytes = stats.filemap_bytes + stats.patched_bytes + stats.downloaded_bytes;
+                let saved_pct = if artifact.bytes > 0 && artifact.bytes > wire_bytes {
+                    (artifact.bytes - wire_bytes) as f64 * 100.0 / artifact.bytes as f64
+                } else {
+                    0.0
+                };
+                (
+                    DownloadMode::Single,
+                    Some(format!(
+                        "Incremental update reused {} files ({} bytes) locally, patched {} files ({} bytes), downloaded {} files ({} bytes) via HTTP Range (wire {} / {} bytes, saved {:.1}%).",
+                        stats.reused_files,
+                        stats.reused_bytes,
+                        stats.patched_files,
+                        stats.patched_bytes,
+                        stats.downloaded_files,
+                        stats.downloaded_bytes,
+                        wire_bytes,
+                        artifact.bytes,
+                        saved_pct
+                    )),
+                )
+            }
             Ok(None) | Err(_) => {
                 let _ = fs::remove_dir_all(staging.path().join("payload"));
                 let zip = staging.path().join("download.zip");
@@ -1108,6 +1136,17 @@ pub fn update(
     };
     let root_record = serde_json::to_vec(&root_receipt).map_err(|e| failure(e.to_string()))?;
     replace_file_atomic(&destination.join(RECEIPT), &root_record)?;
+    #[cfg(unix)]
+    super::unix::write_desktop_entry(
+        layout,
+        &artifact.id,
+        &artifact.title,
+        artifact.title_zh.as_deref(),
+        &artifact.summary,
+        artifact.icon.as_deref(),
+        artifact.category.as_deref(),
+        &artifact.version,
+    )?;
 
     cleanup_old_versions(&versions_dir, &artifact.version, Some(&prev_version), Some(&prev_rel));
     Ok((destination, mode, incremental_note))
@@ -1137,7 +1176,10 @@ pub fn uninstall(layout: &Layout, id: &str) -> Result<PathBuf> {
         ));
     }
     #[cfg(unix)]
-    super::unix::remove_launcher(layout, id)?;
+    {
+        super::unix::remove_launcher(layout, id)?;
+        super::unix::remove_desktop_entry(layout, id)?;
+    }
     #[cfg(windows)]
     super::windows::remove_launcher(layout, id)?;
     fs::remove_dir_all(&destination).map_err(|e| io_at(&destination, e))?;
@@ -1234,6 +1276,8 @@ pub fn rollback(layout: &Layout, id: &str) -> Result<RollbackReceipt> {
     };
     let receipt_bytes = serde_json::to_vec(&new_receipt).map_err(|e| failure(e.to_string()))?;
     replace_file_atomic(&destination.join(RECEIPT), &receipt_bytes)?;
+    #[cfg(unix)]
+    super::unix::update_desktop_entry_version(layout, id, &prev_version)?;
 
     Ok(RollbackReceipt {
         schema_version: SCHEMA_VERSION,

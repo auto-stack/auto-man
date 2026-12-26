@@ -1812,6 +1812,10 @@ mod linux_tests {
         assert_eq!(service.submit(&p1.plan_id, None, true).unwrap().state, Some(TaskState::Succeeded));
         assert!(custom_root.join("apps").join(id).is_dir());
         assert!(custom_root.join("bin").join(id).is_file());
+        let desktop_file = custom_root
+            .join("applications")
+            .join(format!("auto-pacs-{id}.desktop"));
+        assert!(desktop_file.is_file());
 
         let p_un = service
             .plan(&PlanRequest { op: Op::Uninstall, id: id.into(), scope: Some(Scope::User) })
@@ -1822,6 +1826,7 @@ mod linux_tests {
 
         assert!(!custom_root.join("apps").join(id).exists());
         assert!(!custom_root.join("bin").join(id).exists());
+        assert!(!desktop_file.exists());
         assert_eq!(fs::read_to_string(&user_data_file).unwrap(), r#"{"theme":"dark"}"#);
         assert!(service.inventory().unwrap().entries.is_empty());
     }

@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::layout::Layout;
 use crate::contract::{Code, InstallError, Result};
@@ -78,6 +78,164 @@ pub(super) fn ensure_launcher(layout: &Layout, id: &str) -> Result<()> {
     temporary
         .persist_noclobber(&path)
         .map_err(|e| launcher_error(&path, e.error))?;
+    Ok(())
+}
+
+pub(super) fn desktop_dir(layout: &Layout) -> PathBuf {
+    if let Ok(default) = super::default_root() {
+        if layout.root == default {
+            return layout
+                .root
+                .parent()
+                .unwrap_or(&layout.root)
+                .join("applications");
+        }
+    }
+    layout.root.join("applications")
+}
+
+fn desktop_entry_path(layout: &Layout, id: &str) -> PathBuf {
+    desktop_dir(layout).join(format!("auto-pacs-{id}.desktop"))
+}
+
+fn map_xdg_categories(category: Option<&str>) -> &'static str {
+    match category.unwrap_or("") {
+        "browser" => "Network;WebBrowser;",
+        "editor" => "Utility;TextEditor;Development;",
+        "system" => "System;Utility;",
+        _ => "Utility;",
+    }
+}
+
+fn sanitize_desktop_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn quote_exec_path(path: &Path) -> String {
+    let raw = sanitize_desktop_value(&path.to_string_lossy());
+    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+pub(super) fn write_desktop_entry(
+    layout: &Layout,
+    id: &str,
+    title: &str,
+    title_zh: Option<&str>,
+    summary: &str,
+    icon: Option<&str>,
+    category: Option<&str>,
+    version: &str,
+) -> Result<PathBuf> {
+    if !super::index::is_id(id) || !super::index::valid_path(id) {
+        return Err(InstallError::new(
+            Code::InvalidSchema,
+            "invalid Unix desktop entry id",
+        ));
+    }
+    let dir = desktop_dir(layout);
+    fs::create_dir_all(&dir).map_err(|e| launcher_error(&dir, e))?;
+    let path = desktop_entry_path(layout, id);
+    let exec_line = format!("{} %U", quote_exec_path(&layout.bin().join(id)));
+    let name = sanitize_desktop_value(title);
+    let icon_name = icon
+        .map(sanitize_desktop_value)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "application-x-executable".to_owned());
+    let comment = sanitize_desktop_value(summary);
+    let ver = sanitize_desktop_value(version);
+    let mut lines = vec![
+        "[Desktop Entry]".to_owned(),
+        "Type=Application".to_owned(),
+        "Version=1.5".to_owned(),
+        format!("Name={}", if name.is_empty() { id } else { &name }),
+    ];
+    if let Some(zh) = title_zh.map(sanitize_desktop_value).filter(|s| !s.is_empty()) {
+        lines.push(format!("Name[zh_CN]={zh}"));
+    }
+    if !comment.is_empty() {
+        lines.push(format!("Comment={comment}"));
+    }
+    lines.push(format!("Exec={exec_line}"));
+    lines.push(format!("Icon={icon_name}"));
+    lines.push(format!("Categories={}", map_xdg_categories(category)));
+    lines.push("Terminal=false".to_owned());
+    lines.push("StartupNotify=true".to_owned());
+    lines.push(format!("X-AutoPacs-Id={id}"));
+    lines.push(format!("X-AutoPacs-Version={ver}"));
+    let content = format!("{}\n", lines.join("\n"));
+
+    let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| launcher_error(&path, e))?;
+    temp.write_all(content.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| launcher_error(&path, e))?;
+    let mut perms = temp
+        .as_file()
+        .metadata()
+        .map_err(|e| launcher_error(&path, e))?
+        .permissions();
+    perms.set_mode(0o644);
+    fs::set_permissions(temp.path(), perms).map_err(|e| launcher_error(&path, e))?;
+    temp.persist(&path).map_err(|e| launcher_error(&path, e.error))?;
+    Ok(path)
+}
+
+pub(super) fn update_desktop_entry_version(
+    layout: &Layout,
+    id: &str,
+    new_version: &str,
+) -> Result<()> {
+    let path = desktop_entry_path(layout, id);
+    let Ok(existing) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let marker = format!("X-AutoPacs-Id={id}");
+    if !existing.lines().any(|line| line == marker) {
+        return Ok(());
+    }
+    let ver = sanitize_desktop_value(new_version);
+    let mut updated = Vec::new();
+    let mut replaced = false;
+    for line in existing.lines() {
+        if line.starts_with("X-AutoPacs-Version=") {
+            updated.push(format!("X-AutoPacs-Version={ver}"));
+            replaced = true;
+        } else {
+            updated.push(line.to_owned());
+        }
+    }
+    if !replaced {
+        updated.push(format!("X-AutoPacs-Version={ver}"));
+    }
+    let content = format!("{}\n", updated.join("\n"));
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| launcher_error(&path, e))?;
+    temp.write_all(content.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| launcher_error(&path, e))?;
+    temp.persist(&path).map_err(|e| launcher_error(&path, e.error))?;
+    Ok(())
+}
+
+pub(super) fn remove_desktop_entry(layout: &Layout, id: &str) -> Result<()> {
+    let path = desktop_entry_path(layout, id);
+    let info = match fs::symlink_metadata(&path) {
+        Ok(info) => info,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(launcher_error(&path, e)),
+    };
+    if !info.file_type().is_file() {
+        return Ok(());
+    }
+    let existing = fs::read_to_string(&path).map_err(|e| launcher_error(&path, e))?;
+    let marker = format!("X-AutoPacs-Id={id}");
+    if existing.lines().any(|line| line == marker) {
+        fs::remove_file(&path).map_err(|e| launcher_error(&path, e))?;
+    }
     Ok(())
 }
 
@@ -197,5 +355,43 @@ mod tests {
         let error = check_launcher(bin.path(), "test-tool").unwrap_err();
         assert_eq!(error.code, Code::StateChanged);
         assert_eq!(fs::read_to_string(occupied).unwrap(), "existing program");
+    }
+
+    #[test]
+    fn unix_desktop_entry_install_update_and_uninstall_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::new(tmp.path().join("Custom Root"));
+        let path = write_desktop_entry(
+            &layout,
+            "auto-scape",
+            "AutoScape",
+            Some("AutoScape 浏览器"),
+            "Desktop browser\nwith newline",
+            Some("globe"),
+            Some("browser"),
+            "1.0.0",
+        )
+        .unwrap();
+        assert_eq!(path, tmp.path().join("Custom Root").join("applications").join("auto-pacs-auto-scape.desktop"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Name=AutoScape\n"));
+        assert!(text.contains("Name[zh_CN]=AutoScape 浏览器\n"));
+        assert!(text.contains("Comment=Desktop browserwith newline\n"));
+        assert!(text.contains("Categories=Network;WebBrowser;\n"));
+        assert!(text.contains("Icon=globe\n"));
+        assert!(text.contains("X-AutoPacs-Id=auto-scape\n"));
+        assert!(text.contains("X-AutoPacs-Version=1.0.0\n"));
+
+        update_desktop_entry_version(&layout, "auto-scape", "1.1.0").unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("X-AutoPacs-Version=1.1.0\n"));
+
+        remove_desktop_entry(&layout, "auto-scape").unwrap();
+        assert!(!path.exists());
+
+        // Never delete a foreign file lacking our marker.
+        fs::write(&path, "[Desktop Entry]\nName=Foreign\n").unwrap();
+        remove_desktop_entry(&layout, "auto-scape").unwrap();
+        assert!(path.exists());
     }
 }
