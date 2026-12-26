@@ -321,6 +321,7 @@ fn item(id: &str, title: &str, summary: &str, keywords: &[&str]) -> CatalogItem 
         summary: summary.to_owned(),
         icon: None,
         category: None,
+        release_notes: None,
         keywords: keywords.iter().map(|s| (*s).to_owned()).collect(),
         item_kind: ItemKind::Application,
         mappings: vec![Mapping {

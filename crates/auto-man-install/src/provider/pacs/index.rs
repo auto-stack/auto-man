@@ -49,6 +49,8 @@ pub struct Artifact {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<String>,
     pub version: String,
@@ -430,6 +432,10 @@ fn verify(
             || entry.icon.as_deref().is_some_and(|v| !is_id(v))
             || entry.category.as_deref().is_some_and(|v| !is_id(v))
             || entry.title_zh.as_deref().is_some_and(|v| v.trim().is_empty())
+            || entry
+                .release_notes
+                .as_deref()
+                .is_some_and(|v| v.trim().is_empty() || v.len() > 2000)
             || entry.keywords.iter().any(|k| k.trim().is_empty())
             || Version::parse(&entry.version).is_err()
             || entry.os.is_empty()
@@ -698,6 +704,7 @@ impl Index {
                 summary: artifact.summary.clone(),
                 icon: artifact.icon.clone(),
                 category: artifact.category.clone(),
+                release_notes: artifact.release_notes.clone(),
                 keywords: artifact.keywords.clone(),
                 item_kind: ItemKind::Application,
                 mappings: Vec::new(),
@@ -710,6 +717,9 @@ impl Index {
             }
             if item.category.is_none() {
                 item.category = artifact.category.clone();
+            }
+            if item.release_notes.is_none() {
+                item.release_notes = artifact.release_notes.clone();
             }
             if item.keywords.is_empty() && !artifact.keywords.is_empty() {
                 item.keywords = artifact.keywords.clone();
@@ -913,6 +923,7 @@ mod tests {
                     "summary": "Dual-pane file browser",
                     "icon": icon,
                     "category": "system",
+                    "release_notes": "支持双栏浏览",
                     "keywords": ["files", "文件管理器"],
                     "version": "0.1.0",
                     "os": "linux",
@@ -947,6 +958,7 @@ mod tests {
         assert_eq!(cat.items[0].title_zh.as_deref(), Some("文件管理器"));
         assert_eq!(cat.items[0].icon.as_deref(), Some("folder"));
         assert_eq!(cat.items[0].category.as_deref(), Some("system"));
+        assert_eq!(cat.items[0].release_notes.as_deref(), Some("支持双栏浏览"));
         assert_eq!(cat.items[0].keywords, vec!["files", "文件管理器"]);
         assert!(verify(&make_env("../bad"), Channel::Stable, &key, now).is_err());
     }

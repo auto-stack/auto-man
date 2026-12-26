@@ -195,6 +195,7 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
                 summary: "系统预装文本编辑器".to_owned(),
                 icon: None,
                 category: None,
+                release_notes: None,
                 keywords: vec!["editor".to_owned(), "编辑器".to_owned()],
                 item_kind: ItemKind::SystemComponent,
                 mappings: vec![Mapping {
@@ -214,6 +215,7 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
                 summary: "用户级隔离样本笔记".to_owned(),
                 icon: None,
                 category: None,
+                release_notes: None,
                 keywords: vec!["notes".to_owned(), "笔记".to_owned()],
                 item_kind: ItemKind::Application,
                 mappings: vec![Mapping {
@@ -233,6 +235,7 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
                 summary: "开发环境套件（S2 暂不提供安装）".to_owned(),
                 icon: None,
                 category: None,
+                release_notes: None,
                 keywords: vec!["rust".to_owned(), "dev".to_owned()],
                 item_kind: ItemKind::Environment,
                 mappings: vec![Mapping {
@@ -252,6 +255,7 @@ fn write_catalog(path: &Path, revision: &str, sample_version: &str) {
                 summary: "跨平台不可用示例".to_owned(),
                 icon: None,
                 category: None,
+                release_notes: None,
                 keywords: vec!["unsupported".to_owned()],
                 item_kind: ItemKind::Application,
                 mappings: vec![Mapping {

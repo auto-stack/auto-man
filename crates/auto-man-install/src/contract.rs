@@ -284,6 +284,8 @@ pub struct CatalogItem {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
     #[serde(default)]
     pub keywords: Vec<String>,
     pub item_kind: ItemKind,
@@ -379,6 +381,8 @@ pub struct CatalogEntry {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
     pub keywords: Vec<String>,
     pub item_kind: ItemKind,
     pub availability: Availability,

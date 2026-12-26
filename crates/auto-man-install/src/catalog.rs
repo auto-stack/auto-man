@@ -408,6 +408,7 @@ fn project_autonix_catalog(
             summary,
             icon: None,
             category: None,
+            release_notes: None,
             keywords,
             item_kind,
             mappings,

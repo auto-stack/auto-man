@@ -364,6 +364,7 @@ impl InstallService {
             summary: item.summary.clone(),
             icon: item.icon.clone(),
             category: item.category.clone(),
+            release_notes: item.release_notes.clone(),
             keywords: item.keywords.clone(),
             item_kind: item.item_kind,
             availability: Availability::Unsupported,

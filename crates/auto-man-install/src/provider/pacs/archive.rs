@@ -1335,6 +1335,7 @@ mod tests {
             summary: String::new(),
             icon: None,
             category: None,
+            release_notes: None,
             keywords: Vec::new(),
             version: "1.0.0".into(),
             os: "windows".into(),
