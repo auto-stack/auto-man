@@ -669,9 +669,17 @@ fn windows_packaging_contract_matches_install_ui_and_featurepack() {
         win_manifest["binaries"]["ui_host"].as_str(),
         Some("auto-install-ui-host.exe")
     );
-    assert_eq!(win_manifest["featurepack"]["package"].as_str(), Some("installfp"));
-    assert_eq!(win_manifest["featurepack"]["version"].as_str(), Some("0.1.0"));
+    assert_eq!(win_manifest["brick"]["package"].as_str(), Some("install-brick"));
+    assert_eq!(win_manifest["brick"]["dep_name"].as_str(), Some("install_brick"));
+    assert_eq!(win_manifest["brick"]["legacy_alias"].as_str(), Some("installfp"));
+    assert_eq!(win_manifest["brick"]["version"].as_str(), Some("0.2.0"));
+    assert_eq!(win_manifest["featurepack"]["package"].as_str(), Some("install-brick"));
+    assert_eq!(win_manifest["featurepack"]["legacy_alias"].as_str(), Some("installfp"));
+    assert_eq!(win_manifest["featurepack"]["version"].as_str(), Some("0.2.0"));
     assert!(pac.contains("name: \"install-ui\""));
+    assert!(pkg.contains("package install-brick"));
     assert!(pkg.contains("interface: \"auto.install/1\""));
+    assert!(pkg.contains("legacy_alias: \"installfp\""));
+    assert!(pkg.contains("InstallSearch"));
     assert!(pkg.contains("FpInstallSearch"));
 }

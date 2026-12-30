@@ -20,12 +20,26 @@
     "front_port": 17850,
     "back_port": 17851
   },
+  "brick": {
+    "package": "install-brick",
+    "dep_name": "install_brick",
+    "version": "0.2.0",
+    "interface": "auto.install/1",
+    "legacy_alias": "installfp",
+    "manifest": "apps/install-ui/src/front/components/package.at",
+    "exports": [
+      "InstallSearch",
+      "FpInstallSearch"
+    ]
+  },
   "featurepack": {
-    "package": "installfp",
-    "version": "0.1.0",
+    "package": "install-brick",
+    "legacy_alias": "installfp",
+    "version": "0.2.0",
     "interface": "auto.install/1",
     "manifest": "apps/install-ui/src/front/components/package.at",
     "exports": [
+      "InstallSearch",
       "FpInstallSearch"
     ]
   },

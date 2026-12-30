@@ -1,26 +1,10 @@
-// FpInstallSearch — embeddable FeaturePack view (build-time pinned 0.1.0).
+// install_search_pack.at — Legacy `installfp` compatibility wrapper (ACS-15).
+// Canonical widget lives in `install_search.at` (`InstallSearch`, package `install-brick`).
+// No local `on` arms so Vue emit forwarding and native ACE bubbling stay identical.
+use install_search: InstallSearch
+
 widget FpInstallSearch(query_seed: str) {
-    msg Msg {
-        QueryChanged(str),
-        OpenDetail
-    }
-    model {
-        var query str = ""
-        var opened bool = false
-    }
     view {
-        col (style: "gap-2 p-2 rounded border border-border") {
-            input (placeholder: "搜索软件", value: .query, style: "w-full px-2 py-1 rounded border border-border text-sm") {
-                oninput: .QueryChanged
-                onkeydown.enter: .OpenDetail
-            }
-            button (text: "打开详情", style: "px-2 py-1 rounded border border-border text-xs") {
-                onclick: .OpenDetail
-            }
-        }
-    }
-    on {
-        .QueryChanged(q) -> { .query = q }
-        .OpenDetail -> { .opened = true }
+        InstallSearch(query_seed: .query_seed) {}
     }
 }
