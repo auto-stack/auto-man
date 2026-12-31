@@ -761,6 +761,7 @@ dependencies = [
 name = "auto-get-download"
 version = "0.1.0"
 dependencies = [
+ "auto-omega",
  "percent-encoding",
  "reqwest",
  "serde",
@@ -784,6 +785,7 @@ dependencies = [
  "auto-text-core",
  "auto-val",
  "auto-web-contract",
+ "blake3",
  "cap-fs-ext",
  "cap-std",
  "dirs",
@@ -865,6 +867,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "object",
  "reqwest",
  "ring",
  "semver",
@@ -949,6 +952,16 @@ dependencies = [
  "image",
  "kamadak-exif",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "auto-omega"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

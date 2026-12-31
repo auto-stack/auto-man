@@ -269,6 +269,13 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 }
 
 fn request_proxy() -> Result<Option<reqwest::Proxy>> {
+    // A selected Omega policy owns routing even when it chooses DIRECT.
+    // Only an absent configuration or the system profile delegates to the environment.
+    if let Some(proxy) = auto_get_download::omega::proxy()
+        .map_err(|message| InstallError::new(Code::InvalidArgument, message))?
+    {
+        return Ok(Some(proxy));
+    }
     ExplicitProxy::from_env()?
         .map(ExplicitProxy::into_reqwest)
         .transpose()
@@ -796,6 +803,68 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     use super::*;
+
+    #[test]
+    fn omega_policy_for_remote_and_loopback_clients() {
+        // Keep the host's proxy environment and real AutoScape profile out of this test.
+        const CASE: &str = "AUTO_PACS_TEST_OMEGA_CASE";
+        if let Ok(case) = std::env::var(CASE) {
+            let direct = case == "direct";
+            assert_eq!(client().is_ok(), direct);
+            assert_eq!(download_client().is_ok(), direct);
+            assert_eq!(range_client(false).is_ok(), direct);
+            assert!(range_client(true).is_ok());
+            if direct {
+                assert_eq!(
+                    super::super::active_omega_profile().unwrap().as_deref(),
+                    Some("direct")
+                );
+            } else {
+                let error = request_proxy().unwrap_err();
+                assert_eq!(error.code, Code::InvalidArgument);
+                if case != "invalid" {
+                    assert!(error.message.contains("HTTPS_PROXY"));
+                }
+            }
+            return;
+        }
+
+        for case in ["missing", "system", "direct", "invalid"] {
+            let home = tempfile::tempdir().unwrap();
+            let file = home.path().join("zero-omega.json");
+            if case == "invalid" {
+                std::fs::write(file, "{").unwrap();
+            } else if case != "missing" {
+                let config = serde_json::json!({
+                    "version": 1, "active_profile": case,
+                    "profiles": {
+                        "direct": {"name": "direct", "profileType": "DirectProfile"},
+                        "system": {"name": "system", "profileType": "SystemProfile"}
+                    }
+                });
+                std::fs::write(file, config.to_string()).unwrap();
+            }
+            // A malformed environment proxy affects only the missing and system cases.
+            // A malformed Omega policy must still fail with a valid environment proxy.
+            let proxy = if case == "invalid" {
+                "http://127.0.0.1:10809"
+            } else {
+                "invalid://localhost"
+            };
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "provider::pacs::index::tests::omega_policy_for_remote_and_loopback_clients",
+                ])
+                .env(CASE, case)
+                .env("AUTO_OMEGA_HOME", home.path())
+                .env("HTTPS_PROXY", proxy)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{case} result: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
 
     #[test]
     fn malformed_proxy_does_not_fall_back_to_direct() {

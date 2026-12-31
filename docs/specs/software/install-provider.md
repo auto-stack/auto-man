@@ -146,13 +146,17 @@ JSON，`--format text` 为人类摘要。
 
 原生应用安装在 `<根>\apps\<包 ID>`，小型启动器位于 `<根>\bin\<包 ID>.exe`。启动器从应用目录读取已验证的相对入口，传递参数并返回应用的退出码。默认 profile 只向 Windows 用户 PATH 添加一次 `<根>\bin`，新开的终端可使用包 ID 启动。`AUTO_INSTALL_STATE_DIR` 指定的独立 profile 可通过完整启动器路径运行。旧安装记录和文件继续在原位置可用，旧安装目录设置会转换为统一根。
 
+Windows 重装时可复用同一启动器的其他构建。判定只忽略内置启动器中已定位的 PE 链接时间戳、调试目录时间戳和 PDB 标识及修订号。其余字节必须一致。遇到不同程序或重解析点时，安装报告冲突，卸载保留该文件。
+
 安装检查签名、到期时间、索引序号、运行时、ZIP 长度与 SHA-256，并逐项核对清单。ZIP 在激活前清理。同一卷内的暂存目录通过一次重命名发布，安装记录与载荷一起激活。该阶段开放原生安装，更新和卸载待后续验收。
 
 ZIP 由 AutoGet 的进程内下载库获取。库从经批准的 HTTPS 跳转目标验证 Range 和强 ETag，并在条件允许时使用最多四个分块请求，否则回退到单流。AutoMan 提供签名声明的归档长度和 SHA-256、HTTPS 跳转限制与代理策略，下载端校验完成后再解包并校验逐文件清单。
 
 交互式 `auto install <app>` 使用终端选单和确认卡。下载进度显示已接收字节、文件大小、速度和预计剩余时间，终端不支持动态刷新的场景按阶段输出。成功和失败用文本展示，`--format json` 和结构化子命令保留 `auto.install/1`。
 
-AutoPacs 的 HTTPS 请求使用标准 `HTTPS_PROXY` 和 `NO_PROXY`，Windows 支持系统代理。若 v2rayN 的本地 HTTP 监听端口为 10809，可在当前 PowerShell 设置 `$env:HTTPS_PROXY = 'http://127.0.0.1:10809'`。配置 `NO_PROXY` 含 `pacs.auto-lang.cn` 时，索引走直连；GitHub Release 和附件跳转仍使用代理。
+AutoPacs 的索引、安装包、补丁和分段请求共用 AutoGet 的 Omega 代理规则，Auto Store 和 `auto install` 都通过这一入口下载。在 AutoScape 的 Zero Omega 中选择并保存自动切换模式，将 `github.com` 和 `*.githubusercontent.com` 指向本地代理，默认选择直连，即可让 GitHub Release 及其跳转后的附件走代理，`pacs.auto-lang.cn` 直连。每次创建下载客户端时读取当前模式，每次跳转时按新目标域名重新匹配。仅允许本地回环的测试请求始终直连。
+
+配置文件名为 `zero-omega.json`。配置目录优先使用 `AUTO_OMEGA_HOME`，其次使用 `AUTOSCAPE_HOME`，默认是 `~/.config/autoos/apps/autoscape`。显式选择直连时忽略环境代理。配置损坏时返回错误，避免意外绕过代理。配置缺失或选择系统模式时，沿用 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 和系统代理。若 v2rayN 的本地 HTTP 监听端口为 10809，可在当前 PowerShell 设置 `$env:HTTPS_PROXY = 'http://127.0.0.1:10809'`。
 
 ## 8. 验证锚点
 

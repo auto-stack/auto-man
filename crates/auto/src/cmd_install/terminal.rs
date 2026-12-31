@@ -257,13 +257,18 @@ impl InstallTerminal {
             && (message.contains("github.com") || message.contains("githubusercontent.com"))
             && !message.contains("returned HTTP")
         {
-            if let Some(proxy) = auto_man_install::provider::pacs::explicit_proxy_label() {
+            if let Ok(Some(profile)) = auto_man_install::provider::pacs::active_omega_profile() {
+                let label: String = profile.chars().take(64).collect();
+                Self::line(&format!("│ Omega profile      {label:?}"));
+                Self::line("│ Check Omega rules for github.com and *.githubusercontent.com.");
+            } else if let Some(proxy) = auto_man_install::provider::pacs::explicit_proxy_label() {
                 Self::line(&format!("│ Configured proxy   {proxy}"));
                 Self::line(
                     "│ Check that the proxy can reach GitHub and NO_PROXY leaves GitHub proxied.",
                 );
             } else {
-                Self::line("│ If GitHub needs a proxy, set HTTPS_PROXY to your local HTTP proxy.");
+                Self::line("│ Set Omega rules for github.com and *.githubusercontent.com,");
+                Self::line("│ or set HTTPS_PROXY to your local HTTP proxy.");
                 Self::line("│ PowerShell example for v2rayN's HTTP port 10809:");
                 Self::line("│   $env:HTTPS_PROXY = 'http://127.0.0.1:10809'");
             }

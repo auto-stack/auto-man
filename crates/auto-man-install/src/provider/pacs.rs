@@ -25,6 +25,7 @@ pub use self::index::{explicit_proxy_label, is_id, valid_path, PROVIDER};
 pub use self::local::{install_local, resolve_local_root, LocalInstallResult, LocalPackageSpec};
 #[cfg(windows)]
 pub use self::windows::{drive_letter, drives};
+pub use auto_get_download::omega::active_profile as active_omega_profile;
 
 #[derive(Default)]
 pub struct PacsProvider {

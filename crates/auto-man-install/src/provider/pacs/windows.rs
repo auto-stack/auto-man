@@ -25,6 +25,60 @@ use crate::store::{ProfileLock, LOCK_TIMEOUT};
 
 const LAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/auto-pacs-launcher.exe"));
 
+// Separate builds of the same launcher can have different linker timestamps
+// and CodeView PDB identities. Derive offsets solely from our embedded image,
+// never from an existing file in the user's bin directory.
+fn launcher_build_fields() -> Option<Vec<std::ops::Range<usize>>> {
+    use object::{pe, pod, LittleEndian as LE};
+    use std::mem::{offset_of, size_of};
+
+    #[cfg(target_pointer_width = "64")]
+    let image = object::read::pe::PeFile64::parse(LAUNCHER).ok()?;
+    #[cfg(target_pointer_width = "32")]
+    let image = object::read::pe::PeFile32::parse(LAUNCHER).ok()?;
+    let coff = image.dos_header().nt_headers_offset() as usize + 4;
+    let stamp = coff + offset_of!(pe::ImageFileHeader, time_date_stamp);
+    let mut fields = vec![stamp..stamp + 4];
+    if let Some(directory) = image.data_directory(pe::IMAGE_DIRECTORY_ENTRY_DEBUG) {
+        let sections = image.section_table();
+        let (base, _) = directory.file_range(&sections).ok()?;
+        let data = directory.data(LAUNCHER, &sections).ok()?;
+        let records = pod::slice_from_all_bytes::<pe::ImageDebugDirectory>(data).ok()?;
+        for (i, record) in records.iter().enumerate() {
+            let offset = base as usize + i * size_of::<pe::ImageDebugDirectory>();
+            let stamp = offset + offset_of!(pe::ImageDebugDirectory, time_date_stamp);
+            fields.push(stamp..stamp + 4);
+            if record.typ.get(LE) == pe::IMAGE_DEBUG_TYPE_CODEVIEW {
+                let start = record.pointer_to_raw_data.get(LE) as usize;
+                if record.size_of_data.get(LE) >= 24 && LAUNCHER.get(start..start + 4)? == b"RSDS" {
+                    // GUID (16) and age (4). Keep the signature and PDB name.
+                    fields.push(start + 4..start + 24);
+                }
+            }
+        }
+    }
+    Some(fields)
+}
+
+fn is_our_launcher(mut bytes: Vec<u8>) -> bool {
+    if bytes.len() != LAUNCHER.len() {
+        return false;
+    }
+    if bytes == LAUNCHER {
+        return true;
+    }
+    let Some(fields) = launcher_build_fields() else {
+        return false;
+    };
+    for field in fields {
+        let Some(expected) = LAUNCHER.get(field.clone()) else {
+            return false;
+        };
+        bytes[field].copy_from_slice(expected);
+    }
+    bytes == LAUNCHER
+}
+
 fn launcher_error(path: &Path, error: io::Error) -> InstallError {
     InstallError::new(Code::ProviderFailed, format!("{}: {error}", path.display()))
 }
@@ -45,7 +99,7 @@ pub fn check_launcher(bin: &Path, id: &str) -> Result<bool> {
                 && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
                 && info.len() == LAUNCHER.len() as u64 =>
         {
-            if fs::read(&path).map_err(|e| launcher_error(&path, e))? == LAUNCHER {
+            if is_our_launcher(fs::read(&path).map_err(|e| launcher_error(&path, e))?) {
                 return Ok(true);
             }
         }
@@ -350,6 +404,36 @@ pub fn verify_runtime(requirements: &[RuntimeRequirement]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_build_of_our_launcher_can_be_reused_and_uninstalled() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = Layout::new(temp.path().join("auto"));
+        fs::create_dir_all(layout.bin()).unwrap();
+        let path = layout.bin().join("test-tool.exe");
+        let mut previous = LAUNCHER.to_vec();
+        for field in launcher_build_fields().unwrap() {
+            previous[field.start] ^= 1;
+        }
+        assert_ne!(previous, LAUNCHER);
+        fs::write(&path, &previous).unwrap();
+        assert!(check_launcher(&layout.bin(), "test-tool").unwrap());
+        ensure_launcher(&layout, "test-tool", false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        remove_launcher(&layout, "test-tool").unwrap();
+        assert!(!path.exists());
+
+        // A same-size replacement with modified contents remains untouched.
+        let middle = previous.len() / 2;
+        previous[middle] ^= 1;
+        fs::write(&path, &previous).unwrap();
+        assert_eq!(
+            check_launcher(&layout.bin(), "test-tool").unwrap_err().code,
+            Code::StateChanged
+        );
+        remove_launcher(&layout, "test-tool").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), previous);
+    }
 
     #[test]
     fn launcher_forwards_arguments_and_exit_status() {
